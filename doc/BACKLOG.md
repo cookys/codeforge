@@ -328,7 +328,7 @@
 
 ### forge-stats 的 plugin validate 提醒
 - **Id**: B47
-- **Status**: open
+- **Status**: done
 - **Since**: 2026-11-05
 - **Origin**: self
 - **Problem**: plugin 驗證通過但有三個上架外觀提醒：缺 author、缺 icon、README 有非 https 連結被丟掉。
