@@ -902,8 +902,10 @@
 
 ### 同機兩份 summary.json 讀數分歧要合一（XDG_RUNTIME_DIR fallback 分歧）
 - **Id**: B100
-- **Status**: open
+- **Status**: done
 - **Origin**: peer
+- **Report**: 01M8HJH1AQYGWVKF2YKNAKSGWQ
+- **Reply**: 2026-11-29 01M8HPCKBD5D53AFZ57PN1T5WK
 - **Trigger-Type**: ready
 - **Effort**: S
 
