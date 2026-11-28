@@ -2,7 +2,7 @@
 
 格式依 autopilot `references/backlog-entry.md`；一列一件，細節放在 Pointer 指的地方。自動派工從 Status=open 且 Trigger-Type=ready 的列取下一件。本檔由 `scripts/backlog-view.sh` 從 hippo 紀錄庫產生，不要手改。
 
-<!-- next-id: B98 -->
+<!-- next-id: B99 -->
 
 ### 兩個 dream 同時跑時 signal cursor 競態
 - **Id**: B1
@@ -889,6 +889,13 @@
 ### quota 合併拒絕提示未走 locales（B96 遺留慣例債）
 - **Id**: B97
 - **Status**: done
+- **Origin**: manual
+- **Trigger-Type**: ready
+- **Effort**: S
+
+### locales↔strings.ts quota 字詞鏡像要機械守衛（對應表+allow-list+區界標記）
+- **Id**: B98
+- **Status**: open
 - **Origin**: manual
 - **Trigger-Type**: ready
 - **Effort**: S
