@@ -183,3 +183,10 @@ git -c user.name=<名稱> -c user.email=<公司信箱> commit -m "..."
 **Solution**: 對主 clone 的每個 git 操作一律用 `git -C ~/projects/codeforge …`，不靠前一次 `cd` 的殘留 cwd；commit 前先 `git -C <主clone> branch --show-current` 確認在 develop。已經錯落功能分支時：主 clone `git cherry-pick <close-sha>` 回到 develop，再推（close commit 內容與已合併的 merge 不衝突）。
 **When this fires**: 合併後要在 develop 提交、但前一個呼叫 `cd` 進了 worktree；或 push 後發現 origin/develop 少了 close／登記那筆。
 **Related**: 上條 hippo store；repo 規則「主 clone 永遠停 develop」
+
+## lane-run.sh dispatch 只認三個旗標，引擎在腳本內寫死
+**Date**: 2026-11-29 | **Context**: B39/k39ykbz 派 codex 實作
+**Problem**: `lane-run.sh dispatch <brief> --branch B --base BASE` 只接受這三個選項，多傳 `--runner`/`--model`/`--pin-reason` 會 `unknown dispatch option` rc=2 **秒敗**；背景包裝的 exit 碼若被 `; echo` 吃掉看起來像成功，結果一個小時「等引擎」其實引擎從未開跑。
+**Solution**: dispatch 子命令不要傳引擎旗標——lane-run 內部（:99）已寫死 `--runner codex --model gpt-6.1-sol --effort high --no-verify-tip --no-campaign`。要換引擎/模型就直接繞過 lane-run 直呼 dispatch-hetero.sh（自帶 worktree 管理）。派工送出後用**完成通知**確認存活，首次失敗通常秒死、通知會立刻到。
+**When this fires**: 呼叫 lane-run dispatch 帶任何非白名單旗標時。
+**Related**: memory [[dispatch-hetero-and-gate-gotchas]]
