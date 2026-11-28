@@ -63,7 +63,7 @@ const ACCOUNT_KEYS: [&str; 4] = ["alias", "written_at_ms", "five_hour", "seven_d
 /// `name` = the display name ([`super::names`]), present when the account has one.
 /// `auth_state` = the login state at the reading ([`super::quota::AuthState`]), present only when
 /// the writer knows it (grok/kimi/agy rows); claude/codex/trinity rows omit it — never guessed.
-const ACCOUNT_OPTIONAL: [&str; 4] = ["org", "email", "name", "auth_state"];
+const ACCOUNT_OPTIONAL: [&str; 5] = ["org", "email", "name", "auth_state", "org_id"];
 /// The closed set of `auth_state` values, as written.
 const AUTH_STATES: [&str; 4] = super::quota::AUTH_STATES;
 const WINDOW_KEYS: [&str; 1] = ["pct"];
@@ -113,13 +113,32 @@ const ORG_RE: &str = "^[^@\\p{Cc}]{1,40}$";
 const EMAIL_RE: &str = "^(?=.{3,254}$)[^@\\s\\p{Cc}\\uFEFF]+@[^@\\s\\p{Cc}\\uFEFF]+$";
 #[cfg(test)]
 const HOST_RE: &str = "^host-[0-9a-f]{8}$";
+/// `valid_org_prefix`: the summary's `org_id` column (B94) — the first group of an org uuid.
+#[cfg(test)]
+const ORG_ID_RE: &str = "^[0-9a-f]{8}$";
+
+/// The summary's `org_id` column: the first 8 chars of an org uuid, kept only when they are
+/// lowercase hex (a uuid's first group) — an org uuid is external OAuth data, and a pin lane
+/// writes no org_id at all (PM 01M76F3F), so unknown stays absent, never "" or a literal.
+fn org_prefix(id: Option<&String>) -> Option<String> {
+    let head = id
+        .map(|i| i.chars().take(8).collect::<String>())
+        .unwrap_or_default();
+    valid_org_prefix(&head).then_some(head)
+}
+
+fn valid_org_prefix(s: &str) -> bool {
+    s.len() == 8
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
 
 /// The contract as data, compared against the pane's copy.
 #[cfg(test)]
 pub fn contract() -> Value {
     json!({
         "schema": SCHEMA,
-        "top": TOP_KEYS, "top_optional": [DROPPED_KEY, CODEX_KEY], "codex_session": CODEX_SESSION_KEYS, "rollout": ROLLOUT_RE, "max_codex_sessions": super::collect::MAX_CODEX_SESSIONS, "drop_reasons": DROP_REASONS, "account": ACCOUNT_KEYS, "account_optional": ACCOUNT_OPTIONAL, "auth_state": AUTH_STATES, "org": ORG_RE, "email": EMAIL_RE, "name_max_cells": super::names::NAME_MAX, "window": WINDOW_KEYS, "window_optional": WINDOW_OPTIONAL, "day": DAY_KEYS,
+        "top": TOP_KEYS, "top_optional": [DROPPED_KEY, CODEX_KEY], "codex_session": CODEX_SESSION_KEYS, "rollout": ROLLOUT_RE, "max_codex_sessions": super::collect::MAX_CODEX_SESSIONS, "drop_reasons": DROP_REASONS, "account": ACCOUNT_KEYS, "account_optional": ACCOUNT_OPTIONAL, "auth_state": AUTH_STATES, "org": ORG_RE, "email": EMAIL_RE, "org_id": ORG_ID_RE, "name_max_cells": super::names::NAME_MAX, "window": WINDOW_KEYS, "window_optional": WINDOW_OPTIONAL, "day": DAY_KEYS,
         "counts": COUNT_KEYS, "sources": SOURCES, "speeds": SPEEDS, "pct_max": PCT_MAX,
         "alias": ALIAS_RE, "model": MODEL_RE, "host": HOST_RE, "uint_max": UINT_MAX,
         "max_accounts": MAX_ACCOUNTS, "max_days": MAX_DAYS_ROWS,
@@ -240,6 +259,10 @@ pub fn build(
             // the writer's verdict as one closed-set string; a writer that does not know omits it
             if let Some(state) = s.auth_state {
                 a["auth_state"] = json!(state);
+            }
+            // B94: 8-char org attribution prefix for hangar; a pin/unknown writer omits the key
+            if let Some(p) = org_prefix(s.org_id.as_ref()) {
+                a["org_id"] = json!(p);
             }
             kept.push(a);
         }
@@ -484,6 +507,12 @@ pub fn validate(v: &Value) -> Result<()> {
             .is_some_and(|s| !s.as_str().is_some_and(|v| AUTH_STATES.contains(&v)))
         {
             bail!("{at}.auth_state: 不是 ok/expired/revoked/unknown 之一");
+        }
+        // B94: the org attribution prefix; absent when the writer does not know the org
+        if m.get("org_id")
+            .is_some_and(|o| !o.as_str().is_some_and(valid_org_prefix))
+        {
+            bail!("{at}.org_id: 不是 8 碼小寫十六進位前綴");
         }
         uint(&m["written_at_ms"], &format!("{at}.written_at_ms"))?;
         let gen = top["generated_at_ms"].as_u64().unwrap_or(0);
@@ -886,6 +915,87 @@ mod tests {
         );
         validate(&v).unwrap();
         assert!(v["accounts"][0].get("auth_state").is_none());
+    }
+
+    #[test]
+    fn the_org_id_column_carries_an_8_char_prefix_and_unknown_stays_absent() {
+        // B94 (hangar 01M8H0K7): a known org row proves quota attribution with the uuid's
+        // first 8 chars; a pin/unknown writer omits the key entirely (never "" or "unknown").
+        let snap = Snapshot {
+            alias: "acct-a".into(),
+            org: Some("acme".into()),
+            org_id: Some("79948ce1-b8d0-4a2e-9a1f-0123456789ab".into()),
+            email: None,
+            root: None,
+            written_at_ms: 5,
+            five_hour: Some(Window {
+                pct: 0.62,
+                resets_at: 9,
+                seen: None,
+            }),
+            seven_day: None,
+            auth_state: None,
+        };
+        let v = build(
+            &[],
+            std::slice::from_ref(&snap),
+            &host_alias("h"),
+            7,
+            &Default::default(),
+        );
+        validate(&v).unwrap();
+        assert_eq!(v["accounts"][0]["org_id"], "79948ce1");
+        // a pin lane (org unknown by design) and a blank id: the key is absent, the row valid
+        for id in [
+            None,
+            Some(String::new()),
+            Some("short".into()),
+            Some("ZZ123456".into()),
+        ] {
+            let snap = Snapshot {
+                org_id: id,
+                ..snap.clone()
+            };
+            let v = build(
+                &[],
+                std::slice::from_ref(&snap),
+                &host_alias("h"),
+                7,
+                &Default::default(),
+            );
+            validate(&v).unwrap();
+            assert!(
+                v["accounts"][0].get("org_id").is_none(),
+                "{:?}",
+                snap.org_id
+            );
+        }
+    }
+
+    #[test]
+    fn a_forged_org_id_column_is_refused() {
+        // the pane validates by the same grammar: a full uuid or a non-hex prefix never ships
+        let mut v = build(
+            &[],
+            std::slice::from_ref(&Snapshot {
+                alias: "acct-a".into(),
+                org: None,
+                org_id: Some("79948ce1b8d04a2e9a1f0123456789ab".into()),
+                email: None,
+                root: None,
+                written_at_ms: 5,
+                five_hour: None,
+                seven_day: None,
+                auth_state: None,
+            }),
+            &host_alias("h"),
+            7,
+            &Default::default(),
+        );
+        v["accounts"][0]["org_id"] = serde_json::json!("79948ce1b8d04a2e9a1f0123456789ab");
+        assert!(validate(&v).is_err());
+        v["accounts"][0]["org_id"] = serde_json::json!("79948CE1");
+        assert!(validate(&v).is_err());
     }
 
     #[test]
@@ -1324,6 +1434,17 @@ mod tests {
             ("1a2b3c4d", false),
         ] {
             assert_eq!(is_host(s), ok, "{s}");
+        }
+        assert_eq!(ORG_ID_RE, "^[0-9a-f]{8}$");
+        for (s, ok) in [
+            ("79948ce1", true),
+            ("00000000", true),
+            ("79948CE1", false),
+            ("79948ce", false),
+            ("79948ce1b", false),
+            ("", false),
+        ] {
+            assert_eq!(valid_org_prefix(s), ok, "{s}");
         }
     }
 }
