@@ -45,6 +45,13 @@ test('parseUsage takes today, sums per model, priced first, and refuses each con
   )
   expect(noReset.status).toBe('ok')
   expect(noReset.accounts[0].fiveHour).toEqual({ pct: 0.4, resetsAtMs: null })
+  // an old file that still carries the "never resets" sentinel reads as no reset (B99, B88 read-side)
+  const sentinel = parseUsage(
+    JSON.stringify({ ...summary(), accounts: [{ alias: 'smith1', written_at_ms: 1, five_hour: { pct: 0.43, resets_at: 4102444800 }, seven_day: null }] }),
+    NOW,
+  )
+  expect(sentinel.status).toBe('ok')
+  expect(sentinel.accounts[0].fiveHour).toEqual({ pct: 0.43, resetsAtMs: null })
   expect(parseUsage(null, NOW).status).toBe('missing')
   const breaks: unknown[] = [
     { ...summary(), schema: 'other/1' },

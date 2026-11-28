@@ -25,7 +25,8 @@ const MIRROR_CONTRACT = {
   "max_windows": 7,
   "view_max_bytes": 32768,
   "max_rows": 256,
-  "epoch_s_max": 100000000000
+  "epoch_s_max": 100000000000,
+  "reset_sentinel_s": 4102444800
 } as const
 // contract:end
 
@@ -326,7 +327,9 @@ export function mergeQuota(view: QuotaView, nsFileNamespace: string | null, nowS
     if (!pick) continue
     const w = pick.w
     out.push({
-      kind, utilization: w.utilization, remaining: w.remaining, unit: w.unit, used: w.used, limit: w.limit, resetsAtLocal: w.resetsAt === null ? null : w.resetsAt - view.hubOffset,
+      // the upstream "never resets" sentinel is unknown (B88/B89/B99 parity with quota_mirror.rs):
+      // no countdown may be projected from it
+      kind, utilization: w.utilization, remaining: w.remaining, unit: w.unit, used: w.used, limit: w.limit, resetsAtLocal: w.resetsAt === null || w.resetsAt >= Q.reset_sentinel_s ? null : w.resetsAt - view.hubOffset,
       observedAt: w.observedAt, ageS: pick.age, writerCourier: pick.row.writerCourier, hostRole: pick.row.record.hostRole, source: w.source, estimated: isEst,
     })
   }

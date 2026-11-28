@@ -142,6 +142,7 @@ pub fn contract() -> Value {
         "counts": COUNT_KEYS, "sources": SOURCES, "speeds": SPEEDS, "pct_max": PCT_MAX,
         "alias": ALIAS_RE, "model": MODEL_RE, "host": HOST_RE, "uint_max": UINT_MAX,
         "max_accounts": MAX_ACCOUNTS, "max_days": MAX_DAYS_ROWS,
+        "reset_sentinel_s": super::quota::RESET_SENTINEL_S,
     })
 }
 
