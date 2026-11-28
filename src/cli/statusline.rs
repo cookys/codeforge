@@ -418,7 +418,7 @@ fn apply_disk_quota(data: &mut StatusInput, dir: &std::path::Path, alias: &str, 
 }
 
 /// Merge this account's quota into its snapshot when Claude Code reported `rate_limits`
-/// (throttled, 0600; a window's value only grows, see `quota::merge_snapshot`) and show
+/// (throttled, 0600; a window's value only grows, see `quota::merge_snapshot_with_warn`) and show
 /// the merged value on this session's own bars, so an idle session no longer shows the
 /// lower value of its last API call. Then read the other accounts' snapshots back.
 /// Never fails the statusline: a write or read error only means fewer accounts shown.
@@ -454,7 +454,7 @@ fn record_quota_with(
 ) -> Vec<crate::usage::quota::Snapshot> {
     use crate::usage::alias::Identity;
     use crate::usage::logins::{self, SessionGate};
-    use crate::usage::quota::{merge_snapshot, read_others, Seen, Snapshot, Window};
+    use crate::usage::quota::{merge_snapshot_with_warn, read_others, Seen, Snapshot, Window};
     let window = |pct: Option<f64>, at: Option<i64>| match (pct, at) {
         // an overrun past the cap is filed as the cap, so the file always reads back
         (Some(pct), Some(resets_at)) if pct.is_finite() && pct >= 0.0 => Some(Window {
@@ -537,7 +537,11 @@ fn record_quota_with(
     if carried {
         apply_disk_quota(data, dir, &acct.alias, now_ms);
     } else if has_limits {
-        if let Ok((merged, _)) = merge_snapshot(dir, &snap) {
+        // B96: a refusal (no-org_id reading vs a known-org book) says so on stderr — the
+        // statusline is a one-shot, so this is exactly what a hand-run operator sees; the
+        // hook-captured stderr never reaches the header.
+        let w: &mut dyn FnMut(&str) = &mut |m: &str| eprintln!("{m}");
+        if let Ok((merged, _)) = merge_snapshot_with_warn(dir, &snap, Some(w)) {
             // merge keeps an older file's root; an override must not become this root's alias
             let merged = if pin && merged.root.is_some() {
                 let mut cleared = merged;
