@@ -37,4 +37,15 @@ grep -q "$short" "$t/err2" || fail "the record is not named in the message: $(ca
 "$HIPPO_BIN" -C "$t/c" set "$short" tags --remove trigger:event > /dev/null
 sh "$t/c/scripts/backlog-view.sh"
 sh "$t/c/scripts/backlog-view.sh" --check || fail "a single-trigger record was still refused"
+
+# 4. B93: the generator is a copy of hippo's scripts/backlog-restore.py; a silent drift makes
+#    --check answer differently per checkout. HIPPO_UPSTREAM_SCRIPT points the guard at a copy:
+#    identical passes, drift fails loudly naming both files, a missing upstream skips silently.
+cp scripts/backlog-restore.py "$t/up.py"
+HIPPO_UPSTREAM_SCRIPT="$t/up.py" sh "$t/c/scripts/backlog-view.sh" --check || fail "an identical upstream copy was refused"
+printf '# drift\n' >> "$t/up.py"
+if HIPPO_UPSTREAM_SCRIPT="$t/up.py" sh "$t/c/scripts/backlog-view.sh" --check 2> "$t/err3"; then fail "a drifted upstream copy passed --check"; fi
+grep -q 'hippo upstream' "$t/err3" || fail "no drift message: $(cat "$t/err3")"
+grep -q 'backlog-restore.py' "$t/err3" || fail "the two files are not named: $(cat "$t/err3")"
+HIPPO_UPSTREAM_SCRIPT="$t/nope.py" sh "$t/c/scripts/backlog-view.sh" --check || fail "a missing upstream was not skipped"
 echo "backlog-view.test: ok"

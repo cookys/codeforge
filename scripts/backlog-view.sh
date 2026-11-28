@@ -12,6 +12,17 @@ if [ -z "${HIPPO_BIN:-}" ]; then
   if command -v hippo > /dev/null 2>&1; then HIPPO_BIN=hippo; else HIPPO_BIN=$HOME/.local/bin/hippo; fi
 fi
 export HIPPO_BIN
+# B93: scripts/backlog-restore.py is a copy of hippo's — a silent drift makes --check answer
+# differently per checkout (each side renders its own format from the same store). When the
+# upstream clone is present (dev machines) the copies must match; hosts without it (bundle
+# clones) skip. HIPPO_UPSTREAM_SCRIPT overrides the path for tests.
+upstream=${HIPPO_UPSTREAM_SCRIPT:-"$HOME/projects/hippo/scripts/backlog-restore.py"}
+if [ -f "$upstream" ] && ! cmp -s "$root/scripts/backlog-restore.py" "$upstream"; then
+  echo "backlog-view: the generator drifted from the hippo upstream — sync one side deliberately, then re-run:" >&2
+  echo "  copy:    $root/scripts/backlog-restore.py" >&2
+  echo "  upstream: $upstream" >&2
+  exit 1
+fi
 # B91: one record must not carry two trigger:* tags — the first match shadows the rest
 # (B46's promotion to ready died silently this way: tags/trigger:event + tags/trigger:ready).
 # Which tag survives is a human call, so fail loudly and name the record (covers --check and render).
