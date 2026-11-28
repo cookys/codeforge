@@ -867,7 +867,7 @@
 
 ### summary.json 帳號列加 org_id 前 8 碼（hangar 配額歸屬證明；usage push 照舊不帶）
 - **Id**: B94
-- **Status**: open
+- **Status**: done
 - **Origin**: pm
 - **Trigger-Type**: ready
 - **Effort**: S
