@@ -755,7 +755,7 @@ mod tests {
             PathBuf::from("/fixture/second\nline/summary.json"),
         ];
         warn_summary_copies(&[], &warned, &mut out);
-        warn_summary_copies(&copies[..1], &warned, &mut out);
+        warn_summary_copies(&copies[..1], &warned, &mut out); // cjk-ok: &[PathBuf] 切片，非字串位元組索引
         assert!(out.is_empty());
         warn_summary_copies(&copies, &warned, &mut out);
         warn_summary_copies(&copies, &warned, &mut out);
