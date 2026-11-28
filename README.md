@@ -244,7 +244,7 @@ Two subcommands handle the integration (Sprint 1 deliverable, see [`doc/specs/co
 - `codeforge ship` — at SessionEnd, digest the day's L1 + git log into an L2 ledger and POST to Mnemos. Retry policy + failure queue built in.
 - `codeforge mnemos-cli cite <atom_id>` — when a session referenced a Mnemos atom, write back the citation so Mnemos can rank by usage.
 
-Endpoint defaults to `http://127.0.0.1:8845/v1/ingest/ledger` (configurable via `~/.config/mnemos.env`). The ledger payload schema is the joint contract — defined in `cookys/mnemos:docs/specs/10-source-contract.md` §5.1.
+Endpoint defaults to `127.0.0.1:8845/v1/ingest/ledger` (configurable via `~/.config/mnemos.env`). The ledger payload schema is the joint contract — defined in `cookys/mnemos:docs/specs/10-source-contract.md` §5.1.
 
 This makes CodeForge the **coding source** for Mnemos's multi-source brain (alongside Slack, LINE, Email, Docs, Photos). It is **production critical path**, not a toy subcommand.
 

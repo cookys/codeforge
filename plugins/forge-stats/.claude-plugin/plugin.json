@@ -2,5 +2,6 @@
   "name": "forge-stats",
   "version": "0.1.0",
   "description": "The codeforge pet (pixel Ferris) with the memory and brain lights, as a band above the prompt or a side pane",
+  "author": { "name": "cookys" },
   "types": "./types/index.d.ts"
 }
