@@ -4,6 +4,8 @@
 //!
 //! Base-dir resolution order (autopilot v2.36.1 plan §2.5, P1):
 //!   `$AUTOPILOT_LIVE_DIR` → `$XDG_RUNTIME_DIR/autopilot` →
+//!   `/run/user/<uid>/autopilot` (XDG unset, `/run/user/<uid>` exists —
+//!   the same inference autopilot/courierd makes; 01M8J0165) →
 //!   `/dev/shm/autopilot-<uid>` → `/tmp/autopilot-<uid>`
 //! Every candidate (override included) is accepted only if it resolves to a
 //! `tmpfs`/`ramfs` mount. If every candidate is rejected, falls back to
@@ -25,6 +27,9 @@ pub enum LiveBaseSource {
     Override,
     /// `$XDG_RUNTIME_DIR/autopilot`, verified tmpfs/ramfs.
     XdgRuntime,
+    /// XDG unset: `/run/user/<uid>/autopilot` (the dir exists), verified
+    /// tmpfs/ramfs — the XDG-spec default path, same inference as autopilot.
+    RunUserInferred,
     /// `/dev/shm/autopilot-<uid>`, verified tmpfs/ramfs.
     DevShm,
     /// `/tmp/autopilot-<uid>`, verified tmpfs/ramfs.
@@ -58,6 +63,10 @@ struct LiveEnv {
     override_dir: Option<String>,
     /// `XDG_RUNTIME_DIR`
     xdg_runtime_dir: Option<String>,
+    /// `/run/user/<uid>` exists (probed from the process; injected in tests).
+    /// Gates the XDG-unset inference: a host without a runtime dir per uid
+    /// must fall through to `/dev/shm` as before.
+    run_user_dir_exists: bool,
     /// `CODEFORGE_PROC_MOUNTS` (None = the real `/proc/mounts`)
     proc_mounts: Option<PathBuf>,
     /// The program run as `findmnt` (production: the bare name, PATH-searched).
@@ -69,6 +78,7 @@ impl LiveEnv {
         LiveEnv {
             override_dir: std::env::var("AUTOPILOT_LIVE_DIR").ok(),
             xdg_runtime_dir: std::env::var("XDG_RUNTIME_DIR").ok(),
+            run_user_dir_exists: Path::new(&format!("/run/user/{}", current_uid())).is_dir(),
             proc_mounts: std::env::var("CODEFORGE_PROC_MOUNTS")
                 .ok()
                 .map(PathBuf::from),
@@ -86,13 +96,22 @@ fn resolve_live_base_with(env: &LiveEnv) -> (PathBuf, LiveBaseSource) {
             candidates.push((PathBuf::from(over), LiveBaseSource::Override));
         }
     }
-    if let Some(xdg) = &env.xdg_runtime_dir {
-        if !xdg.is_empty() {
-            candidates.push((
-                PathBuf::from(xdg).join("autopilot"),
-                LiveBaseSource::XdgRuntime,
-            ));
-        }
+    let xdg_set = env
+        .xdg_runtime_dir
+        .as_deref()
+        .is_some_and(|s| !s.is_empty());
+    if xdg_set {
+        candidates.push((
+            PathBuf::from(env.xdg_runtime_dir.as_deref().unwrap()).join("autopilot"),
+            LiveBaseSource::XdgRuntime,
+        ));
+    } else if env.run_user_dir_exists {
+        // XDG unset: derive the XDG-spec default rather than diverging to
+        // /dev/shm — autopilot (courierd) already lands here (01M8J0165).
+        candidates.push((
+            PathBuf::from(format!("/run/user/{uid}/autopilot")),
+            LiveBaseSource::RunUserInferred,
+        ));
     }
     candidates.push((
         PathBuf::from(format!("/dev/shm/autopilot-{uid}")),
@@ -346,6 +365,7 @@ mod tests {
         let env = LiveEnv {
             override_dir: None,
             xdg_runtime_dir: Some(xdg_dir.path().to_string_lossy().into_owned()),
+            run_user_dir_exists: false,
             proc_mounts: None,
             findmnt: bin_dir.path().join("findmnt"),
         };
@@ -368,6 +388,7 @@ mod tests {
         let env = LiveEnv {
             override_dir: None,
             xdg_runtime_dir: Some(xdg_dir.path().to_string_lossy().into_owned()),
+            run_user_dir_exists: false,
             proc_mounts: None,
             findmnt: bin_dir.path().join("findmnt"),
         };
@@ -405,6 +426,7 @@ mod tests {
         let env = LiveEnv {
             override_dir: None,
             xdg_runtime_dir: Some(xdg_dir.path().to_string_lossy().into_owned()),
+            run_user_dir_exists: false,
             proc_mounts: Some(mounts.path().to_path_buf()),
             // An absolute path that does not exist: findmnt is missing.
             findmnt: empty_bin_dir.path().join("findmnt"),
@@ -443,6 +465,7 @@ mod tests {
         let env = LiveEnv {
             override_dir: Some(override_dir.path().to_string_lossy().into_owned()),
             xdg_runtime_dir: Some(xdg_dir.path().to_string_lossy().into_owned()),
+            run_user_dir_exists: false,
             proc_mounts: Some(mounts.path().to_path_buf()),
             findmnt: empty_bin_dir.path().join("findmnt"),
         };
@@ -451,6 +474,104 @@ mod tests {
 
         assert_eq!(source, LiveBaseSource::XdgRuntime);
         assert_eq!(base, xdg_path);
+    }
+
+    /// (h) XDG unset + `/run/user/<uid>` exists ⇒ the inferred XDG-spec
+    /// path wins over /dev/shm (01M8J0165: courierd writes there; codeforge
+    /// must not diverge to a second copy).
+    #[cfg(unix)]
+    #[test]
+    fn xdg_unset_infers_run_user_dir() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let bin_dir = fake_findmnt_dir("#!/bin/sh\necho tmpfs\n");
+
+        let env = LiveEnv {
+            override_dir: None,
+            xdg_runtime_dir: None,
+            run_user_dir_exists: true,
+            proc_mounts: None,
+            findmnt: bin_dir.path().join("findmnt"),
+        };
+
+        let (base, source) = resolve_live_base_with(&env);
+
+        assert_eq!(source, LiveBaseSource::RunUserInferred);
+        assert_eq!(
+            base,
+            PathBuf::from(format!("/run/user/{}/autopilot", current_uid()))
+        );
+    }
+
+    /// (i) XDG unset but no runtime dir for this uid ⇒ still /dev/shm
+    /// (the pre-01M8J0165 behavior, unchanged for such hosts).
+    #[cfg(unix)]
+    #[test]
+    fn xdg_unset_without_run_user_dir_falls_to_dev_shm() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let bin_dir = fake_findmnt_dir("#!/bin/sh\necho tmpfs\n");
+
+        let env = LiveEnv {
+            override_dir: None,
+            xdg_runtime_dir: None,
+            run_user_dir_exists: false,
+            proc_mounts: None,
+            findmnt: bin_dir.path().join("findmnt"),
+        };
+
+        let (base, source) = resolve_live_base_with(&env);
+
+        assert_eq!(source, LiveBaseSource::DevShm);
+        assert_eq!(
+            base,
+            PathBuf::from(format!("/dev/shm/autopilot-{}", current_uid()))
+        );
+    }
+
+    /// (j) the RAM-backing rule still gates the inferred path: an ext4
+    /// `/run/user/<uid>` is rejected and /dev/shm wins.
+    #[cfg(unix)]
+    #[test]
+    fn run_user_inferred_candidate_still_needs_tmpfs() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let bin_dir = fake_findmnt_dir(
+            "#!/bin/sh\ncase \"$2\" in /run/user/*) echo ext4;; *) echo tmpfs;; esac\n",
+        );
+
+        let env = LiveEnv {
+            override_dir: None,
+            xdg_runtime_dir: None,
+            run_user_dir_exists: true,
+            proc_mounts: None,
+            findmnt: bin_dir.path().join("findmnt"),
+        };
+
+        let (base, source) = resolve_live_base_with(&env);
+
+        assert_eq!(source, LiveBaseSource::DevShm);
+        assert_eq!(
+            base,
+            PathBuf::from(format!("/dev/shm/autopilot-{}", current_uid()))
+        );
+    }
+
+    /// (k) an EMPTY XDG_RUNTIME_DIR counts as unset ⇒ the inference applies.
+    #[cfg(unix)]
+    #[test]
+    fn empty_xdg_dir_counts_as_unset_for_the_inference() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let bin_dir = fake_findmnt_dir("#!/bin/sh\necho tmpfs\n");
+
+        let env = LiveEnv {
+            override_dir: None,
+            xdg_runtime_dir: Some(String::new()),
+            run_user_dir_exists: true,
+            proc_mounts: None,
+            findmnt: bin_dir.path().join("findmnt"),
+        };
+
+        let (_base, source) = resolve_live_base_with(&env);
+
+        assert_eq!(source, LiveBaseSource::RunUserInferred);
     }
 
     /// (g) newly created ancestors are 0700 too, not just the leaf — the

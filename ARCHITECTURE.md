@@ -43,7 +43,7 @@ building rows carry a fleet task id and the overview page reads progress from fl
    <project>/.codeforge/         L0 signals、L1 知識、projections/AGENTS.md (每專案獨立)
    ~/.codeforge/                 SQLite (event_inbox, pet)、ship-failed/、usage store (CODEFORGE_DATA_DIR 可換)
    ~/.config/codeforge/          accounts.toml (alias / note / plan, 不上傳)
-   <live>/codeforge/             tmpfs 即時檔 (AUTOPILOT_LIVE_DIR → XDG_RUNTIME_DIR → /dev/shm)
+   <live>/codeforge/             tmpfs 即時檔 (AUTOPILOT_LIVE_DIR → XDG_RUNTIME_DIR → /run/user/<uid>（Xdg 未設時推導） → /dev/shm)
    Mnemos (遠端)                  L2 ledger 與 atoms (契約正本在 Mnemos repo 的 source-contract)
 ```
 

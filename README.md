@@ -285,8 +285,10 @@ The statusline also writes a pet view snapshot (below).
 
 1. `$AUTOPILOT_LIVE_DIR` (override knob)
 2. `$XDG_RUNTIME_DIR/autopilot`
-3. `/dev/shm/autopilot-<uid>`
-4. `/tmp/autopilot-<uid>`
+3. `/run/user/<uid>/autopilot` — only when `XDG_RUNTIME_DIR` is unset/empty and
+   `/run/user/<uid>` exists (the XDG-spec default; same inference autopilot/courierd makes)
+4. `/dev/shm/autopilot-<uid>`
+5. `/tmp/autopilot-<uid>`
 
 Every candidate — including the override — is accepted only if it resolves to a `tmpfs`/`ramfs`
 mount (checked via `findmnt -T <dir> -o FSTYPE -n`; falls back to a longest-prefix match over
