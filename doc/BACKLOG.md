@@ -146,7 +146,7 @@
 
 ### statusline 每次繪製逐檔解析 L1 概念數
 - **Id**: B24
-- **Status**: open
+- **Status**: done
 - **Since**: 2026-06-23
 - **Origin**: self
 - **Problem**: 計算有效概念數時每次繪製都逐檔解析前置資料，沒有快取；概念變多後每次繪製都變慢。
