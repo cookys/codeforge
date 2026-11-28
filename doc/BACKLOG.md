@@ -202,7 +202,7 @@
 
 ### 其他四個村落的像素 sprite
 - **Id**: B30
-- **Status**: open
+- **Status**: done
 - **Since**: 2026-10-31
 - **Origin**: self
 - **Problem**: 目前只有 Rust 村的 Ferris 有像素圖，其他四個村落的寵物在面板上退回字元圖。
