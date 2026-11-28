@@ -881,7 +881,7 @@
 
 ### quota 合併被拒時無訊號：pin／unknown 讀取靜默丟數字，操作員查不到為何配額不顯示
 - **Id**: B96
-- **Status**: open
+- **Status**: done
 - **Origin**: manual
 - **Trigger-Type**: ready
 - **Effort**: S
