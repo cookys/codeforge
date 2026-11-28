@@ -255,8 +255,11 @@ mod tests {
 
     #[test]
     fn decide_returns_none_when_opt_out() {
-        // Env var must be unset for this test; settings flag stays at default 0.
-        std::env::remove_var(super::super::budget::OPT_IN_ENV);
+        // the opt-out case needs the env switch off; the ambient env decides
+        // (B46: no test mutates the process env any more)
+        if std::env::var_os(super::super::budget::OPT_IN_ENV).is_some() {
+            return; // CODEFORGE_COMMENTARY set for this test run: not an opt-out run
+        }
         let conn = fresh_conn();
         let world = GameWorld::load_or_init(&conn).unwrap();
         let boss = DefeatedMob {

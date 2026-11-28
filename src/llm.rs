@@ -38,30 +38,38 @@ use anyhow::{Context, Result};
 use std::io::Write;
 use std::process::Stdio;
 
-/// 解析 env string override;未設或空字串回預設值。
-fn env_or_default(key: &str, default: &str) -> String {
-    std::env::var(key)
-        .ok()
-        .filter(|s| !s.is_empty())
+/// 解析 env string override;未設或空字串回預設值。純函數(B46):測試直接餵值。
+fn override_or(val: Option<String>, default: &str) -> String {
+    val.filter(|s| !s.is_empty())
         .unwrap_or_else(|| default.to_string())
 }
 
-/// ship digest 用的 model alias。env `CODEFORGE_DIGEST_MODEL`,預設 `opus`(bake-off 最佳)。
+/// ship digest 用的 model alias 預設 `opus`(bake-off 最佳);env `CODEFORGE_DIGEST_MODEL` 覆蓋。
+pub const DEFAULT_DIGEST_MODEL: &str = "opus";
 pub fn digest_model() -> String {
-    env_or_default("CODEFORGE_DIGEST_MODEL", "opus")
+    override_or(
+        std::env::var("CODEFORGE_DIGEST_MODEL").ok(),
+        DEFAULT_DIGEST_MODEL,
+    )
 }
 
-/// dream compile / reconcile 用的 model alias。env `CODEFORGE_COMPILE_MODEL`,預設 `haiku`
-/// (PM 01M7C8NM:避免 dream compile 每次冷啟動 Opus)。空字串視同未設。
+/// dream compile / reconcile 用的 model alias 預設 `haiku`
+/// (PM 01M7C8NM:避免 dream compile 每次冷啟動 Opus);env `CODEFORGE_COMPILE_MODEL` 覆蓋,
+/// 空字串視同未設。
+pub const DEFAULT_COMPILE_MODEL: &str = "haiku";
 pub fn compile_model() -> String {
-    env_or_default("CODEFORGE_COMPILE_MODEL", "haiku")
+    override_or(
+        std::env::var("CODEFORGE_COMPILE_MODEL").ok(),
+        DEFAULT_COMPILE_MODEL,
+    )
 }
 
-/// agy(Gemini)fallback 用的 model。env `CODEFORGE_AGY_MODEL`,預設快又夠好的 Flash。
+/// agy(Gemini)fallback 用的 model,env `CODEFORGE_AGY_MODEL` 覆蓋,預設快又夠好的 Flash。
 /// 預設字串是 `agy models` 的人類可讀 label(非 API id);agy 改版若重命名(如 Gemini 3.6)
 /// 此預設會靜默失效 → 鏈落到 codex。要換時對照 `agy models` 輸出更新。
+const DEFAULT_AGY_MODEL: &str = "Gemini 3.5 Flash (Medium)";
 fn agy_model() -> String {
-    env_or_default("CODEFORGE_AGY_MODEL", "Gemini 3.5 Flash (Medium)")
+    override_or(std::env::var("CODEFORGE_AGY_MODEL").ok(), DEFAULT_AGY_MODEL)
 }
 
 /// 從 headless CLI / API 回應解析出的 token 用量。
@@ -95,11 +103,19 @@ fn timeout_secs() -> u64 {
 /// 系統 1-min load / 核心數 > `CODEFORGE_LLM_MAX_LOAD_PER_CORE`(預設 2.0)→ true(該退讓)。
 /// 讀不到 /proc/loadavg(非 Linux)→ false(不擋,保持原行為)。
 fn load_too_high() -> bool {
-    let max_per_core = std::env::var("CODEFORGE_LLM_MAX_LOAD_PER_CORE")
-        .ok()
-        .and_then(|s| s.parse::<f64>().ok())
+    load_too_high_with(parse_ceiling(
+        std::env::var("CODEFORGE_LLM_MAX_LOAD_PER_CORE").ok(),
+    ))
+}
+
+/// ceiling 的純解析(B46):未設/非數值/非正數 → 預設 2.0。
+fn parse_ceiling(val: Option<String>) -> f64 {
+    val.and_then(|s| s.parse::<f64>().ok())
         .filter(|v| *v > 0.0)
-        .unwrap_or(2.0);
+        .unwrap_or(2.0)
+}
+
+fn load_too_high_with(max_per_core: f64) -> bool {
     let Ok(s) = std::fs::read_to_string("/proc/loadavg") else {
         return false;
     };
@@ -383,47 +399,23 @@ mod tests {
         assert!(a.windows(2).any(|w| w == ["--mode", "plan"]), "{a:?}");
     }
 
-    // CODEFORGE_AGY_MODEL 是本檔唯一讀者,測試獨佔此 env key(不與他測爭用)。
+    // model alias 以值注入測試(B46):測試不再改行程環境。
     #[test]
-    fn agy_model_default_and_override() {
-        std::env::remove_var("CODEFORGE_AGY_MODEL");
-        assert_eq!(agy_model(), "Gemini 3.5 Flash (Medium)");
-
-        std::env::set_var("CODEFORGE_AGY_MODEL", "Gemini 9 Ultra");
-        assert_eq!(agy_model(), "Gemini 9 Ultra");
-
-        // 空字串視同未設 → 回預設(對齊 digest_model 的 filter)。
-        std::env::set_var("CODEFORGE_AGY_MODEL", "");
-        assert_eq!(agy_model(), "Gemini 3.5 Flash (Medium)");
-
-        std::env::remove_var("CODEFORGE_AGY_MODEL");
+    fn override_unset_or_empty_keeps_default() {
+        assert_eq!(override_or(None, "haiku"), "haiku");
+        assert_eq!(override_or(Some(String::new()), "haiku"), "haiku");
+        assert_eq!(override_or(Some("sonnet".into()), "haiku"), "sonnet");
+        assert_eq!(
+            override_or(Some("Gemini 9 Ultra".into()), DEFAULT_AGY_MODEL),
+            "Gemini 9 Ultra"
+        );
     }
 
     #[test]
-    fn compile_model_default_and_override_and_digest_model_is_opus() {
-        let prev_compile = std::env::var_os("CODEFORGE_COMPILE_MODEL");
-        let prev_digest = std::env::var_os("CODEFORGE_DIGEST_MODEL");
-
-        std::env::remove_var("CODEFORGE_COMPILE_MODEL");
-        std::env::remove_var("CODEFORGE_DIGEST_MODEL");
-        assert_eq!(compile_model(), "haiku");
-        assert_eq!(digest_model(), "opus");
-
-        std::env::set_var("CODEFORGE_COMPILE_MODEL", "");
-        assert_eq!(compile_model(), "haiku");
-
-        std::env::set_var("CODEFORGE_COMPILE_MODEL", "sonnet");
-        assert_eq!(compile_model(), "sonnet");
-        assert_eq!(digest_model(), "opus");
-
-        match prev_compile {
-            Some(v) => std::env::set_var("CODEFORGE_COMPILE_MODEL", v),
-            None => std::env::remove_var("CODEFORGE_COMPILE_MODEL"),
-        }
-        match prev_digest {
-            Some(v) => std::env::set_var("CODEFORGE_DIGEST_MODEL", v),
-            None => std::env::remove_var("CODEFORGE_DIGEST_MODEL"),
-        }
+    fn model_defaults_are_the_documented_choices() {
+        assert_eq!(DEFAULT_COMPILE_MODEL, "haiku");
+        assert_eq!(DEFAULT_DIGEST_MODEL, "opus");
+        assert_eq!(DEFAULT_AGY_MODEL, "Gemini 3.5 Flash (Medium)");
     }
 
     #[test]
@@ -463,12 +455,16 @@ mod tests {
         assert!(parse_claude_json(r#"{"type":"result","result":"   "}"#).is_err());
     }
 
-    /// 限流閥 load ceiling:閥值設極高時永不擋(load/core 不可能超過 1e6)。
+    /// 限流閥 load ceiling:極高閥值永不擋(load/core 不可能超過 1e6);
+    /// ceiling 解析純函數(B46):未設/空/非正數 → 預設 2.0。
     #[test]
-    fn load_ceiling_huge_threshold_never_throttles() {
-        std::env::set_var("CODEFORGE_LLM_MAX_LOAD_PER_CORE", "1000000");
-        assert!(!load_too_high(), "閥值極高時不該 throttle");
-        std::env::remove_var("CODEFORGE_LLM_MAX_LOAD_PER_CORE");
+    fn load_ceiling_parses_and_huge_never_throttles() {
+        assert_eq!(parse_ceiling(Some("1000000".into())), 1000000.0);
+        assert_eq!(parse_ceiling(Some(String::new())), 2.0);
+        assert_eq!(parse_ceiling(Some("0".into())), 2.0);
+        assert_eq!(parse_ceiling(Some("abc".into())), 2.0);
+        assert_eq!(parse_ceiling(None), 2.0);
+        assert!(!load_too_high_with(1_000_000.0), "閥值極高時不該 throttle");
     }
 
     /// 限流閥 single-flight:同一鎖路徑,持有時第二次拿不到,釋放後可再拿。
