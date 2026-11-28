@@ -1,9 +1,12 @@
 import { GLYPHS } from '../vendor/tux/glyphs'
 import { PALETTE } from '../vendor/tux/palette'
 import { pct } from '../vendor/tux/format'
-// G40 display of the quota mirror (pure: no `$`, no I/O). The model is ./quota.ts; the words come from ./strings.ts.
+// G40 mirror display and B100 summary resolution (injected I/O). The mirror model is ./quota.ts; display words come from ./strings.ts.
 // Spec: doc/plans/2026-11-03-g40-usage-accounts.md §3-§6 and §10 (v4 deltas), TUI guideline §3.1-§3.5.
 
+import type { EngineInterface } from 'claude-code'
+import { parseUsage, usageSummaryPath, USAGE_MAX_BYTES } from './model'
+import type { UsageView } from './model'
 import { CHIP_GAP, CHIP_SPACE, chipParts, countdown, displayWidth, meter, padRight } from './model'
 import type { SummaryPart } from './model'
 import { QUOTA_CONTRACT, isTight, mergeQuota, tightest, tokenWarn } from './quota'
@@ -32,18 +35,20 @@ const trimSlash = (p: string) => (p.length > 1 ? p.replace(/\/+$/, '') : p)
  * The directories `<live_dir>` can be, in autopilot's order: `$AUTOPILOT_LIVE_DIR` alone (an override is honoured, never replaced);
  * else `$XDG_RUNTIME_DIR/autopilot`, or (XDG unset) `/run/user/<uid>/autopilot`; then `/dev/shm/autopilot-<uid>`; last `~/.autopilot`.
  * A `/tmp` candidate is never listed: the mod cannot tell whether /tmp is RAM-backed, and a mirror found only there is not a mirror.
+ * B100 summary mode scans the full sequence, including inferred XDG even when XDG is set; mirror defaults stay unchanged.
  * Every candidate but the override and the `~/.autopilot` fallback must exist to be chosen. An unknown uid drops the uid-named candidates.
  */
-export function quotaLiveCandidates(env: QuotaEnv, uid: number | null): LiveCandidate[] {
+export function quotaLiveCandidates(env: QuotaEnv, uid: number | null, purpose: 'mirror' | 'summary' = 'mirror'): LiveCandidate[] {
   const over = env.AUTOPILOT_LIVE_DIR
-  if (over) return [{ dir: trimSlash(over), source: 'override' }]
+  if (over && purpose === 'mirror') return [{ dir: trimSlash(over), source: 'override' }]
   const out: LiveCandidate[] = []
+  if (over) out.push({ dir: trimSlash(over), source: 'override' })
   const xdg = env.XDG_RUNTIME_DIR
   if (xdg) out.push({ dir: trimSlash(xdg) + '/autopilot', source: 'xdg' })
-  else if (uid !== null) out.push({ dir: `/run/user/${uid}/autopilot`, source: 'xdg-inferred' })
+  if (uid !== null && (!xdg || purpose === 'summary')) out.push({ dir: `/run/user/${uid}/autopilot`, source: 'xdg-inferred' })
   if (uid !== null) out.push({ dir: `/dev/shm/autopilot-${uid}`, source: 'shm' })
   if (env.HOME) out.push({ dir: trimSlash(env.HOME) + '/.autopilot', source: 'fallback' })
-  return out
+  return out.filter((c, i) => out.findIndex(other => other.dir === c.dir) === i)
 }
 
 /** The first candidate that exists (the override and the fallback need no check); null when there is none. */
@@ -52,6 +57,34 @@ export function quotaLiveDir(env: QuotaEnv, uid: number | null, exists: (dir: st
     if (c.source === 'override' || c.source === 'fallback' || exists(c.dir)) return c.dir
   }
   return null
+}
+
+const SUMMARY_DIVERGENCE_WARNING = 'forge-stats: warning: multiple summary.json copies'
+
+/** B100: scan all summary candidates before reading the first existing copy. Mirror I/O is separate. */
+export async function readUsageSummary(
+  fs: Pick<EngineInterface['fs'], 'stat' | 'read'>, bases: readonly string[], now: number, debug: (line: string) => Promise<void>,
+): Promise<UsageView> {
+  const copies = []
+  for (const base of [...new Set(bases.map(trimSlash))]) {
+    const path = usageSummaryPath(base)
+    const stat = await fs.stat(path).catch(() => undefined)
+    if (stat !== undefined) copies.push({ path, stat })
+  }
+  if (copies.length >= 2) {
+    // JSON quoting keeps paths with embedded newlines on a single log line.
+    await debug(SUMMARY_DIVERGENCE_WARNING + ': ' + JSON.stringify(copies.map(c => c.path))).catch(() => undefined)
+  }
+  const first = copies[0]
+  if (!first) return parseUsage(null, now)
+  const { path, stat } = first
+  if (stat.isLink || stat.kind !== 'file' || stat.size > USAGE_MAX_BYTES) return parseUsage('', now)
+  try {
+    const text = await fs.read(path)
+    return parseUsage(typeof text === 'string' ? text : '', now)
+  } catch {
+    return parseUsage('', now)
+  }
 }
 
 // ---------------------------------------------------------------------------------------------

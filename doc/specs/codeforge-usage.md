@@ -329,6 +329,35 @@ forge-stats 與 `validate` 已接受。升級前就存在、之後沒再成長�
 `days` 是最近 7 天，專案已加總掉。`usage push` 讀回、驗證、把驗過的 bytes 以固定檔名
 `usage-summary.json` 交給 `fleet upload`，不送本機路徑。
 
+### 讀取端單一來源（B100）
+
+只收斂本機 `summary.json` 的讀取。Rust `usage export`／`usage push` 與 forge-stats 用量讀取端，
+正規化候選 base 的尾斜線、依序去重，掃描 `<base>/codeforge/usage/summary.json`：
+
+1. `$AUTOPILOT_LIVE_DIR`（set 且非空）。
+2. `$XDG_RUNTIME_DIR/autopilot`（set 且非空）。
+3. `/run/user/<uid>/autopilot`（uid 已知就列入，即使 XDG 已設；與前項去重）。
+4. `/dev/shm/autopilot-<uid>`（uid 已知）。
+5. `/tmp/autopilot-<uid>`（只有 Rust；TS 維持不列 `/tmp`，因 mod 無法確認其是否為 RAM-backed，
+   見 `hooks/quota-view.ts` 候選註解）。
+6. `~/.autopilot`（HOME set）。
+
+TS 保留既有 `~/.autopilot/live-pointer.json` 的候選在 override 之後、XDG 之前；pet 的 `liveBase`
+不提升 summary 的優先序。依序取第一份**存在**的 summary；不驗 tmpfs、不比較新舊、不合併內容。
+首份存在卻不合規格或讀取失敗，仍依既有驗證回報，不改取下一份。
+
+所有候選仍掃完：有 ≥2 處存在就發一行 `warning: multiple summary.json copies`，列全部存在路徑。
+Rust 走 stderr，每 process 至多一次；TS 走 mod debug 檔 `~/.autopilot/forge-stats-debug.log`
+（保留最近一行；HOME 未設時寫在第一個候選 base 下）。路徑以 JSON escaping 保證一行；
+warning 是一般字串常量，不進 locales 或 `strings.ts` 鏡像區。不改 pane 字詞、版面或 statusline，
+statusline 永遠恰一行；這些本機診斷路徑不進 stdout 或上傳 blob。
+
+**Known limitations**：writer 的 env 漂移仍屬 host 側（hangar 評估設 `XDG_RUNTIME_DIR`）；
+`resolve_live_base()` 寫入順序不變。兄弟檔（`fleet-quota.json`、`trinity-quota.json`、
+`collect.stamp`、`logins-*`／`pins-*`／`identity-*`）與 autocollect 觸發閘門不收斂；
+quota mirror（別台推過來的鏡像檔）維持自己的解析契約。設了 `AUTOPILOT_LIVE_DIR` 的 process
+仍以自個 override 為先，因此不同 process 的 override 仍可能選到不同份。
+
 ## 每小時匯出（`usage export --hourly`）
 
 `codeforge usage export --hourly` 先做與 `usage export` 相同的收集（寫 `summary.json`），再把下面這份
@@ -423,6 +452,7 @@ stdout（結尾一個換行），不印 summary。與 `--hourly` 互斥。
   規則；常數在 `QUOTA_CONTRACT`（`contract:begin quota`），cargo test 讀出 TS 區塊比對。
 - `<live_dir>`：`$AUTOPILOT_LIVE_DIR` → `$XDG_RUNTIME_DIR/autopilot` → `/run/user/<uid>/autopilot`
   （僅在 xdg 未設且目錄存在）→ `/dev/shm/autopilot-<uid>` → `~/.autopilot`；不採 `/tmp` 候選。
+  此為 quota mirror 契約；summary 的完整掃描與分歧 warning 見「讀取端單一來源（B100）」。
 - 讀檔：Rust 以 `O_NOFOLLOW` 開檔、對已開的檔 fstat 確認是一般檔與大小（≤ 32 KiB）；forge-stats 的
   `$.fs` 沒有 no-follow，改為讀後再驗大小與 stat。最多 64 個 provider 目錄、256 個 view，其餘只計數。
 - 過渡：`<live_dir>/quota/` 不存在時，statusline 與 forge-stats 的輸出和 G36 完全相同（測試逐位元組比對）；
@@ -527,7 +557,7 @@ Claude/GPT pool 的鍵是 `agyclaude-<hash8>`（實作 `src/usage/agy.rs`）。
 
 **寫入**：這次匯入裡 `observed_at` 最新的那一行，比 `<live_base>/codeforge/usage/trinity-quota.json` 裡的 `observed_ms` 新時才覆寫（0600、原子寫入）：`observed_ms`（unix 毫秒）、`pct`、`resets_at`（unix 秒）。不寫 `usage.db`，不進 `usage export --hourly`。`codeforge usage` 收集時讀這份檔，做成週視窗快照（沒有 5 小時窗）；`CODEFORGE_USAGE_TRINITY=0` 時不讀。快照比 `quota::MAX_AGE_MS`（6 小時）舊、或 `resets_at` 已過，就不進 summary。
 
-**收件**：`scripts/trinity-import/trinity-import.sh`（`CODEFORGE_TRINITY_SENDERS` 與 `CODEFORGE_TRINITY_NOTIFY` 沒有預設值，由選用的 `${CODEFORGE_TRINITY_ENV:-$HOME/.config/codeforge/trinity.env}` 或環境提供；沒設就 exit 2），由 systemd user timer 每 15 分鐘執行一次（`codeforge-trinity-import.timer`）。它讀這台 fleet-cli 的收件匣（`fleet inbox --peek --json`），只收 courier 證明的 `from` 在 `CODEFORGE_TRINITY_SENDERS`（沒有預設，必須設；內容是 trinity 與它那台 fleet-cli 的位址：trinity 那台用排程跑 shell `fleet send` 時，寄件者是那台的 fleet-cli；hub 只認證到 courier 這層，所以內容一律當不可信資料解析）裡、內容是 `trinity-usage/1` JSON 的訊息，每則訊息只匯入一次。匯入失敗，或成功匯入後超過 `CODEFORGE_TRINITY_STALE_H`（預設 168，即一個週配額窗）小時沒有新資料，就通知 `CODEFORGE_TRINITY_NOTIFY` 列的成員一次（每則訊息一次，每天一次）。trinity 只在被叫醒、`usage.json` 有變動時才送，閒置時不送；閒置時它的週用量也不會增加，所以舊讀數仍然正確。原本的 24 小時門檻在 2026-11-14 誤報過一次（trinity 只是閒置），因此放寬到一週：整個週窗都沒資料，才可能是送出端壞了。unit 固定 `AUTOPILOT_LIVE_DIR=/dev/shm/autopilot-%U`：systemd 會帶 `XDG_RUNTIME_DIR`，不固定的話 codeforge 會寫到 `/run/user/<uid>/autopilot`，而跑 `codeforge usage` 的 Claude session 沒有這個變數、讀的是 `/dev/shm`，兩邊對不上（2026-11-13 第一筆就這樣沒進 summary）。
+**收件**：`scripts/trinity-import/trinity-import.sh`（`CODEFORGE_TRINITY_SENDERS` 與 `CODEFORGE_TRINITY_NOTIFY` 沒有預設值，由選用的 `${CODEFORGE_TRINITY_ENV:-$HOME/.config/codeforge/trinity.env}` 或環境提供；沒設就 exit 2），由 systemd user timer 每 15 分鐘執行一次（`codeforge-trinity-import.timer`）。它讀這台 fleet-cli 的收件匣（`fleet inbox --peek --json`），只收 courier 證明的 `from` 在 `CODEFORGE_TRINITY_SENDERS`（沒有預設，必須設；內容是 trinity 與它那台 fleet-cli 的位址：trinity 那台用排程跑 shell `fleet send` 時，寄件者是那台的 fleet-cli；hub 只認證到 courier 這層，所以內容一律當不可信資料解析）裡、內容是 `trinity-usage/1` JSON 的訊息，每則訊息只匯入一次。匯入失敗，或成功匯入後超過 `CODEFORGE_TRINITY_STALE_H`（預設 168，即一個週配額窗）小時沒有新資料，就通知 `CODEFORGE_TRINITY_NOTIFY` 列的成員一次（每則訊息一次，每天一次）。trinity 只在被叫醒、`usage.json` 有變動時才送，閒置時不送；閒置時它的週用量也不會增加，所以舊讀數仍然正確。原本的 24 小時門檻在 2026-11-14 誤報過一次（trinity 只是閒置），因此放寬到一週：整個週窗都沒資料，才可能是送出端壞了。unit 固定 `AUTOPILOT_LIVE_DIR=/dev/shm/autopilot-%U`：systemd 會帶 `XDG_RUNTIME_DIR`，不固定的話 codeforge 會寫到 `/run/user/<uid>/autopilot`，而跑 `codeforge usage` 的 Claude session 沒有這個變數、讀的是 `/dev/shm`，兩邊對不上（2026-11-13 第一筆就這樣沒進 summary）。B100 只收斂 summary 的讀取；此處 trinity-quota.json 的 writer／兄弟檔環境差異仍需 host 側固定，timer 的 override 繼續保留。
 
 ## 全帳號配額表（`usage fleet`）
 

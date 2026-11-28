@@ -7,7 +7,7 @@ import { displayWidth, parseSprite, summaryParts } from '../hooks/model'
 import { FERRIS } from './ferris-sprite'
 import { makeT } from '../hooks/strings'
 import {
-  QUOTA_MAX_PROVIDERS, NO_QUOTA, parseQuotaNs, pickProviders, pickViews, quotaBand, quotaBandForms, quotaEntries, quotaLiveCandidates, quotaLiveDir, quotaPaneLines,
+  QUOTA_MAX_PROVIDERS, NO_QUOTA, parseQuotaNs, pickProviders, pickViews, quotaBand, quotaBandForms, quotaEntries, quotaLiveCandidates, quotaLiveDir, quotaPaneLines, readUsageSummary,
 } from '../hooks/quota-view'
 import type { DirEntry, QuotaState } from '../hooks/quota-view'
 
@@ -115,6 +115,77 @@ test('quotaLiveDir follows the contract order: override, xdg, xdg-inferred, shm,
   // nothing to go on
   expect(quotaLiveDir({}, null, all)).toBe(null)
   expect(quotaLiveDir({ AUTOPILOT_LIVE_DIR: '', HOME }, 1000, never)).toBe('/home/t/.autopilot')
+})
+
+test('summary candidates keep the full B100 order with override and custom XDG, and deduplicate trailing slashes', () => {
+  const env = { AUTOPILOT_LIVE_DIR: '/override///', XDG_RUNTIME_DIR: '/custom-xdg/', HOME: '/home/t/' }
+  expect(quotaLiveCandidates(env, 1000, 'summary').map(c => c.dir)).toEqual([
+    '/override', '/custom-xdg/autopilot', '/run/user/1000/autopilot', '/dev/shm/autopilot-1000', '/home/t/.autopilot',
+  ])
+  expect(quotaLiveCandidates({ ...env, AUTOPILOT_LIVE_DIR: '/run/user/1000/autopilot/', XDG_RUNTIME_DIR: '/run/user/1000/' }, 1000, 'summary').map(c => c.dir)).toEqual([
+    '/run/user/1000/autopilot', '/dev/shm/autopilot-1000', '/home/t/.autopilot',
+  ])
+  expect(quotaLiveCandidates({}, null, 'summary')).toEqual([])
+  // Summary diagnostics must never expand the quota mirror's override semantics.
+  expect(quotaLiveCandidates(env, 1000)).toEqual([{ dir: '/override', source: 'override' }])
+})
+
+const SUMMARY_SUFFIX = '/codeforge/usage/summary.json'
+const summaryFixture = (copies: Record<string, string>) => {
+  const reads: string[] = []
+  const stats: string[] = []
+  const warnings: string[] = []
+  const io = {
+    stat: async (path: string) => {
+      stats.push(path)
+      if (!(path in copies)) throw new Error('ENOENT')
+      return { kind: 'file' as const, size: copies[path]!.length, mtimeMs: 0, isLink: false }
+    },
+    read: async (path: string) => { reads.push(path); return copies[path]! },
+  }
+  return { io, reads, stats, warnings, debug: async (line: string) => { warnings.push(line) } }
+}
+const summaryText = (alias: string) => JSON.stringify({
+  schema: 'codeforge.usage-summary/1', generated_at_ms: NOW_MS, host: 'host-1a2b3c4d', prices_as_of: '2026-10-06',
+  accounts: [{ alias, written_at_ms: NOW_MS, five_hour: null, seven_day: null }], days: [],
+})
+
+test('quota-view summary divergence picks inferred before shm and emits one warning listing all copies', async () => {
+  const first = '/run/user/1000/autopilot' + SUMMARY_SUFFIX
+  const second = '/dev/shm/autopilot-1000' + SUMMARY_SUFFIX
+  const f = summaryFixture({ [first]: summaryText('first'), [second]: summaryText('second') })
+  const bases = quotaLiveCandidates({ HOME: '/home/t' }, 1000, 'summary').map(c => c.dir)
+  const got = await readUsageSummary(f.io, bases, NOW_MS, f.debug)
+  expect(got.status).toBe('ok')
+  expect(got.accounts.map(a => a.alias)).toEqual(['first'])
+  expect(f.reads).toEqual([first])
+  expect(f.warnings).toHaveLength(1)
+  expect(f.warnings[0]).toContain('warning: multiple summary.json copies')
+  expect(f.warnings[0]).toContain(first)
+  expect(f.warnings[0]).toContain(second)
+  expect(f.warnings[0]!.split('\n')).toHaveLength(1)
+})
+
+test('quota-view single late summary and missing summaries are silent; duplicate bases do not create divergence', async () => {
+  const late = '/home/t/.autopilot' + SUMMARY_SUFFIX
+  const f = summaryFixture({ [late]: summaryText('only') })
+  const bases = quotaLiveCandidates({ HOME: '/home/t' }, 1000, 'summary').map(c => c.dir)
+  const got = await readUsageSummary(f.io, [...bases, '/home/t/.autopilot///'], NOW_MS, f.debug)
+  expect(got.accounts.map(a => a.alias)).toEqual(['only'])
+  expect(f.warnings).toEqual([])
+  expect(f.stats.filter(p => p === late)).toHaveLength(1)
+  const missing = summaryFixture({})
+  expect((await readUsageSummary(missing.io, bases, NOW_MS, missing.debug)).status).toBe('missing')
+  expect(missing.warnings).toEqual([])
+})
+
+test('quota-view summary selection uses existence, even if the first copy is invalid or debug writing fails', async () => {
+  const first = '/run/user/1000/autopilot' + SUMMARY_SUFFIX
+  const second = '/dev/shm/autopilot-1000' + SUMMARY_SUFFIX
+  const f = summaryFixture({ [first]: '{', [second]: summaryText('second') })
+  const got = await readUsageSummary(f.io, ['/run/user/1000/autopilot', '/dev/shm/autopilot-1000'], NOW_MS, async () => { throw new Error('read-only debug dir') })
+  expect(got.status).toBe('bad')
+  expect(f.reads).toEqual([first])
 })
 
 // ---- the listing rules ----

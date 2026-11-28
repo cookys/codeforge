@@ -22,15 +22,12 @@ import {
   sessionViewPath,
   staleMinutes,
   summaryParts,
-  USAGE_MAX_BYTES,
   USAGE_STALE_MS,
   compactCount,
   countdown,
-  parseUsage,
-  usageSummaryPath,
 } from './model'
 import type { UsageView } from './model'
-import { NO_QUOTA, parseQuotaNs, pickProviders, pickViews, quotaBand, quotaBandForms, quotaEntries, quotaLiveCandidates, quotaLiveDir, quotaPaneLines, QUOTA_NS_MAX_BYTES } from './quota-view'
+import { NO_QUOTA, parseQuotaNs, pickProviders, pickViews, quotaBand, quotaBandForms, quotaEntries, quotaLiveCandidates, quotaLiveDir, quotaPaneLines, readUsageSummary, QUOTA_NS_MAX_BYTES } from './quota-view'
 import type { DirEntry, QuotaState } from './quota-view'
 import { byteLength, parseQuotaView, QUOTA_CONTRACT } from './quota'
 import { CONTROL_ROWS, clipCells, newPaneScroll, scrolled, windowOf } from './pane-view'
@@ -110,10 +107,9 @@ async function resolveLocale($: EngineInterface): Promise<Locale> {
   return localeFrom({ env, language, lang })
 }
 
-// Where codeforge may have written the snapshot, in the order codeforge resolves its live base
-// (`src/live.rs`: AUTOPILOT_LIVE_DIR, XDG_RUNTIME_DIR/autopilot, …, ~/.autopilot), with the
-// pointer autopilot's own mods read slotted in after the override. The first readable file wins.
-async function liveBases($: EngineInterface): Promise<string[]> {
+// Snapshot bases; summary mode uses B100's full scan, with the existing pointer after override.
+// Pet, heartbeat and sibling readers retain their existing candidates.
+async function liveBases($: EngineInterface, purpose: 'snapshot' | 'summary' = 'snapshot'): Promise<string[]> {
   const home = (await $.env.get('HOME').catch(() => undefined)) || undefined
   const over = (await $.env.get('AUTOPILOT_LIVE_DIR').catch(() => undefined)) || undefined
   const xdg = (await $.env.get('XDG_RUNTIME_DIR').catch(() => undefined)) || undefined
@@ -126,6 +122,11 @@ async function liveBases($: EngineInterface): Promise<string[]> {
     } catch {
       pointed = undefined
     }
+  }
+  if (purpose === 'summary') {
+    const candidates = quotaLiveCandidates({ AUTOPILOT_LIVE_DIR: over, XDG_RUNTIME_DIR: xdg, HOME: home }, await quotaUid($), 'summary').map(c => c.dir)
+    if (pointed) candidates.splice(over ? 1 : 0, 0, pointed)
+    return [...new Set(candidates.map(p => p.length > 1 ? p.replace(/\/+$/, '') : p))]
   }
   const bases = [over, pointed, xdg ? xdg + '/autopilot' : undefined, home ? home + '/.autopilot' : undefined]
   return [...new Set(bases.filter((x): x is string => typeof x === 'string'))]
@@ -252,24 +253,15 @@ let paneTab: PaneTab = 'pet'
 const paneScroll: Record<PaneTab, PaneScroll> = { pet: newPaneScroll(), usage: newPaneScroll(), fleet: newPaneScroll() }
 const paneTotal: Record<PaneTab, number> = { pet: 0, usage: 0, fleet: 0 }
 
-// Bounded: a regular file that is not a link and at most USAGE_MAX_BYTES, checked before the read and again on the text. Never spawns codeforge.
+// B100: first existing summary in the fixed candidate order, independent of pet's liveBase.
+// Scan every candidate for divergence, then apply the existing bounded read to the chosen file.
 async function readUsage($: EngineInterface, now: number): Promise<UsageView> {
-  // liveBase is only a guess until pet.json is found (refreshPet falls back to the first candidate without checking it exists), so the other
-  // candidates stay in the scan, after liveBase: the first summary that exists wins, as codeforge's resolver takes the first dir that exists
-  const bases = [...new Set([...(liveBase !== null ? [liveBase] : []), ...(await liveBases($))])]
-  for (const b of bases) {
-    const path = usageSummaryPath(b)
-    const st = await $.fs.stat(path).catch(() => undefined)
-    if (st === undefined) continue
-    if (st.isLink || st.kind !== 'file' || st.size > USAGE_MAX_BYTES) return parseUsage('', now) // present but not readable as the contract says: bad
-    try {
-      const text = await $.fs.read(path)
-      return parseUsage(typeof text === 'string' ? text : '', now)
-    } catch {
-      return parseUsage('', now)
-    }
-  }
-  return parseUsage(null, now)
+  const bases = await liveBases($, 'summary')
+  return readUsageSummary({ stat: path => $.fs.stat(path), read: path => $.fs.read(path) }, bases, now, async line => {
+    const home = await $.env.get('HOME').catch(() => undefined)
+    const debugBase = home ? home.replace(/\/+$/, '') + '/.autopilot' : bases[0]
+    await $.fs.write(debugBase + '/forge-stats-debug.log', line + '\n')
+  })
 }
 
 // ---- the 全部帳號 tab: `<base>/codeforge/usage/fleet-quota.json`, written by `codeforge usage collect` when CODEFORGE_FLEET_USAGE_DIR is set ----
