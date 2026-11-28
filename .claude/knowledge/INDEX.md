@@ -4,6 +4,8 @@
 
 | Date | Category | Title | File |
 |------|----------|-------|------|
+| 2026-11-29 | env | Bash `cd` 跨呼叫殘留 → 合併後 close commit 錯落 worktree 分支（develop 推了但少一筆）；主 clone git 操作一律 `git -C`、commit 前查 branch；錯落就 cherry-pick 回 develop | `environment.md` |
+| 2026-11-29 | env | hippo 補遺：`new` kind 是位置參數、trigger/effort/origin 走 `--tag`、provenance 三旗標必填；新建紀錄要 `git add .hippo/` 整份（body/record untracked）；私有外洩閘門也掃 Rust 測試 fixture（host 名是 denylist token→用中性字串）；ready 列欄位是粗體要比對 `\*\*Status\*\*:` | `environment.md` |
 | 2026-11-28 | env | hippo per-clone store / committed body 不可删（用 reset 未推的 commit 撤銷）/ 私有外洩閘門掃 .hippo bodies（host 名是 denylist token） | `environment.md` |
 | 2026-11-02 | env | settings.json symlink atomic write / hook command forwarder subcommand / shared dotfiles settings：rename 會把 symlink 換成一般檔 → 先 canonicalize 寫 target；hook 用 `codeforge hook` 子命令不帶路徑版號、轉發器錯誤 exit 1 不是 2；共用檔偵測（git 子行程 stdio null、清 GIT_*） | `environment.md` |
 | 2026-10-31 | arch | AbovePrompt band layout / statusline heartbeat detection：band 一實例、上層不呼叫 next 就輪不到；mod 心跳檔讓 statusline 縮成 2 行 | `harness-patterns.md` |

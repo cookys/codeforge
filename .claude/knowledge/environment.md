@@ -170,5 +170,16 @@ git -c user.name=<名稱> -c user.email=<公司信箱> commit -m "..."
 **Date**: 2026-11-28 | **Context**: B88 backlog 列登記，在 worktree 建紀錄後到主 clone `hippo set` 報 not-found；隨後 pre-push 被私有外洩閘門擋
 **Problem**: (1) `.hippo/` 是每個 clone（含 worktree）各自的追蹤目錄：在 worktree 跑 `hippo new`，紀錄落在該 worktree，主 clone 看不到（`hippo set <id>` → not-found，兩邊生成的 BACKLOG 视图也不同）。(2) hippo 無 `delete`；已提交的 body 檔被删時 pre-commit 的 hippo 檢查會擋（"a committed body file was removed or changed"），`hippo doctor --restore-ops` 會把檔還原回來。(3) 私有外洩閘門（pre-push）掃整個 public tree **包含 .hippo bodies**：backlog 內文引用 host 名（denylist token）會整推被擋，且 `hippo edit` 換內文後**舊 hash 的 body 檔仍在 commit 裡**，擋不變。
 **Solution**: 紀錄的建立/關閉/修改一律在主 clone 跑。未推送的紀錄提交要撤銷時：`git reset <base>`（紀錄檔變 untracked）→ 刪檔 → 重新 `hippo new` → 重新提交；已推送就發更正提交、別刪 body。寫 backlog 內文引用實例時改寫 host 名（例：「accounts[2] 所在 host 的 snapshot」）。
-**When this fires**: 在 worktree 裡碰 hippo、想刪 hippo 紀錄、或 pre-push 私有外洩檢查指到 `.hippo/bodies/*`。
-**Related**: `doc/BACKLOG.md` 由 `scripts/backlog-view.sh` 生成
+**hippo new 旗標語意**（2026-11-29 補）：kind 是**位置參數**（`hippo new issue …`），不是 `--kind`；`--trigger`／`--effort`／`--area`／`--pointer` 都不是旗標（會 `unknown flag`）——trigger／effort／origin 走 `--tag trigger:ready --tag effort:s --tag origin:manual`，pointer 寫進 body。provenance 要用 `hippo set <short> provenance --kind autopilot-backlog --value B96 --locator 'doc/BACKLOG.md#B96'`（三個都必填）才會進生成的 BACKLOG；`hippo close <short>` 不帶 `--note`。
+**新建紀錄要整份 store 入庫**（2026-11-29 補）：`hippo new` 會同時產生 `.hippo/ops/<id>.jsonl`、`.hippo/bodies/<hash>.md`、`.hippo/records/<id>.md` 三個檔（後兩個 untracked）。提交只 `git add .hippo/ops/` 會被 hippo pre-commit 擋（`body-missing`＋`header-mismatch`）→ store 提交一律 `git add .hippo/`（外加重新生成的 `doc/BACKLOG.md`）。
+**私有外洩閘門也掃 Rust 測試碼**（2026-11-29 補）：denylist 收的是 host／org 名等 token 的 hash，**整棵 public tree 都掃**，不只 .hippo bodies。Rust 測試 fixture 把 org 寫成某個真實 host 名（本身即 denylist token）會讓 `check-private-leaks` 報 `denylisted token`、check-all 紅。修法：fixture 用中性字串（`"acme"`），別拿真實 host／org 名當時段值。
+**When this fires**: 在 worktree 裡碰 hippo、想刪 hippo 紀錄、`hippo new`/`hippo set` 報 unknown flag 或 not-found、store 提交被 body-missing 擋、pre-push 私有外洩檢查指到 `.hippo/bodies/*` **或 `src/**.rs:NNN`**、或 check-all 的 private-leaks 指到測試檔。
+**Ready 列計數**（2026-11-29 補）：生成的 `doc/BACKLOG.md` 欄位是粗體 `**Status**: open`／`**Trigger-Type**: ready`，逐 block（`\n### ` 切）解析要比對 `\*\*Status\*\*:\s*open`，用裸 `Status:\s*open` 會恆為 0。
+**Related**: `doc/BACKLOG.md` 由 `scripts/backlog-view.sh` 生成；下條 worktree `cd` 殘留
+
+## Bash 工具的 `cd` 會跨呼叫殘留 → 合併後的 close commit 錯落到 worktree 分支
+**Date**: 2026-11-29 | **Context**: B95 結案鏈，主 clone `merge --no-ff` 後要在 develop 提交 close commit
+**Problem**: Claude Code 的 Bash 工具在主 session 內 `cd` 成功且結束於工作目錄時，cwd 會**帶到下一次呼叫**。一輪 `cd .claude/worktrees/<slug> && …doc-drift…` 之後，沒帶 `-C` 的 `git add && git commit`（close commit）跑在**該 worktree 分支**上、不是 develop。結果 `git push origin develop` 推的是主 clone 的 develop（不含 close commit），close 內容滯留在已合併的功能分支上，origin/develop 短了一筆、store 與 view 暫時不一致。
+**Solution**: 對主 clone 的每個 git 操作一律用 `git -C /home/team/projects/codeforge …`，不靠前一次 `cd` 的殘留 cwd；commit 前先 `git -C <主clone> branch --show-current` 確認在 develop。已經錯落功能分支時：主 clone `git cherry-pick <close-sha>` 回到 develop，再推（close commit 內容與已合併的 merge 不衝突）。
+**When this fires**: 合併後要在 develop 提交、但前一個呼叫 `cd` 進了 worktree；或 push 後發現 origin/develop 少了 close／登記那筆。
+**Related**: 上條 hippo store；repo 規則「主 clone 永遠停 develop」
