@@ -152,7 +152,7 @@
 - **Problem**: 計算有效概念數時每次繪製都逐檔解析前置資料，沒有快取；概念變多後每次繪製都變慢。
 - **Impact**: 概念數成長到數百筆後 statusline 會有感變慢。
 - **Trigger**: concepts 目錄超過 200 筆，或 statusline 繪製延遲有感變慢
-- **Trigger-Type**: event
+- **Trigger-Type**: ready
 - **Effort**: S
 - **Source**: 效能審查
 - **Pointer**: none
