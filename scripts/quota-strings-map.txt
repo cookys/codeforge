@@ -1,0 +1,75 @@
+# quota 鏡像對應表（B98）：locales/en.yaml「G40 quota mirror view」區 ↔ plugins/forge-stats/hooks/strings.ts EN 的 quota*/fleet*/side* 鍵。
+# 格式：<yaml_key>|<ts_key>|<reason>；`-` 代表該側沒有對應鍵，此時 reason 必填（寫明誰用它）。
+# 值刻意不比對：兩個 surface 的用字本來就不同形（%{n} vs {n}、"Fleet quota" vs "All accounts"）。
+# 新鍵：鏡像鍵加第 1、3 欄；單邊獨有鍵加 allow 列並寫消費端（gate: scripts/quota-strings-parity.sh）。
+# --- 鏡像對應（兩側都有，wording 可不同）---
+quota.empty|quotaEmpty|
+quota.bad|quotaBad|
+quota.skipped|quotaSkipped|
+quota.host|quotaHost|
+quota.role_sep|quotaRoleSep|
+quota.sep|quotaSep|
+quota.token_expires|quotaTokenExpires|
+quota.token_expired|quotaTokenExpired|
+quota.token_invalid|quotaTokenInvalid|
+quota.never|quotaNever|
+quota.dropped|quotaDropped|
+quota.no_usage|quotaNoUsage|
+quota.cooldown|quotaCooldown|
+quota.retry|quotaRetry|
+quota.reset|quotaReset|
+quota.reset_unknown|quotaResetUnknown|
+quota.age|quotaAge|
+quota.est|quotaEst|
+quota.tight|quotaTight|
+quota.left|quotaLeft|
+quota.left_band|quotaLeftBand|
+quota.used_pct|quotaUsedPct|
+quota.no_data|quotaNoData|
+quota.legend_est|quotaLegendEst|
+quota.legend_tight|quotaLegendTight|
+quota.w_5h|quotaW5h|
+quota.w_weekly|quotaWWeekly|
+quota.w_daily|quotaWDaily|
+quota.w_monthly|quotaWMonthly|
+quota.w_credits|quotaWCredits|
+quota.w_rpm|quotaWRpm|
+quota.w_tpm|quotaWTpm|
+quota.fleet_title|fleetTitle|
+quota.org_personal|fleetPersonal|
+quota.plan|fleetPlan|
+quota.plan_unknown|fleetPlanUnknown|
+quota.fleet_waste|fleetWaste|
+quota.sl_resets_in|sideReset|
+quota.fleet_short|fleetShort|
+quota.fleet_runout|fleetRunout|
+quota.fleet_reset|fleetReset|
+quota.fleet_target|fleetTarget|
+quota.fleet_no_warn|fleetNoWarn|
+quota.fleet_no_source|fleetNoSource|
+quota.fleet_src_web_only|fleetSrcWebOnly|
+quota.fleet_src_needs_token|fleetSrcNeedsToken|
+quota.fleet_src_no_window|fleetSrcNoWindow|
+quota.fleet_expired|fleetExpired|
+quota.fleet_reset_wait|fleetStale|
+quota.fleet_skipped|fleetSkipped|
+quota.host_old|fleetOld|
+quota.fleet_win_reset|fleetWinReset|
+# --- Rust 獨有（pane 不渲染這個形狀）---
+quota.host_more|-|Rust mirror view 折行「+N more」（quota_view.rs；pane 用 sideMore，不同形）
+quota.sl_weekly|-|statusline 短窗口標籤「7d」（statusline.rs；pane 用 quotaWWeekly「week」）
+quota.title|-|Rust panel 標頭（quota_view.rs tr.q("title")）
+quota.mirror_count|-|Rust panel 鏡像計數列（pane 不顯示）
+quota.fleet_count|-|Rust fleet 標頭「%{n} accounts」（fleet_quota.rs；pane 用 usageAccounts，非鏡像前綴）
+quota.fleet_warmup|-|Rust 獨有估算暖機提示（fleet_quota.rs；pane 不畫）
+usage_v1.off|-|statusline usage.v1 行（usage_v1.rs，CODEFORGE_USAGE_V1；pane 不走 usage.v1）
+usage_v1.fresh|-|statusline usage.v1 行（usage_v1.rs）
+usage_v1.stale|-|statusline usage.v1 行（usage_v1.rs）
+usage_v1.reset|-|statusline usage.v1 行（usage_v1.rs）
+usage_v1.source_old|-|statusline usage.v1 行（usage_v1.rs）
+# --- pane 獨有（Rust view 沒有這個狀態/欄位）---
+-|fleetAge|all-accounts 分頁「合併於 N 分鐘前」（pane-only）
+-|fleetMissing|pane 的檔案缺失提示（Rust 端另以 quota.no_data 表達）
+-|fleetBad|pane 的檔案讀損提示（Rust 端自有 stderr）
+-|sideMore|side 欄專用「另 N 個帳號 · 最高」（與 Rust host_more 不同形）
+-|sideNoUsage|side 欄專用用量缺失提示
