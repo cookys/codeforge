@@ -334,7 +334,7 @@
 - **Problem**: plugin 驗證通過但有三個上架外觀提醒：缺 author、缺 icon、README 有非 https 連結被丟掉。
 - **Impact**: 不影響載入；上架目錄時外觀不完整。
 - **Trigger**: 下次動 forge-stats 的 manifest 或 README，或要上架 plugin 目錄
-- **Trigger-Type**: event
+- **Trigger-Type**: ready
 - **Effort**: XS
 - **Source**: 0.0.9 升版驗證；PM 說不擋任何事
 - **Pointer**: none
