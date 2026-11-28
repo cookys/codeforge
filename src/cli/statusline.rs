@@ -376,6 +376,10 @@ fn statusline_width(codeforge_width: Option<&str>, columns: Option<&str>) -> usi
 struct StatusInput {
     model: Option<String>,
     cwd: Option<String>,
+    /// B92: git branch as an injection seam; `None` keeps the production path
+    /// (`git_branch()` at render). Tests pass a short synthetic value so the
+    /// width budget no longer depends on the checkout's real branch name.
+    branch: Option<String>,
     version: Option<String>, // running session version (from /proc tree)
     latest_version: Option<String>, // latest installed version (symlink target)
     update_available: bool,  // latest > session version
@@ -769,6 +773,7 @@ fn read_status_input() -> (StatusInput, serde_json::Value) {
                 names: Default::default(),
                 mirror: None,
                 band_facts: None,
+                branch: None,
             };
             return (input, v);
         }
@@ -1392,7 +1397,11 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
         .unwrap_or_else(|| "~".to_string());
     let cwd_home = to_home_rel(&cwd_raw);
 
-    let branch_full = git_branch().unwrap_or_else(|| "—".to_string());
+    let branch_full = data
+        .branch
+        .clone()
+        .or_else(git_branch)
+        .unwrap_or_else(|| "—".to_string());
     let ab_str = fmt_ahead_behind(git_ahead_behind());
     // ab_part carries ONLY its leading space.
     // The space BEFORE branch is always written explicitly so cwd and branch
@@ -2425,6 +2434,10 @@ mod tests {
         let row1 = |own: f64| -> String {
             let data = StatusInput {
                 model: Some("Opus 5.5".into()),
+                // B92: synthetic identity — the real cwd/branch would eat the
+                // width budget differently per checkout and drop the ⏶ segment
+                cwd: Some("/srv/work/codeforge".into()),
+                branch: Some("main".into()),
                 seven_day_pct: Some(own),
                 seven_day_resets_at: Some(now + 86400),
                 // 2 days in at 85 %: short, below red

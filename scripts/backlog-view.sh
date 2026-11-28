@@ -12,6 +12,30 @@ if [ -z "${HIPPO_BIN:-}" ]; then
   if command -v hippo > /dev/null 2>&1; then HIPPO_BIN=hippo; else HIPPO_BIN=$HOME/.local/bin/hippo; fi
 fi
 export HIPPO_BIN
+# B91: one record must not carry two trigger:* tags — the first match shadows the rest
+# (B46's promotion to ready died silently this way: tags/trigger:event + tags/trigger:ready).
+# Which tag survives is a human call, so fail loudly and name the record (covers --check and render).
+python3 -I - "$root" <<'PY'
+import json, os, subprocess, sys
+root, exe = sys.argv[1], os.environ.get("HIPPO_BIN") or "hippo"
+off, bad = 0, []
+while True:
+    p = subprocess.run([exe, "--json", "-C", root, "list", "--history", "--offset", str(off)],
+                       capture_output=True, text=True)
+    if p.returncode != 0:
+        sys.exit(f"backlog-view: hippo list failed: {(p.stderr or p.stdout).strip()[:200]}")
+    d = json.loads(p.stdout)["data"]
+    for r in d["records"]:
+        trig = sorted(t for t in (r.get("tags") or []) if t.startswith("trigger:"))
+        if len(trig) > 1:
+            bad.append(f"{r.get('short', r['id'])} ({r.get('title', '?')}): {' '.join(trig)}")
+    if d.get("next_offset") is None:
+        break
+    off = d["next_offset"]
+if bad:
+    sys.exit("backlog-view: records carry more than one trigger tag — keep exactly one "
+             "(`hippo set <short> tags --remove trigger:<the other>`):\n  " + "\n  ".join(bad))
+PY
 header=$(mktemp)
 trap 'rm -f "$header"' EXIT
 cat > "$header" <<'HDR'

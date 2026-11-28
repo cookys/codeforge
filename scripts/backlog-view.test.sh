@@ -26,4 +26,15 @@ if sh "$t/c/scripts/backlog-view.sh" --check 2> "$t/err"; then fail "a hand-edit
 grep -q 'never edit the file by hand' "$t/err" || fail "no hand-edit message: $(cat "$t/err")"
 sh "$t/c/scripts/backlog-view.sh"
 sh "$t/c/scripts/backlog-view.sh" --check || fail "re-render did not repair the file"
+
+# 3. B91: a record with two trigger:* tags fails loudly (the first tag used to shadow the
+#    other silently — B46's promotion to ready died this way); one tag renders fine.
+short=$("$HIPPO_BIN" -C "$t/c" new issue --title 'multi-trigger guard' --body-file /dev/null \
+  --tag trigger:ready --tag trigger:event | tail -n 1)
+if sh "$t/c/scripts/backlog-view.sh" --check 2> "$t/err2"; then fail "a double-trigger record passed --check"; fi
+grep -q 'more than one trigger tag' "$t/err2" || fail "no multi-trigger message: $(cat "$t/err2")"
+grep -q "$short" "$t/err2" || fail "the record is not named in the message: $(cat "$t/err2")"
+"$HIPPO_BIN" -C "$t/c" set "$short" tags --remove trigger:event > /dev/null
+sh "$t/c/scripts/backlog-view.sh"
+sh "$t/c/scripts/backlog-view.sh" --check || fail "a single-trigger record was still refused"
 echo "backlog-view.test: ok"

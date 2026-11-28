@@ -2,7 +2,7 @@
 
 格式依 autopilot `references/backlog-entry.md`；一列一件，細節放在 Pointer 指的地方。自動派工從 Status=open 且 Trigger-Type=ready 的列取下一件。本檔由 `scripts/backlog-view.sh` 從 hippo 紀錄庫產生，不要手改。
 
-<!-- next-id: B92 -->
+<!-- next-id: B93 -->
 
 ### 兩個 dream 同時跑時 signal cursor 競態
 - **Id**: B1
@@ -846,6 +846,13 @@
 
 ### backlog-view 拒絕掛多個 trigger tag 的紀錄（B46 靜默遮蔽防護）
 - **Id**: B91
+- **Status**: open
+- **Origin**: lane
+- **Trigger-Type**: ready
+- **Effort**: S
+
+### statusline 測試讀真實 cwd/branch，長分支名下紅（B46 殘留環境敏感）
+- **Id**: B92
 - **Status**: open
 - **Origin**: lane
 - **Trigger-Type**: ready
