@@ -455,6 +455,10 @@ mod tests {
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     /// 設定兩個環境變數、離場時還原原值（set_var 是全程序的）。
+    /// 整合白名單（B90）：這兩個變數讀在 `db::Context::load` 與 `gate::data_dir`
+    /// 深處，拆注入要動 db 層簽名；已查證其他模組的測試不讀它們（`Context::load`
+    /// 的測試呼叫者只有本模組；collect_tests 用子程序 `.env()`，不碰行程環境），
+    /// 模組內一律先拿 ENV_LOCK，平行測試看不到彼此的暫存值。
     struct EnvGuard {
         data_dir: Option<std::ffi::OsString>,
         cf_dir: Option<std::ffi::OsString>,
