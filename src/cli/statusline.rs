@@ -988,31 +988,40 @@ fn apply_theme(line: &str, theme: Theme) -> String {
 // in the real statusline (the 2026-06-24 regression this replaces). NO_COLOR
 // (non-empty, per https://no-color.org) is the one switch that turns color off.
 fn color_enabled() -> bool {
-    std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+    no_color_allows(std::env::var_os("NO_COLOR").as_deref())
 }
 
-fn tc(s: &str, (r, g, b): Rgb) -> String {
-    if color_enabled() {
-        format!("{}", s.truecolor(r, g, b))
-    } else {
-        s.to_string()
+/// The NO_COLOR switch as a pure judgement (B46): a non-empty value turns color
+/// off (https://no-color.org); unset or empty keeps it on. Never a tty gate.
+fn no_color_allows(v: Option<&std::ffi::OsStr>) -> bool {
+    v.is_none_or(|v| v.is_empty())
+}
+
+/// The paint core, pure over its `on` switch: the call sites pass
+/// `color_enabled()`, tests pass the switch directly (B46). `on == true` must
+/// emit ANSI even when stdout is a pipe — CC always pipes the statusline
+/// (the 2026-06-24 regression this structure encodes: no tty detection here).
+fn paint(s: &str, (r, g, b): Rgb, bold: bool, on: bool) -> String {
+    if !on {
+        return s.to_string();
     }
-}
-
-fn tc_bold(s: &str, (r, g, b): Rgb) -> String {
-    if color_enabled() {
+    if bold {
         format!("{}", s.truecolor(r, g, b).bold())
     } else {
-        s.to_string()
+        format!("{}", s.truecolor(r, g, b))
     }
 }
 
-fn tcs(s: String, (r, g, b): Rgb) -> String {
-    if color_enabled() {
-        format!("{}", s.truecolor(r, g, b))
-    } else {
-        s
-    }
+fn tc(s: &str, rgb: Rgb) -> String {
+    paint(s, rgb, false, color_enabled())
+}
+
+fn tc_bold(s: &str, rgb: Rgb) -> String {
+    paint(s, rgb, true, color_enabled())
+}
+
+fn tcs(s: String, rgb: Rgb) -> String {
+    paint(&s, rgb, false, color_enabled())
 }
 
 fn fmt_pct(pct: f64, contract: &Contract) -> String {
@@ -1549,9 +1558,6 @@ fn render_version(data: &StatusInput, dim_c: Rgb) -> (String, usize) {
 mod tests {
     use super::*;
 
-    // Serialize env mutations across tests to avoid race conditions.
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     // ── shared fixtures ──────────────────────────────────────────────────
 
     const HB_SID: &str = "93196c52-25cb-47ca-821c-cec391832eed";
@@ -1670,39 +1676,24 @@ mod tests {
         );
     }
 
-    /// NO_COLOR env var causes tc/tc_bold/tcs to emit plain text (no ANSI).
+    /// NO_COLOR (switch off) makes tc/tc_bold emit plain text; on paints ANSI.
+    /// Regression (2026-06-24): `on == true` paints even in a pipe (`cargo test`
+    /// stdout is one) — color is never gated on tty detection. B46: the switch is
+    /// passed in, the process env is not mutated.
     #[test]
-    fn no_color_strips_ansi() {
-        let _g = ENV_LOCK.lock().unwrap();
-        std::env::set_var("NO_COLOR", "1");
-        let s = tc("hi", (0xFF, 0x00, 0x00));
-        assert!(
-            !s.contains('\x1b'),
-            "NO_COLOR 下不該有 ANSI escape，got: {:?}",
-            s
-        );
-        let sb = tc_bold("bold", (0x00, 0xFF, 0x00));
-        assert!(
-            !sb.contains('\x1b'),
-            "tc_bold NO_COLOR 下不該有 ANSI escape，got: {:?}",
-            sb
-        );
-        std::env::remove_var("NO_COLOR");
+    fn paint_follows_the_color_switch_not_a_tty() {
+        assert!(paint("x", (0xFF, 0x00, 0x00), false, true).contains('\x1b'));
+        assert!(paint("b", (0x00, 0xFF, 0x00), true, true).contains('\x1b'));
+        assert!(!paint("hi", (0xFF, 0x00, 0x00), false, false).contains('\x1b'));
+        assert!(!paint("bold", (0x00, 0xFF, 0x00), true, false).contains('\x1b'));
     }
 
-    /// Regression (2026-06-24): CC pipes the statusline stdout (not a tty), so
-    /// color must be ON by default — NOT gated on tty detection. Without NO_COLOR,
-    /// tc() must emit ANSI even when stdout is not a terminal (as in `cargo test`).
     #[test]
-    fn color_on_by_default_when_not_a_tty() {
-        let _g = ENV_LOCK.lock().unwrap();
-        std::env::remove_var("NO_COLOR");
-        let s = tc("x", (0xFF, 0x00, 0x00));
-        assert!(
-            s.contains('\x1b'),
-            "color 必須預設開（CC 吃 ANSI；不可靠 tty 偵測），got: {:?}",
-            s
-        );
+    fn no_color_switch_offs_only_on_a_non_empty_value() {
+        use std::ffi::OsStr;
+        assert!(no_color_allows(None));
+        assert!(no_color_allows(Some(OsStr::new(""))));
+        assert!(!no_color_allows(Some(OsStr::new("1"))));
     }
 
     #[test]
@@ -1740,7 +1731,6 @@ mod tests {
 
     #[test]
     fn others_segment_shows_only_warned_weeks_by_name_and_fits_its_room() {
-        let _g = ENV_LOCK.lock().unwrap();
         let mut old = quota_snap("acct-ae88ee5d", 0.98, Q_NOW + 3 * 86400 + 3600);
         old.org = None; // an identity from before the login-derived alias
         let others = [
@@ -1836,8 +1826,6 @@ mod tests {
     /// G40 transition (design 7 rule 7): with no mirror the quota segment IS the G36 segment, byte for byte.
     #[test]
     fn quota_segment_without_mirror_is_byte_identical_to_the_g36_segment() {
-        // both sides read NO_COLOR, which other tests toggle under ENV_LOCK
-        let _g = ENV_LOCK.lock().unwrap();
         let others = vec![
             quota_snap("acct-b", 0.81, Q_NOW + 3 * 86400 + 7200),
             quota_snap("acct-c", 0.12, Q_NOW + 4 * 3600),
@@ -1903,8 +1891,7 @@ mod tests {
 
     #[test]
     fn others_segment_one_yellow_per_row_red_at_95() {
-        // other tests set NO_COLOR under ENV_LOCK; colour assertions must not race them
-        let _g = ENV_LOCK.lock().unwrap();
+        // the ambient env may set NO_COLOR (no test does any more, B46)
         if !color_enabled() {
             return; // NO_COLOR set for this test run: nothing coloured to check
         }
@@ -2387,7 +2374,6 @@ mod tests {
     /// the quota chips must take the narrower form their drop order defines instead of being cut.
     #[test]
     fn long_identity_keeps_usage_bars_and_quota_chips_whole() {
-        let _g = ENV_LOCK.lock().unwrap();
         let now = chrono::Utc::now().timestamp();
         let entries = mirror_entries(now);
         let forms: Vec<String> = {
@@ -2430,8 +2416,7 @@ mod tests {
 
     #[test]
     fn one_yellow_per_row_counts_this_sessions_own_bars() {
-        // other tests set NO_COLOR under ENV_LOCK; colour assertions must not race them
-        let _g = ENV_LOCK.lock().unwrap();
+        // the ambient env may set NO_COLOR (no test does any more, B46)
         if !color_enabled() {
             return;
         }
@@ -2716,7 +2701,6 @@ mod tests {
         assert!(other_seg.contains("⏶ b 7d 85%"), "{other_seg:?}");
         assert!(!other_seg.contains('⚠'), "{other_seg:?}");
 
-        let _g = ENV_LOCK.lock().unwrap();
         if color_enabled() {
             let mid_esc = format!("\x1b[38;2;{};{};{}m", BAR_MID.0, BAR_MID.1, BAR_MID.2);
             let bare_85 = usage_bare("5h", 0.85, None, &def);

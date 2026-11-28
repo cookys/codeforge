@@ -21,13 +21,16 @@ pub const QUEUE_WARN_THRESHOLD: usize = 3;
 
 /// per-machine runtime dir，絕不放會 dotfile-sync 的 home。
 pub fn runtime_dir() -> PathBuf {
-    if let Some(d) = std::env::var_os("XDG_RUNTIME_DIR") {
-        if !d.is_empty() {
-            return PathBuf::from(d).join("codeforge");
-        }
-    }
-    if let Some(d) = std::env::var_os("TMPDIR") {
-        if !d.is_empty() {
+    runtime_dir_from(
+        std::env::var_os("XDG_RUNTIME_DIR").as_deref(),
+        std::env::var_os("TMPDIR").as_deref(),
+    )
+}
+
+/// Pure over the two env values (B46): XDG wins, then TMPDIR, then the temp dir.
+fn runtime_dir_from(xdg: Option<&std::ffi::OsStr>, tmpdir: Option<&std::ffi::OsStr>) -> PathBuf {
+    for d in [xdg, tmpdir] {
+        if let Some(d) = d.filter(|d| !d.is_empty()) {
             return PathBuf::from(d).join("codeforge");
         }
     }
@@ -500,8 +503,6 @@ mod tests {
     use super::*;
 
     // 序列化 env 操作，避免並行測試競態
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     /// The liveness probe uses its own client; it must carry the header too.
     #[test]
     fn http_probe_sends_the_mnemos_client_header() {
@@ -516,20 +517,18 @@ mod tests {
     }
 
     #[test]
-    fn runtime_dir_prefers_xdg() {
-        let _g = ENV_LOCK.lock().unwrap();
-        // SAFETY: test-only env mutation, serialized by ENV_LOCK
-        std::env::set_var("XDG_RUNTIME_DIR", "/run/user/1000");
-        assert_eq!(runtime_dir(), PathBuf::from("/run/user/1000/codeforge"));
-        std::env::remove_var("XDG_RUNTIME_DIR");
-    }
-
-    #[test]
-    fn runtime_dir_falls_back_when_xdg_unset() {
-        let _g = ENV_LOCK.lock().unwrap();
-        std::env::remove_var("XDG_RUNTIME_DIR");
-        let d = runtime_dir();
-        assert!(d.ends_with("codeforge"));
+    fn runtime_dir_prefers_xdg_then_tmpdir_then_temp() {
+        use std::ffi::OsStr;
+        assert_eq!(
+            runtime_dir_from(Some(OsStr::new("/run/user/1000")), None),
+            PathBuf::from("/run/user/1000/codeforge")
+        );
+        // an empty XDG falls through to TMPDIR (B46: values passed in, env untouched)
+        assert_eq!(
+            runtime_dir_from(Some(OsStr::new("")), Some(OsStr::new("/tmp/t"))),
+            PathBuf::from("/tmp/t/codeforge")
+        );
+        assert!(runtime_dir_from(None, None).ends_with("codeforge"));
     }
 
     #[test]

@@ -120,12 +120,12 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(fixture_path).unwrap()).unwrap();
 
         let dir = tempfile::tempdir().unwrap();
-        std::env::set_var("AUTOPILOT_LIVE_DIR", dir.path());
-        // Force this test's own resolution by bypassing the process-wide
-        // OnceLock cache: call write_live_json directly against the same
-        // context dir shape write_tasks_context would use, rather than
-        // going through resolve_live_base() (which may already be cached
-        // from another test in this binary).
+        // Bypass the process-wide OnceLock cache: call write_live_json
+        // directly against the same context dir shape write_tasks_context
+        // would use, rather than going through resolve_live_base() (which
+        // may already be cached from another test in this binary). The env
+        // stays untouched (B46 — the old set_var here had no effect at all,
+        // the test never goes through env resolution).
         let context_dir = dir.path().join("context");
         let sid = crate::live::sanitize_session_id(raw["session_id"].as_str().unwrap());
         let record = build_tasks_record(&raw, raw["session_id"].as_str().unwrap());
@@ -133,7 +133,5 @@ mod tests {
 
         assert!(context_dir.join(format!("{sid}.tasks.json")).exists());
         assert!(!context_dir.join(format!("{sid}.json")).exists());
-
-        std::env::remove_var("AUTOPILOT_LIVE_DIR");
     }
 }

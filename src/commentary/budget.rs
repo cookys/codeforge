@@ -23,20 +23,23 @@ pub const OPT_IN_ENV: &str = "CODEFORGE_COMMENTARY";
 /// Is commentary currently enabled? Either the settings flag (set via
 /// `codeforge commentary on`) or the env var being "1"/"true" counts.
 pub fn opt_in_enabled(conn: &Connection) -> Result<bool> {
+    opt_in_enabled_with(conn, std::env::var(OPT_IN_ENV).ok().as_deref())
+}
+
+/// Pure over the settings flag and one env value (B46): tests pass the value
+/// instead of mutating the process env.
+pub fn opt_in_enabled_with(conn: &Connection, env_val: Option<&str>) -> Result<bool> {
     if repo::opt_in_flag(conn)? {
         return Ok(true);
     }
-    Ok(env_opt_in())
+    Ok(env_opt_in_value(env_val))
 }
 
-fn env_opt_in() -> bool {
-    match std::env::var(OPT_IN_ENV) {
-        Ok(v) => matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "on" | "yes"
-        ),
-        Err(_) => false,
-    }
+fn env_opt_in_value(v: Option<&str>) -> bool {
+    matches!(
+        v.unwrap_or("").trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "on" | "yes"
+    )
 }
 
 /// Can a commentary of this `kind` be emitted at `now`?
@@ -70,40 +73,28 @@ mod tests {
     }
 
     #[test]
-    fn opt_in_defaults_off_and_unset_env() {
-        std::env::remove_var(OPT_IN_ENV);
+    fn opt_in_defaults_off_without_flag_or_env() {
         let conn = open_db();
-        assert!(!opt_in_enabled(&conn).unwrap());
+        assert!(!opt_in_enabled_with(&conn, None).unwrap());
+        assert!(!opt_in_enabled_with(&conn, Some("0")).unwrap());
     }
 
     #[test]
     fn opt_in_via_settings_flag() {
-        std::env::remove_var(OPT_IN_ENV);
         let conn = open_db();
         repo::set_opt_in_flag(&conn, true).unwrap();
-        assert!(opt_in_enabled(&conn).unwrap());
+        assert!(opt_in_enabled_with(&conn, None).unwrap());
     }
 
-    // env_opt_in is a pure function over the env var — exercise it
-    // directly so parallel tests don't contend on the global env state.
     #[test]
     fn env_opt_in_recognised_values() {
-        // Avoid touching the real process env in multi-threaded tests —
-        // swap to an isolated check via matches!().
         for v in ["1", "true", "TRUE", "yes", "on", "On"] {
-            let matched = matches!(
-                v.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "on" | "yes"
-            );
-            assert!(matched, "value {:?} should opt in", v);
+            assert!(env_opt_in_value(Some(v)), "value {:?} should opt in", v);
         }
         for v in ["0", "false", "", "maybe"] {
-            let matched = matches!(
-                v.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "on" | "yes"
-            );
-            assert!(!matched, "value {:?} should stay off", v);
+            assert!(!env_opt_in_value(Some(v)), "value {:?} should stay off", v);
         }
+        assert!(!env_opt_in_value(None));
     }
 
     #[test]
