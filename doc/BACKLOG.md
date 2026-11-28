@@ -2,7 +2,7 @@
 
 格式依 autopilot `references/backlog-entry.md`；一列一件，細節放在 Pointer 指的地方。自動派工從 Status=open 且 Trigger-Type=ready 的列取下一件。本檔由 `scripts/backlog-view.sh` 從 hippo 紀錄庫產生，不要手改。
 
-<!-- next-id: B95 -->
+<!-- next-id: B96 -->
 
 ### 兩個 dream 同時跑時 signal cursor 競態
 - **Id**: B1
@@ -871,3 +871,10 @@
 - **Origin**: pm
 - **Trigger-Type**: ready
 - **Effort**: S
+
+### codeforge-usage.md org_id 合併規則過時（no-org 寫入者已不得覆寫已知 org 的檔）
+- **Id**: B95
+- **Status**: open
+- **Origin**: lane
+- **Trigger-Type**: ready
+- **Effort**: XS
