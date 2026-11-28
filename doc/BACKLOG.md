@@ -832,7 +832,7 @@
 
 ### quota 讀側對哨兵 resets_at 一律當 unknown（B88 配對，不畫 2100 倒數）
 - **Id**: B89
-- **Status**: open
+- **Status**: done
 - **Origin**: lane
 - **Trigger-Type**: ready
 - **Effort**: S
