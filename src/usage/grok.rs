@@ -369,7 +369,13 @@ pub fn snapshots(
 /// [`ENV_DISABLE`] `=0`: the caller skips [`snapshots`] entirely, so not even the cache is
 /// read or reported (review g1).
 pub fn disabled() -> bool {
-    std::env::var(ENV_DISABLE).is_ok_and(|v| v == "0")
+    disabled_with(std::env::var(ENV_DISABLE).ok())
+}
+
+/// The injected core of [`disabled`]: the [`ENV_DISABLE`] value as a
+/// parameter, so tests never touch the process env (B90).
+fn disabled_with(v: Option<String>) -> bool {
+    v.as_deref() == Some("0")
 }
 
 /// The live quota. [`ENV_DISABLE`] `=0` returns [`Fetch::Failed`] before PATH is read and
@@ -380,7 +386,12 @@ pub fn disabled() -> bool {
 /// every transport error are `Failed` (`Unknown`). The bearer leaves this process only as the
 /// `Authorization` header of [`BILLING_URL`].
 pub fn fetch_live(home: &Path) -> Fetch {
-    if disabled() {
+    fetch_live_with(home, disabled())
+}
+
+/// The injected core of [`fetch_live`] with the off switch as a parameter.
+fn fetch_live_with(home: &Path, disabled: bool) -> Fetch {
+    if disabled {
         return Fetch::Failed;
     }
     let Some(path) = std::env::var_os("PATH") else {
@@ -1276,20 +1287,14 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         // malformed on purpose: even a bug that skipped the off switch must not obtain a bearer
         std::fs::write(dir.join("auth.json"), format!("not json {SENTINEL}")).unwrap();
-        struct ClearEnv(&'static str);
-        impl Drop for ClearEnv {
-            fn drop(&mut self) {
-                std::env::remove_var(self.0);
-            }
-        }
-        std::env::set_var(ENV_DISABLE, "0");
-        let _guard = ClearEnv(ENV_DISABLE);
         assert!(
-            disabled(),
+            disabled_with(Some("0".into())),
             "the collect step skips grok::snapshots, cache included"
         );
+        assert!(!disabled_with(Some("1".into())));
+        assert!(!disabled_with(None));
         // Failed is a unit variant: it has no string to carry the login.
-        assert!(matches!(fetch_live(home.path()), Fetch::Failed));
+        assert!(matches!(fetch_live_with(home.path(), true), Fetch::Failed));
     }
 
     #[test]

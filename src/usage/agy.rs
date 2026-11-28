@@ -238,7 +238,13 @@ pub fn snapshots(
 /// the same bound `llm` runs its headless CLIs under). Never spawned when `agy` does not
 /// resolve on PATH or when [`ENV_DISABLE`] is `0`.
 pub fn run_agy() -> Option<String> {
-    if std::env::var(ENV_DISABLE).is_ok_and(|v| v == "0") {
+    run_agy_with(std::env::var(ENV_DISABLE).is_ok_and(|v| v == "0"))
+}
+
+/// The injected core of [`run_agy`]: the [`ENV_DISABLE`] `=0` switch as a
+/// parameter, so tests never touch the process env (B90).
+fn run_agy_with(disabled: bool) -> Option<String> {
+    if disabled {
         return None;
     }
     // resolved to an absolute path first: no agy, no spawn (not even the nice/timeout wrapper),
@@ -607,9 +613,7 @@ mod tests {
 
     #[test]
     fn the_off_switch_never_spawns() {
-        std::env::set_var(ENV_DISABLE, "0");
-        assert_eq!(run_agy(), None);
-        std::env::remove_var(ENV_DISABLE);
+        assert_eq!(run_agy_with(true), None);
     }
 
     #[cfg(unix)]
