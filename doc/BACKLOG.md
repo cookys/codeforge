@@ -874,7 +874,7 @@
 
 ### codeforge-usage.md org_id 合併規則過時（no-org 寫入者已不得覆寫已知 org 的檔）
 - **Id**: B95
-- **Status**: open
+- **Status**: done
 - **Origin**: lane
 - **Trigger-Type**: ready
 - **Effort**: XS
