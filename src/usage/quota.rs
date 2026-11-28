@@ -12,7 +12,7 @@
 //! Several sessions of one account write the same file, each with the `rate_limits` of
 //! its own last API call, so an idle session holds an old value (measured 2026-11-06:
 //! four values alternating every second, 5h 2–16 %, 7d 48–52 %, same reset times).
-//! [`merge_snapshot`] therefore keeps a window's value only ever growing: within one
+//! [`merge_snapshot_with_warn`] therefore keeps a window's value only ever growing: within one
 //! window (same `resets_at`) the larger percentage wins; between two different windows
 //! the newer reading wins, except that a window that is over never replaces a running one
 //! (a session logged in to another account before a switch must not hold the value).
@@ -378,7 +378,18 @@ fn wider_than_0600(_path: &Path) -> bool {
 ///
 /// Read and write are not one atomic step: two sessions writing within the same moment
 /// can still let the lower value land, and the next write of the higher one restores it.
-pub fn merge_snapshot(dir: &Path, snap: &Snapshot) -> std::io::Result<(Snapshot, bool)> {
+///
+/// One line goes to `warn` (when given) when the merge is REFUSED by the P1 rule: a
+/// reading with no `org_id` may not merge into a book whose org is known, and silently
+/// dropping the pin host's readings is how an operator loses a quota row with no clue why
+/// (B96). The line names the alias and the reason only — never the identity values. The
+/// statusline passes stderr (a hand-run shows the refusal; a background hook's stderr is
+/// captured, not shown); `usage collect --quiet` never merges, so it stays silent.
+pub fn merge_snapshot_with_warn(
+    dir: &Path,
+    snap: &Snapshot,
+    mut warn: Option<&mut dyn FnMut(&str)>,
+) -> std::io::Result<(Snapshot, bool)> {
     if !valid_alias(&snap.alias) {
         return Ok((snap.clone(), false));
     }
@@ -394,6 +405,12 @@ pub fn merge_snapshot(dir: &Path, snap: &Snapshot) -> std::io::Result<(Snapshot,
             // one acct-61468014). Derived aliases already split known orgs, so only a no-org writer
             // can reach a known-org file. Refuse the merge; the pin must resolve its own org_id.
             if snap.org_id.is_none() && old.org_id.is_some() {
+                if let Some(w) = warn.as_mut() {
+                    w(&format!(
+                        "quota {}: 該帳的 org 已知，本次讀取無 org_id，合併已略過（保留舊檔）",
+                        snap.alias
+                    ));
+                }
                 return Ok((old.clone(), false));
             }
             let five_hour = merge_window(old.five_hour.as_ref(), snap.five_hour.as_ref());
@@ -499,6 +516,11 @@ mod tests {
 
     const NOW_MS: i64 = 1_793_600_000_000;
     const NOW_S: i64 = NOW_MS / 1000;
+
+    /// Tests merge without a warn channel; the refusal path itself is asserted with one.
+    fn merge_snapshot(dir: &Path, snap: &Snapshot) -> std::io::Result<(Snapshot, bool)> {
+        merge_snapshot_with_warn(dir, snap, None)
+    }
 
     fn snap(
         alias: &str,
@@ -644,6 +666,65 @@ mod tests {
             rows[0].seven_day.as_ref().unwrap().pct,
             0.62,
             "known org 7d stays 0.62, not max->0.80"
+        );
+    }
+
+    #[test]
+    fn a_refused_merge_says_so_once_on_the_warn_channel() {
+        // B96: the P1 refusal was silent — the pin host's numbers vanished with no clue.
+        let dir = tempfile::tempdir().unwrap();
+        let mut real = snap("acct-a", NOW_MS, Some((0.30, NOW_S + 60)), None);
+        real.org = Some("personal".into());
+        real.org_id = Some("org-real".into());
+        real.email = Some("me@example.com".into());
+        merge_snapshot(dir.path(), &real).unwrap();
+        let pinned = snap("acct-a", NOW_MS + 60_000, Some((0.40, NOW_S + 60)), None);
+
+        let mut lines: Vec<String> = Vec::new();
+        let (m, wrote) = merge_snapshot_with_warn(
+            dir.path(),
+            &pinned,
+            Some(&mut |l: &str| lines.push(l.to_string())),
+        )
+        .unwrap();
+        assert!(!wrote);
+        assert_eq!(m.org_id.as_deref(), Some("org-real"), "the old book stands");
+        assert_eq!(lines.len(), 1, "one line on the refusal: {lines:?}");
+        assert!(
+            lines[0].contains("acct-a"),
+            "the line names the alias: {}",
+            lines[0]
+        );
+        assert!(
+            lines[0].contains("org_id"),
+            "the line names the reason: {}",
+            lines[0]
+        );
+        // the line carries neither of the identity values it refuses around
+        for secret in ["me@example.com", "org-real"] {
+            assert!(
+                !lines[0].contains(secret),
+                "the warn line leaks {secret}: {}",
+                lines[0]
+            );
+        }
+        // the plain entry point keeps refusing, silently
+        let (m2, wrote2) = merge_snapshot(dir.path(), &pinned).unwrap();
+        assert!(!wrote2);
+        assert_eq!(m2.org_id, m.org_id);
+        // a merge that is NOT refused says nothing
+        lines.clear();
+        let mut fresh = snap("acct-b", NOW_MS, Some((0.2, NOW_S + 60)), None);
+        fresh.org_id = Some("org-b".into());
+        merge_snapshot_with_warn(
+            dir.path(),
+            &fresh,
+            Some(&mut |l: &str| lines.push(l.to_string())),
+        )
+        .unwrap();
+        assert!(
+            lines.is_empty(),
+            "a successful merge must not warn: {lines:?}"
         );
     }
 
