@@ -12,7 +12,7 @@
 - **Problem**: 兩個 dream 同時執行時，signal cursor 可能在任一方寫入前被讀兩次，造成重複的 L1 條目。
 - **Impact**: 偶爾出現重複的 L1 知識條目；目前單人使用風險低。
 - **Trigger**: Phase 2 daemon 接手所有寫入之後；或多專案共用 CODEFORGE_DIR 時出現重複條目
-- **Trigger-Type**: event
+- **Trigger-Type**: ready
 - **Effort**: S
 - **Source**: 早期設計審查；2026-06-15 global SessionEnd 上線後重新評估
 - **Pointer**: none
