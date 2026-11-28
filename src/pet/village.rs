@@ -7,7 +7,7 @@ pub struct Village {
     pub pet_name: &'static str,
     pub color: Color,
     pub tagline: &'static str,
-    pub ascii_small: &'static str, // 6 行 × ≤10 字（statusline 用）
+    pub ascii_small: &'static str, // 6 行 × ≤10 字（pet.json／adopt 選單用）
     pub ascii_full: &'static str,  // 完整版（pet card / TUI 用）
 }
 
@@ -155,7 +155,7 @@ mod tests {
     use super::*;
     use unicode_width::UnicodeWidthStr;
 
-    /// statusline 右欄寬度（`render_full` 的 ART_W）
+    /// statusline／pet 小圖每行寬度上限
     const ART_W: usize = 10;
 
     #[test]
@@ -191,6 +191,20 @@ mod tests {
                     ART_W
                 );
             }
+        }
+    }
+
+    #[test]
+    fn every_village_small_art_is_six_rows() {
+        // 小圖規格＝固定 6 行：五個現有村落皆 6 行，pet.json 契約（view.rs）也釘 6。
+        // 新增／重畫村落時照此畫，多一行少一行都会被這條擋下。
+        for v in VILLAGES {
+            assert_eq!(
+                v.ascii_small.lines().count(),
+                6,
+                "{} small art must be exactly 6 rows",
+                v.id
+            );
         }
     }
 }

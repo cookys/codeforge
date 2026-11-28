@@ -5,8 +5,8 @@
 ## 硬性約束
 
 ```
-ascii_small (statusline 用)：
-  - 最多 4 行（對應 render_full rows 0-3）
+ascii_small (pet.json／adopt 選單用)：
+  - 固定 6 行（五個現有村落皆 6 行；pet.json 契約釘住 6）
   - 每行寬度 ≤ ART_W（目前 ART_W = 10）
   - 顏色由 village.rgb() 決定，art 本身只有一個顏色
 
@@ -22,11 +22,14 @@ ascii_full (pet card / 未來 TUI 用)：
 ascii_small: concat!(
     " _~^~^~_\n",
     "\\/  oo  \\/\n",
-    "   ~   ~"
+    "  \\  __  /\n",
+    "   /---\\\n",
+    "  /  |  \\\n",
+    "     ^"
 ),
 ```
 
-`village.rs` 的測試會檢查縮排還在、`ascii_small` 每行不超過 ART_W。
+`village.rs` 的測試會檢查縮排還在、`ascii_small` 每行不超過 ART_W，且**每個村落的小圖都是 6 行**。
 
 ## 設計原則（從 ASCII art 社群整理）
 
