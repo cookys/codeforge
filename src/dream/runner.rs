@@ -42,10 +42,16 @@ impl<'a> DreamRunner<'a> {
                     l1_created = r.l1_created;
                     l1_updated = r.l1_updated;
                     if !self.quiet {
-                        println!(
-                            "  compile  ✓ {} signals → {} 新增 {} 更新 {} 對賬略過",
-                            compiled, l1_created, l1_updated, r.l1_noop
-                        );
+                        if r.skipped_busy {
+                            println!(
+                                "  compile  ⏭ 另一個 dream 正在編譯，本輪跳過（signals 留給下次）"
+                            );
+                        } else {
+                            println!(
+                                "  compile  ✓ {} signals → {} 新增 {} 更新 {} 對賬略過",
+                                compiled, l1_created, l1_updated, r.l1_noop
+                            );
+                        }
                     }
                 }
                 "lint" => {
