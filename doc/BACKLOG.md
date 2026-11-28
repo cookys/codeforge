@@ -6,7 +6,7 @@
 
 ### 兩個 dream 同時跑時 signal cursor 競態
 - **Id**: B1
-- **Status**: open
+- **Status**: done
 - **Since**: 2026-04-16
 - **Origin**: self
 - **Problem**: 兩個 dream 同時執行時，signal cursor 可能在任一方寫入前被讀兩次，造成重複的 L1 條目。
