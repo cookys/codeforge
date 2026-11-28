@@ -888,7 +888,7 @@
 
 ### quota 合併拒絕提示未走 locales（B96 遺留慣例債）
 - **Id**: B97
-- **Status**: open
+- **Status**: done
 - **Origin**: manual
 - **Trigger-Type**: ready
 - **Effort**: S
