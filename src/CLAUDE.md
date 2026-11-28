@@ -73,6 +73,8 @@ src/
   projections/
     AGENTS.md       ← auto-projected context for sub-agents
   codeforge.db     ← SQLite: pet state, FTS index, episodes
+  dream-compile.lock ← flock held for the whole compile pass; a concurrent dream
+                       skips quietly (cursor untouched, signals reprocessed next run)
 ```
 
 ### Key Design Decisions

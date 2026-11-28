@@ -6,7 +6,9 @@ use crate::memory::{l0, l1};
 use anyhow::Result;
 use rusqlite::Connection;
 use std::collections::{HashMap, HashSet};
+use std::fs::{File, OpenOptions};
 use std::io::Write;
+use std::os::unix::io::AsRawFd;
 use std::path::Path;
 
 const DEFAULT_COMPILE_MAX_ITEMS: usize = 10;
@@ -18,6 +20,9 @@ pub struct CompileResult {
     /// mem0-style reconciliation (T2.2): signals whose fact already existed and
     /// were skipped rather than written — keeps the store free of stale dupes.
     pub l1_noop: usize,
+    /// 併發鎖被另一個 dream 持有（`dream-compile.lock`）：本輪整段跳過，
+    /// cursor 未動，signals 留給下一次 dream（B1 signal cursor 競態）。
+    pub skipped_busy: bool,
 }
 
 /// mem0-style reconciliation decision (T2.2) for a freshly-compiled fact against
@@ -65,6 +70,34 @@ fn compile_max_items() -> usize {
         .unwrap_or(DEFAULT_COMPILE_MAX_ITEMS)
 }
 
+/// dream compile 的併發鎖：`<project_dir>/dream-compile.lock`（flock LOCK_EX|LOCK_NB）。
+///
+/// 兩個 dream 同時跑（例：同專案兩個 session 同時 SessionEnd）若都從同一
+/// cursor 讀起、各自編譯再各自推進，同一批 signal 會被編譯兩次 → 重複 L1。
+/// 鎖住「讀 cursor → LLM 編譯 → 寫 L1 → 推進 cursor」整個區段；取不到鎖的
+/// dream 安靜跳過 —— cursor 不動、signal 留給下一次 dream，at-least-once 不變。
+/// 進程死時核心自動釋放 flock，不會留殭屍鎖。
+pub fn try_compile_lock(project_dir: &Path) -> Result<Option<File>> {
+    let path = project_dir.join("dream-compile.lock");
+    let file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&path)?;
+    // SAFETY: own freshly-opened fd; LOCK_NB ⇒ non-blocking, EWOULDBLOCK = 已被持有。
+    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if rc == 0 {
+        return Ok(Some(file));
+    }
+    let err = std::io::Error::last_os_error();
+    if err.raw_os_error() == Some(libc::EWOULDBLOCK) {
+        Ok(None)
+    } else {
+        Err(err.into())
+    }
+}
+
 pub async fn run(ctx: &db::Context, conn: &Connection) -> Result<CompileResult> {
     let mut hook = LlmHook { fake: None };
     run_with(ctx, conn, compile_max_items(), &mut hook).await
@@ -76,6 +109,18 @@ async fn run_with(
     max_items: usize,
     hook: &mut LlmHook<'_>,
 ) -> Result<CompileResult> {
+    let _compile_lock = match try_compile_lock(&ctx.project_dir)? {
+        Some(lock) => lock,
+        None => {
+            return Ok(CompileResult {
+                signals_processed: 0,
+                l1_created: 0,
+                l1_updated: 0,
+                l1_noop: 0,
+                skipped_busy: true,
+            });
+        }
+    };
     let located = l0::read_uncompiled_located(ctx, conn)?;
     if located.is_empty() {
         return Ok(CompileResult {
@@ -83,6 +128,7 @@ async fn run_with(
             l1_created: 0,
             l1_updated: 0,
             l1_noop: 0,
+            skipped_busy: false,
         });
     }
 
@@ -268,6 +314,7 @@ async fn run_with(
         l1_created,
         l1_updated,
         l1_noop,
+        skipped_busy: false,
     })
 }
 
@@ -1839,5 +1886,47 @@ mod tests {
         );
         assert_eq!(before_ge20, 20, "all 20 fixtures leaked >= 20 chars before");
         assert_eq!(after_ge20, 0, "0 fixtures may leak >= 20 chars after");
+    }
+
+    #[test]
+    fn compile_lock_is_exclusive_until_dropped() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().join(".codeforge");
+        std::fs::create_dir_all(&dir).unwrap();
+        let held = try_compile_lock(&dir).unwrap();
+        assert!(held.is_some(), "第一次取鎖應成功");
+        assert!(
+            try_compile_lock(&dir).unwrap().is_none(),
+            "第二把鎖必須取不到（flock 互斥，含同行程不同 fd）"
+        );
+        drop(held);
+        assert!(try_compile_lock(&dir).unwrap().is_some(), "釋放後可再取");
+    }
+
+    #[test]
+    fn concurrent_compile_skips_without_touching_cursor() {
+        let tmp = TempDir::new().unwrap();
+        let (ctx, conn) = batch_ctx(&tmp);
+        write_signals(&ctx, &[distinct(0)]);
+
+        // 模擬另一個 dream 正在編譯：鎖已被持有
+        let held = try_compile_lock(&ctx.project_dir).unwrap();
+        assert!(held.is_some());
+
+        let mut calls = Vec::new();
+        let r = run_fake(&ctx, &conn, 10, &mut calls);
+        assert!(r.skipped_busy, "拿不到鎖 → 整輪跳過");
+        assert_eq!(r.signals_processed, 0);
+        assert!(calls.is_empty(), "跳過的 dream 不發 LLM call、不寫 L1");
+        assert!(
+            !l0::read_uncompiled(&ctx, &conn).unwrap().is_empty(),
+            "cursor 未動：signal 保留給下一次 dream"
+        );
+
+        drop(held);
+        let r2 = run_fake(&ctx, &conn, 10, &mut calls);
+        assert!(!r2.skipped_busy);
+        assert_eq!(r2.signals_processed, 1);
+        assert_eq!(calls, vec![1], "鎖釋放後下一輪正常編譯");
     }
 }
