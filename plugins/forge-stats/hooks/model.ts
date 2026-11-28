@@ -356,7 +356,8 @@ export const USAGE_CONTRACT = {
   "host": "^host-[0-9a-f]{8}$",
   "uint_max": 9007199254740991,
   "max_accounts": 64,
-  "max_days": 10000
+  "max_days": 10000,
+  "reset_sentinel_s": 4102444800
 } as const
 // contract:end
 
@@ -402,7 +403,10 @@ function usageWindow(v: unknown, generatedAt: number): UsageWindow | null | unde
   if ('seen_at_ms' in v && (!isUint(v.seen_at_ms) || v.seen_at_ms > generatedAt + SEEN_SKEW_MS)) return undefined
   if ('resets_at' in v && !isUint(v.resets_at)) return undefined
   if (typeof v.pct !== 'number' || !Number.isFinite(v.pct) || v.pct < 0 || v.pct > C.pct_max) return undefined
-  return { pct: v.pct, resetsAtMs: 'resets_at' in v ? (v.resets_at as number) * 1000 : null }
+  // the upstream "never resets" sentinel is unknown, not a decades-long countdown (B88/B89/B99:
+  // old summary files may still carry it even though the writer no longer emits it)
+  const sentinel = 'resets_at' in v && (v.resets_at as number) >= C.reset_sentinel_s
+  return { pct: v.pct, resetsAtMs: 'resets_at' in v && !sentinel ? (v.resets_at as number) * 1000 : null }
 }
 
 /** Parse the summary text; `text === null` means no file. Every rule of `summary::validate` applies; anything off the contract makes the whole summary

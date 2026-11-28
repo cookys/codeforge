@@ -96,6 +96,14 @@ test('D4 a 7 h old window is dropped (observed, but nothing live); a variant wit
   expect(merged([row(aged)]).windows[0].ageS).toBe(8000)
 })
 
+test('D4b a window stamped with the upstream "never resets" sentinel keeps its pct but reads as no reset (B99, parity with quota_mirror.rs B89)', () => {
+  const m = merged([row(rec({ windows: [win('weekly', 0.43, N - 60, { resets_at: 4102444800 })] }))])
+  const w = m.windows.find((x) => x.kind === 'weekly')
+  expect(w).toBeDefined()
+  expect(w!.resetsAtLocal).toBeNull()
+  expect(w!.utilization).toBe(0.43)
+})
+
 test('D5 an estimated window alone is used and marked, L2 with no reset', () => {
   const e = rec({ visibility: 'L2', windows: [win('daily', 0.41, 1793699700, { used: 410, limit: 1000, unit: 'requests', resets_at: null, source: 'estimated' })] }, 'glm', 'main')
   const m = merged([row(e)])

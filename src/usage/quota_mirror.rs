@@ -76,6 +76,7 @@ pub fn contract() -> Value {
         "view_max_bytes": VIEW_MAX_BYTES,
         "max_rows": MAX_ROWS,
         "epoch_s_max": EPOCH_S_MAX,
+        "reset_sentinel_s": super::quota::RESET_SENTINEL_S,
     })
 }
 
