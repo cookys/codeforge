@@ -4,6 +4,7 @@ import { expect, test } from 'claude-code/testing'
 import { displayWidth } from '../hooks/model'
 import type { UsageView } from '../hooks/model'
 import { SIDE_FULL_W, SIDE_MEMORY_W, SIDE_USAGE_W, sideAccounts, sideState } from '../hooks/side'
+import { mergeQuota, parseQuotaView } from '../hooks/quota'
 import type { QEntry } from '../hooks/quota-view'
 import { makeT } from '../hooks/strings'
 import type { PanelLine, PanelSide, SessionView } from '../types'
@@ -55,6 +56,26 @@ test('usage shows the most constrained account, then the others; the reset only 
   expect(u50[0].includes('後重置')).toBe(true)
 })
 
+test('reset golden: a missing reset has no countdown; a normal future reset still renders', () => {
+  const usage = view({ accounts: [
+    { alias: 'work', name: 'work', writtenAt: NOW, fiveHour: { pct: 0.5, resetsAtMs: null }, sevenDay: { pct: 0.5, resetsAtMs: NOW + 3600_000 } },
+  ] })
+  const side = sideState(usage, null, lights, NOW, zh) as PanelSide
+  for (const [missing, future] of [side.usage.tiers['50'].map(text), side.usage_full.tiers['40'].map(text)]) {
+    // Exact lines exclude even a stray countdown without its reset label.
+    expect(missing.includes('後重置')).toBe(false)
+    expect(future.includes('後重置')).toBe(true)
+  }
+  expect(side.usage.tiers['50'].map(text)).toEqual([
+    '5h ▰▰▰▰▰▱▱▱▱▱ 50%',
+    '7d ▰▰▰▰▰▱▱▱▱▱ 50% · 1h00m 後重置',
+  ])
+  expect(side.usage_full.tiers['40'].slice(0, 2).map(text)).toEqual([
+    '5h ▰▰▰▰▱▱▱▱ 50%',
+    '7d ▰▰▰▰▱▱▱▱ 50% · 1h00m 後重置',
+  ])
+})
+
 test('usage_full: the windows, a blank line, the top three models by share; a long name is cut with …', () => {
   const full = (sideState(view(), null, lights, NOW, zh) as PanelSide).usage_full.tiers['40'].map(text)
   const blank = full.indexOf('')
@@ -98,6 +119,41 @@ test('the mirror is the only source when present: its 5h / weekly windows, the s
   expect(accts[0].wins.map(w => w.label)).toEqual(['5h', '7d'])
   // an empty mirror shows no usage rather than falling back to the summary
   expect(sideAccounts(view(), [])).toEqual([])
+})
+
+test('reset golden: a sentinel parsed through the quota mirror has no countdown', () => {
+  const parsed = parseQuotaView(JSON.stringify({
+    schema: 'fleet.quota-view/1', namespace: null, hub_offset: 0,
+    rows: [{
+      writer_courier: 'local', host_role: 'agent', observed_at_hub: null, skewed: false,
+      record: {
+        schema: 'fleet.quota/1', provider: 'anthropic', alias: 'sentinel', visibility: 'L3', host_role: 'agent',
+        windows: [
+          { kind: 'rolling_5h', utilization: 0.5, resets_at: 4102444800, source: 'passive', observed_at: NOW / 1000 },
+          { kind: 'weekly', utilization: 0.5, resets_at: NOW / 1000 + 3600, source: 'passive', observed_at: NOW / 1000 },
+        ],
+      },
+    }],
+  }), 'anthropic', 'sentinel')
+  if (parsed.status !== 'ok') throw new Error('bad mirror: ' + parsed.reason)
+  // Use the real reader: wire resets_at is in seconds; mergeQuota normalizes the sentinel before sideAccounts.
+  const mirror: QEntry[] = [{ provider: 'anthropic', alias: 'sentinel', key: 'anthropic:sentinel', m: mergeQuota(parsed, null, NOW / 1000) }]
+  const accts = sideAccounts(view(), mirror)
+  expect(accts.map(a => a.alias)).toEqual(['sentinel'])
+  expect(accts[0].wins.map(w => w.label)).toEqual(['5h', '7d'])
+  const side = sideState(view(), mirror, lights, NOW, zh) as PanelSide
+  for (const [sentinel, future] of [side.usage.tiers['50'].map(text), side.usage_full.tiers['40'].map(text)]) {
+    expect(sentinel.includes('後重置')).toBe(false)
+    expect(future.includes('後重置')).toBe(true)
+  }
+  expect(side.usage.tiers['50'].map(text)).toEqual([
+    '5h ▰▰▰▰▰▱▱▱▱▱ 50%',
+    '7d ▰▰▰▰▰▱▱▱▱▱ 50% · 1h00m 後重置',
+  ])
+  expect(side.usage_full.tiers['40'].slice(0, 2).map(text)).toEqual([
+    '5h ▰▰▰▰▱▱▱▱ 50%',
+    '7d ▰▰▰▰▱▱▱▱ 50% · 1h00m 後重置',
+  ])
 })
 
 test('fallbacks: no usage data, no models today, no session lights, hidden lights', () => {
