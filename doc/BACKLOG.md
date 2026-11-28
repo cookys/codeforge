@@ -264,7 +264,7 @@
 - **Problem**: 配額列審查留下小項：權限檢查字面與計畫不一致、非 unix 不擋 symlink、黃色計算看資料不看畫面、提示被擠掉、窄 pane 寵物屬性列被截斷。
 - **Impact**: 都是邊角的顯示或強健性問題，不擋使用。
 - **Trigger**: 下次動 statusline 用量列或 forge-stats 摘要列、寵物分頁
-- **Trigger-Type**: event
+- **Trigger-Type**: ready
 - **Effort**: M
 - **Source**: G36 第 1 階段四席審查（g2 SHIP-AS-IS，f6baef59）
 - **Pointer**: doc/specs/codeforge-usage.md
