@@ -537,10 +537,16 @@ fn record_quota_with(
     if carried {
         apply_disk_quota(data, dir, &acct.alias, now_ms);
     } else if has_limits {
-        // B96: a refusal (no-org_id reading vs a known-org book) says so on stderr — the
-        // statusline is a one-shot, so this is exactly what a hand-run operator sees; the
-        // hook-captured stderr never reaches the header.
-        let w: &mut dyn FnMut(&str) = &mut |m: &str| eprintln!("{m}");
+        // B96/B97: a refusal (no-org_id reading vs a known-org book) says so on stderr in the
+        // operator's locale — the statusline is a one-shot, so this is what a hand-run
+        // operator sees; the hook-captured stderr never reaches the header.
+        let msg = crate::usage::quota_view::Tr::current()
+            .t("quota.merge_refused", &[("alias", acct.alias.as_str())]);
+        let w: &mut dyn FnMut(&str) = &mut move |tok: &str| {
+            if tok == "no_org_id" {
+                eprintln!("{msg}")
+            }
+        };
         if let Ok((merged, _)) = merge_snapshot_with_warn(dir, &snap, Some(w)) {
             // merge keeps an older file's root; an override must not become this root's alias
             let merged = if pin && merged.root.is_some() {

@@ -971,3 +971,27 @@ pub fn accounts_text(
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Tr;
+
+    #[test]
+    fn the_merge_refused_line_is_localed_in_both_languages() {
+        // B97: the warn channel carries the token `no_org_id`; the wording lives in locales only.
+        let en = Tr("en".into()).t("quota.merge_refused", &[("alias", "acct-x")]);
+        assert!(
+            en.contains("acct-x") && en.contains("org_id") && !en.contains("%{"),
+            "en line: {en}"
+        );
+        assert!(
+            en.is_ascii(),
+            "en must not fall back to the Chinese default: {en}"
+        );
+        let zh = Tr("zh-TW".into()).t("quota.merge_refused", &[("alias", "acct-x")]);
+        assert!(
+            zh.contains("acct-x") && zh.contains("合併") && !zh.contains("%{"),
+            "zh-TW line: {zh}"
+        );
+    }
+}

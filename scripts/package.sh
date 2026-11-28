@@ -17,7 +17,10 @@
 # Reproducible (B43): the binary is built with --remap-path-prefix for the checkout and cargo home,
 # the archive is packed by scripts/lib/pack-tarball.sh with every mtime = SOURCE_DATE_EPOCH
 # (default: HEAD's commit time), and scripts/check-archive-hermetic.py refuses an archive that
-# still carries a timestamp, an owner, or the checkout/home path. Same commit, same bytes.
+# still carries a timestamp, an owner, or the checkout/home path. Same commit + same rustc = same
+# bytes: path does not matter (repro-check.sh, B64), but the rustc version is embedded in the
+# binary, so a different toolchain builds different bytes on purpose. Cross-host bit-compare: pin
+# RUSTUP_TOOLCHAIN to the builder's `rustc -vV` version, or ship the archive itself as a blob.
 # Prints the archive path on the last line.
 set -euo pipefail
 cd "$(dirname "$0")/.."

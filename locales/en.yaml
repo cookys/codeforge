@@ -116,3 +116,6 @@ usage_v1.fresh: "%{w} %{pct} resets %{at} (in %{in})"
 usage_v1.stale: "%{w} %{pct} (old reading, %{age} ago)"
 usage_v1.reset: "%{w} reset, waiting for a new reading"
 usage_v1.source_old: "source %{name}: old reading, %{age} ago"
+
+# quota merge refusal (stderr, B96/B97) — not a pane mirror key
+quota.merge_refused: "quota %{alias}: this account's org is known, but this reading carries no org_id - merge skipped (old file kept)"
