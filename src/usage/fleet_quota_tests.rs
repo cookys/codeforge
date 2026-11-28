@@ -369,6 +369,29 @@ fn a_grok_account_is_a_weekly_row_named_grok_cli_and_not_a_placeholder() {
 }
 
 #[test]
+fn a_window_stamped_with_the_sentinel_is_not_projected() {
+    // the upstream "never resets" sentinel (B88/B89): an unknown reset must not draw a
+    // decades-long countdown in the fleet console; the window is not shown at all
+    let s = summary(
+        "host-aaaaaaaa",
+        vec![acct(
+            "work",
+            60,
+            Some((0.5, crate::usage::quota::RESET_SENTINEL_S)),
+            None,
+        )],
+        vec![],
+    );
+    let f = run(&[("a.json", &s)]);
+    let r = row(&f, "work");
+    assert!(
+        r.five_hour.is_none(),
+        "a sentinel window must not be projected"
+    );
+    assert_eq!(r.state, State::Stale);
+}
+
+#[test]
 fn a_kimi_account_is_named_kimi_code_with_both_windows_and_not_a_placeholder() {
     let s = summary(
         "host-aaaaaaaa",

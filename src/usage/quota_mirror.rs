@@ -661,7 +661,10 @@ pub fn merge_quota(view: &QuotaView, ns: Option<&str>, now_s: i64) -> MergedQuot
             unit: w.unit,
             used: w.used,
             limit: w.limit,
-            resets_at_local: w.resets_at.map(|r| r as f64 - view.hub_offset),
+            resets_at_local: w
+                .resets_at
+                .filter(|r| *r < super::quota::RESET_SENTINEL_S)
+                .map(|r| r as f64 - view.hub_offset),
             observed_at: w.observed_at,
             age_s: p.age,
             writer_courier: p.row.writer_courier.clone(),
@@ -1502,6 +1505,9 @@ mod tests {
         assert_eq!(at(600, N + 660), Some((N + 60) as f64));
         assert_eq!(at(-600, N + 60), Some((N + 660) as f64));
         assert_eq!(at(0, N + 60), Some((N + 60) as f64));
+        // the upstream "never resets" sentinel is unknown, not a decades-long countdown (B89)
+        assert_eq!(at(0, 4_102_444_800), None);
+        assert_eq!(at(-100, 4_102_444_800 + 100), None);
     }
 
     // ---- rejects ----

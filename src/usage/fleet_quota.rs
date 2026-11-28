@@ -264,6 +264,11 @@ fn win_of(v: &Value, written_at: i64) -> Option<(Win, i64)> {
         pct: v.get("pct")?.as_f64()?,
         resets_at: v.get("resets_at")?.as_i64()?,
     };
+    // the upstream "never resets" sentinel is unknown (B88/B89): a window without a real
+    // reset time cannot be projected, counted down, or merged; old summaries may still carry it
+    if w.resets_at >= super::quota::RESET_SENTINEL_S {
+        return None;
+    }
     let at = v
         .get("seen_at_ms")
         .and_then(Value::as_i64)
