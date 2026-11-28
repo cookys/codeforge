@@ -180,6 +180,6 @@ git -c user.name=<名稱> -c user.email=<公司信箱> commit -m "..."
 ## Bash 工具的 `cd` 會跨呼叫殘留 → 合併後的 close commit 錯落到 worktree 分支
 **Date**: 2026-11-29 | **Context**: B95 結案鏈，主 clone `merge --no-ff` 後要在 develop 提交 close commit
 **Problem**: Claude Code 的 Bash 工具在主 session 內 `cd` 成功且結束於工作目錄時，cwd 會**帶到下一次呼叫**。一輪 `cd .claude/worktrees/<slug> && …doc-drift…` 之後，沒帶 `-C` 的 `git add && git commit`（close commit）跑在**該 worktree 分支**上、不是 develop。結果 `git push origin develop` 推的是主 clone 的 develop（不含 close commit），close 內容滯留在已合併的功能分支上，origin/develop 短了一筆、store 與 view 暫時不一致。
-**Solution**: 對主 clone 的每個 git 操作一律用 `git -C /home/team/projects/codeforge …`，不靠前一次 `cd` 的殘留 cwd；commit 前先 `git -C <主clone> branch --show-current` 確認在 develop。已經錯落功能分支時：主 clone `git cherry-pick <close-sha>` 回到 develop，再推（close commit 內容與已合併的 merge 不衝突）。
+**Solution**: 對主 clone 的每個 git 操作一律用 `git -C ~/projects/codeforge …`，不靠前一次 `cd` 的殘留 cwd；commit 前先 `git -C <主clone> branch --show-current` 確認在 develop。已經錯落功能分支時：主 clone `git cherry-pick <close-sha>` 回到 develop，再推（close commit 內容與已合併的 merge 不衝突）。
 **When this fires**: 合併後要在 develop 提交、但前一個呼叫 `cd` 進了 worktree；或 push 後發現 origin/develop 少了 close／登記那筆。
 **Related**: 上條 hippo store；repo 規則「主 clone 永遠停 develop」
