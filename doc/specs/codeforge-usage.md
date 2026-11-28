@@ -75,7 +75,7 @@ session、何時看到的；`seen_by` 是清理過的 session id）。同樣的�
   不存在 = 未知，舊 summary 仍合格；1..=40 字元、無控制字元、無 `@`）與 `fleet-quota.json`（字串或 null）。
   文字表頭在別名後顯示（`personal` 顯示為「個人」／personal），順序：別名、org、provider、主機。
   主機太多放不下時，保留放得下的標籤並以「等 N 台」／「+N more」收尾，不會整段拿掉。
-- `org_id`（選填，`codeforge.quota/1` 的加法欄位，schema 名稱不變）：`oauthAccount.organizationUuid` 原字串，給 fleet courier 比對 hangar seat-pool 的 pool_key（完整 orgId）。沒有 uuid 或空字串就整個欄位省略；舊快照沒有這欄，讀成未知。合併規則照舊（同一帳號寫同一個檔，以最新寫入者為準，同 `org`）。pin 住的 token lane（覆寫別名、不取登入檔）不寫它。身分快取也存它；舊快取（有別名、沒有 org_id）視為未命中，重新解析一次。不進 `fleet-quota.json`、`usage push`。summary 帳號另有選填 `org_id`（B94）：org uuid 的前 8 字元，8 碼全是小寫十六進位才帶（pin／unknown 寫入者整個鍵省略，不出現空字串或字面值），當 hangar 歸屬比對的短鍵；驗證規則 `^[0-9a-f]{8}$`，契約與 pane 副本由測試比對。
+- `org_id`（選填，`codeforge.quota/1` 的加法欄位，schema 名稱不變）：`oauthAccount.organizationUuid` 原字串，給 fleet courier 比對 hangar seat-pool 的 pool_key（完整 orgId）。沒有 uuid 或空字串就整個欄位省略；舊快照沒有這欄，讀成未知。合併規則（P1 修法後）：同一帳號寫同一個檔，視窗各自取較新／較高者，身分欄（`org`／`org_id`／`email`／`root`／`auth_state`）以新讀取為準、缺的才回填舊值；但**沒有 `org_id` 的讀取（pin 或未知寫入者）不得併入 `org_id` 已知的帳**——直接拒絕合併、保留舊檔（否則 pin 主機的數字會灌進別個 org 的檔讀偏高；派生別名已把已知 org 切開，只有無 org 寫入者會碰到已知 org 的檔，pin 要自己解析出 `org_id`）。pin 住的 token lane（覆寫別名、不取登入檔）不寫它。身分快取也存它；舊快取（有別名、沒有 org_id）視為未命中，重新解析一次。不進 `fleet-quota.json`、`usage push`。summary 帳號另有選填 `org_id`（B94）：org uuid 的前 8 字元，8 碼全是小寫十六進位才帶（pin／unknown 寫入者整個鍵省略，不出現空字串或字面值），當 hangar 歸屬比對的短鍵；驗證規則 `^[0-9a-f]{8}$`，契約與 pane 副本由測試比對。
 - `email`：`emailAddress` 去頭尾空白後 3..=254 字元、恰一個 `@` 且兩邊都有字、無空白與控制字元，否則視為未知（None，
   不是錯誤、不拒收快照）。有 `AUTOPILOT_ACCOUNT` 時別名仍用它，但 email 與 org 照樣取自登入檔。`email` 放在本機快照
   （壞值丟掉、數字照留）、summary 帳號（**選填**，驗證規則同上，壞值整份 summary 不合格，訊息不含該值；契約的
