@@ -2,7 +2,7 @@
 
 格式依 autopilot `references/backlog-entry.md`；一列一件，細節放在 Pointer 指的地方。自動派工從 Status=open 且 Trigger-Type=ready 的列取下一件。本檔由 `scripts/backlog-view.sh` 從 hippo 紀錄庫產生，不要手改。
 
-<!-- next-id: B89 -->
+<!-- next-id: B90 -->
 
 ### 兩個 dream 同時跑時 signal cursor 競態
 - **Id**: B1
@@ -827,5 +827,12 @@
 - **Id**: B88
 - **Status**: done
 - **Origin**: lane-b88
+- **Trigger-Type**: ready
+- **Effort**: S
+
+### quota 讀側對哨兵 resets_at 一律當 unknown（B88 配對，不畫 2100 倒數）
+- **Id**: B89
+- **Status**: open
+- **Origin**: lane
 - **Trigger-Type**: ready
 - **Effort**: S
