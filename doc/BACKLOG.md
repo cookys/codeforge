@@ -320,7 +320,7 @@
 - **Problem**: 數個測試仍用 set_var 改行程環境，只有模組內的鎖，與其他讀同一變數的測試平行跑時仍可能互撞。
 - **Impact**: 偶發的測試 flaky，要靠重跑才過。
 - **Trigger**: flaky-tests.log 再出現落在這些模組的 FLAKY 紀錄，或下次動這些測試
-- **Trigger-Type**: event
+- **Trigger-Type**: ready
 - **Effort**: S
 - **Source**: B40 修完 live.rs 後盤點
 - **Pointer**: none
