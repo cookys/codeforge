@@ -911,7 +911,7 @@
 
 ### side.ts 哨兵顯示的 golden 測試（B99 殘留小債）
 - **Id**: B101
-- **Status**: open
+- **Status**: done
 - **Origin**: self
 - **Trigger-Type**: ready
 - **Effort**: XS
