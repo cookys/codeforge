@@ -895,7 +895,7 @@
 
 ### locales↔strings.ts quota 字詞鏡像要機械守衛（對應表+allow-list+區界標記）
 - **Id**: B98
-- **Status**: open
+- **Status**: done
 - **Origin**: manual
 - **Trigger-Type**: ready
 - **Effort**: S
