@@ -75,6 +75,8 @@ enum State {
     /// Inside a multi-line import / declaration / attribute: every line is
     /// a boundary until the terminator shows up.
     Boundary(Terminator),
+    /// Skip a block comment while preserving the open boundary continuation.
+    BoundaryComment(Terminator),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -314,6 +316,9 @@ fn classify(t: &str, lang: Lang, state: State) -> (LineClass, State) {
             return (LineClass::Skip, next);
         }
         State::Boundary(term) => {
+            if lang != Lang::Python && opens_unclosed_block_comment(t) {
+                return (LineClass::Boundary, State::BoundaryComment(term));
+            }
             let done = match term {
                 Terminator::Semicolon => t.ends_with(';'),
                 Terminator::CloseParen => t.contains(')'),
@@ -325,6 +330,14 @@ fn classify(t: &str, lang: Lang, state: State) -> (LineClass, State) {
                 LineClass::Boundary,
                 if done { State::Normal } else { state },
             );
+        }
+        State::BoundaryComment(term) => {
+            let next = if t.contains("*/") {
+                State::Boundary(term)
+            } else {
+                state
+            };
+            return (LineClass::Skip, next);
         }
         State::Normal => {}
     }
@@ -374,11 +387,15 @@ fn classify(t: &str, lang: Lang, state: State) -> (LineClass, State) {
 
     // Boundaries: imports, declarations, attributes, decorators. Checked
     // before the comment state (review g2): a boundary line stays a
-    // boundary, and a multi-line continuation it opens wins over the
-    // comment (its lines are boundaries until the terminator anyway).
+    // boundary; an unclosed comment pauses its continuation until the
+    // line after the comment closes.
     if let Some(next) = boundary(t, lang) {
-        let next = if opens_comment && next == State::Normal {
-            State::BlockComment
+        let next = if opens_comment {
+            match next {
+                State::Boundary(term) => State::BoundaryComment(term),
+                State::Normal => State::BlockComment,
+                _ => next,
+            }
         } else {
             next
         };
@@ -619,6 +636,64 @@ mod tests {
         let text = "from x import (\n    alpha,\n    beta,\n)\n\"\"\"\ndoc text here\n\"\"\"\nvalue = compute()\n";
         let (lines, _) = normalize(text, Lang::Python);
         assert_eq!(lines, vec!["value = compute()".to_string()]);
+    }
+
+    #[test]
+    fn go_boundary_comment_ignores_fake_terminator() {
+        // Cover comments opened on the first boundary line and during continuation.
+        for (text, end_segment) in [
+            (
+                "before_code()\nimport ( /*\n) fake terminator\n*/ )\n\"net/http\"\n)\nafter_code()\n",
+                3,
+            ),
+            (
+                "before_code()\nimport (\n\"fmt\" /*\n) fake terminator\n*/ )\n\"net/http\"\n)\nafter_code()\n",
+                4,
+            ),
+        ] {
+            let (lines, segs) = normalize(text, Lang::Go);
+            assert_eq!(lines, vec!["before_code()", "after_code()"], "{text}");
+            assert_eq!(segs, vec![0, end_segment], "{text}");
+        }
+    }
+
+    #[test]
+    fn rust_boundary_comment_ignores_fake_terminator() {
+        // A terminator on the closing comment line must also be ignored.
+        for (text, end_segment) in [
+            (
+                "before_code();\nuse foo::{ /*\nfake terminator;\n*/;\nBar,\n};\nafter_code();\n",
+                3,
+            ),
+            (
+                "before_code();\nuse foo::{\nBar, /*\nfake terminator;\n*/;\nBaz,\n};\nafter_code();\n",
+                4,
+            ),
+        ] {
+            let (lines, segs) = normalize(text, Lang::Rust);
+            assert_eq!(lines, vec!["before_code();", "after_code();"], "{text}");
+            assert_eq!(segs, vec![0, end_segment], "{text}");
+        }
+    }
+
+    #[test]
+    fn boundary_terminators_without_comments_end_continuations() {
+        for (text, lang, expected) in [
+            (
+                "before_code()\nimport (\n\"fmt\"\n) fake terminator\n\"net/http\"\n)\nafter_code()\n",
+                Lang::Go,
+                vec!["before_code()", "\"net/http\"", "after_code()"],
+            ),
+            (
+                "before_code();\nuse foo::{\nBar,\nfake terminator;\nBaz,\n};\nafter_code();\n",
+                Lang::Rust,
+                vec!["before_code();", "Baz,", "after_code();"],
+            ),
+        ] {
+            let (lines, segs) = normalize(text, lang);
+            assert_eq!(lines, expected, "{text}");
+            assert_eq!(segs, vec![0, 3, 3], "{text}");
+        }
     }
 
     #[test]
