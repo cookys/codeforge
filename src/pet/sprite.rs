@@ -140,10 +140,464 @@ pub static FERRIS_MINI: Sprite = Sprite {
     frame_ms: 500,
 };
 
+// --- village sprites (B30): generated from palette grids; one cell = two vertical pixels ---
+// Python, 24×24. palette: see below; '.' transparent.
+const PYTHON_IDLE: &[&str] = &[
+    "........................",
+    "........................",
+    "........................",
+    ".......BBBBBBBBB........",
+    ".......bbbbbbbbb........",
+    ".......bbbbwwbbb........",
+    ".......bbbbwkbbb........",
+    ".......bbbbbbbbb........",
+    "........bbbbbbb.........",
+    "........bbbb............",
+    ".........bbbbb..........",
+    "...........bbbb.........",
+    ".........yyyy...........",
+    "..........yyyyy.........",
+    "............yyyy........",
+    ".........yyyyyyy........",
+    "........yyyyyyyyy.......",
+    "........yyykwyyyy.......",
+    "........yyywwyyyy.......",
+    "........yyyyyyyyy.......",
+    "........YYYYYYYYY.......",
+    "........................",
+    "........................",
+    "........................",
+];
+const PYTHON_BLINK: &[&str] = &[
+    "........................",
+    "........................",
+    "........................",
+    ".......BBBBBBBBB........",
+    ".......bbbbbbbbb........",
+    ".......bbbbbbbbb........",
+    ".......bbbbbbbbb........",
+    ".......bbbbbbbbb........",
+    "........bbbbbbb.........",
+    "........bbbb............",
+    ".........bbbbb..........",
+    "...........bbbb.........",
+    ".........yyyy...........",
+    "..........yyyyy.........",
+    "............yyyy........",
+    ".........yyyyyyy........",
+    "........yyyyyyyyy.......",
+    "........yyyyyyyyy.......",
+    "........yyyyyyyyy.......",
+    "........yyyyyyyyy.......",
+    "........YYYYYYYYY.......",
+    "........................",
+    "........................",
+    "........................",
+];
+
+pub static PYTHON: Sprite = Sprite {
+    width: 24,
+    height: 24,
+    transparent: '.',
+    palette: &[
+        ('b', [0, 95, 215]),
+        ('B', [95, 175, 255]),
+        ('y', [255, 215, 0]),
+        ('Y', [255, 255, 95]),
+        ('w', [255, 255, 255]),
+        ('k', [0, 0, 0]),
+    ],
+    frames: &[PYTHON_IDLE, PYTHON_BLINK],
+    frame_ms: 500,
+};
+
+// Python mini, 16×12 (band tier).
+const PYTHON_MINI_IDLE: &[&str] = &[
+    "................",
+    "...BBBBBB.......",
+    "..bbbbbkbb......",
+    "..bbbbbbb.......",
+    "...bbbbb........",
+    ".....bbbb.......",
+    ".......yyyy.....",
+    "........yyyyy...",
+    ".......yyyyyyy..",
+    "......yykyyyyy..",
+    ".......YYYYYY...",
+    "................",
+];
+const PYTHON_MINI_BLINK: &[&str] = &[
+    "................",
+    "...BBBBBB.......",
+    "..bbbbbbbb......",
+    "..bbbbbbb.......",
+    "...bbbbb........",
+    ".....bbbb.......",
+    ".......yyyy.....",
+    "........yyyyy...",
+    ".......yyyyyyy..",
+    "......yyyyyyyy..",
+    ".......YYYYYY...",
+    "................",
+];
+
+pub static PYTHON_MINI: Sprite = Sprite {
+    width: MINI_WIDTH,
+    height: MINI_HEIGHT,
+    transparent: '.',
+    palette: &[
+        ('b', [0, 95, 215]),
+        ('B', [95, 175, 255]),
+        ('y', [255, 215, 0]),
+        ('Y', [255, 255, 95]),
+        ('k', [0, 0, 0]),
+    ],
+    frames: &[PYTHON_MINI_IDLE, PYTHON_MINI_BLINK],
+    frame_ms: 500,
+};
+
+// Typescript, 24×24. palette: see below; '.' transparent.
+const TYPESCRIPT_IDLE: &[&str] = &[
+    "........................",
+    "........................",
+    "........................",
+    ".....tttttttttttttt.....",
+    "...tttttttttttttttttt...",
+    "..tttttttttttttttttttt..",
+    "..tttttttttttttttttttt..",
+    "..tttttttttttttttttttt..",
+    "..tttwwwwwwwtwwwwwwwwt..",
+    "..tttwwwwwwwtwwwwwwwwt..",
+    "..tttttwwwtttwwwtttttt..",
+    "..tttttwwwtttwwwtttttt..",
+    "..tttttwwwtttwwwwwwwwt..",
+    "..tttttwwwtttwwwwwwwwt..",
+    "..tttttwwwttttttttwwwt..",
+    "..tttttwwwttttttttwwwt..",
+    "..tttttwwwtttwwwwwwwwt..",
+    "..tttttttttttttttttttt..",
+    "..tttttttttttttttttttt..",
+    "...tttttttttttttttttt...",
+    ".....tttttttttttttt.....",
+    "........................",
+    "........................",
+    "........................",
+];
+const TYPESCRIPT_BLINK: &[&str] = &[
+    "........................",
+    "........................",
+    "........................",
+    ".....tttttttttttttt.....",
+    "...TTTTTTTTTTTTTTTTTT...",
+    "..TTTTTTTTTTTTTTTTTTTT..",
+    "..tttttttttttttttttttt..",
+    "..tttttttttttttttttttt..",
+    "..tttwwwwwwwtwwwwwwwwt..",
+    "..tttwwwwwwwtwwwwwwwwt..",
+    "..tttttwwwtttwwwtttttt..",
+    "..tttttwwwtttwwwtttttt..",
+    "..tttttwwwtttwwwwwwwwt..",
+    "..tttttwwwtttwwwwwwwwt..",
+    "..tttttwwwttttttttwwwt..",
+    "..tttttwwwttttttttwwwt..",
+    "..tttttwwwtttwwwwwwwwt..",
+    "..tttttttttttttttttttt..",
+    "..tttttttttttttttttttt..",
+    "...tttttttttttttttttt...",
+    ".....tttttttttttttt.....",
+    "........................",
+    "........................",
+    "........................",
+];
+
+pub static TYPESCRIPT: Sprite = Sprite {
+    width: 24,
+    height: 24,
+    transparent: '.',
+    palette: &[
+        ('w', [255, 255, 255]),
+        ('t', [0, 135, 215]),
+        ('T', [95, 175, 255]),
+    ],
+    frames: &[TYPESCRIPT_IDLE, TYPESCRIPT_BLINK],
+    frame_ms: 500,
+};
+
+// Typescript mini, 16×12 (band tier).
+const TYPESCRIPT_MINI_IDLE: &[&str] = &[
+    "................",
+    "..tttttttttttt..",
+    ".tttttttttttttt.",
+    ".tttwwwwtwwwwwt.",
+    ".ttttwwttwttttt.",
+    ".ttttwwttwwwwwt.",
+    ".ttttwwttttttwt.",
+    ".ttttwwttttttwt.",
+    ".ttttwwttwwwwwt.",
+    ".tttttttttttttt.",
+    "..tttttttttttt..",
+    "................",
+];
+const TYPESCRIPT_MINI_BLINK: &[&str] = &[
+    "................",
+    "..TTTTTTTTTTTT..",
+    ".tttttttttttttt.",
+    ".tttwwwwtwwwwwt.",
+    ".ttttwwttwttttt.",
+    ".ttttwwttwwwwwt.",
+    ".ttttwwttttttwt.",
+    ".ttttwwttttttwt.",
+    ".ttttwwttwwwwwt.",
+    ".tttttttttttttt.",
+    "..tttttttttttt..",
+    "................",
+];
+
+pub static TYPESCRIPT_MINI: Sprite = Sprite {
+    width: MINI_WIDTH,
+    height: MINI_HEIGHT,
+    transparent: '.',
+    palette: &[
+        ('w', [255, 255, 255]),
+        ('t', [0, 135, 215]),
+        ('T', [95, 175, 255]),
+    ],
+    frames: &[TYPESCRIPT_MINI_IDLE, TYPESCRIPT_MINI_BLINK],
+    frame_ms: 500,
+};
+
+// Go, 24×24. palette: see below; '.' transparent.
+const GO_IDLE: &[&str] = &[
+    "........................",
+    "........................",
+    "........................",
+    ".....gggg......gggg.....",
+    ".....ggggg....ggggg.....",
+    "....gggggggggggggggg....",
+    "...gggggggggggggggggg...",
+    "...ggwwwwwwggwwwwwwgg...",
+    "...ggwwwwwwggwwwwwwgg...",
+    "...ggwwkkwwggwwkkwwgg...",
+    "...ggwwkkwwggwwkkwwgg...",
+    "...ggwwwwwwggwwwwwwgg...",
+    "...gggggggggggggggggg...",
+    "...gggggggooooggggggg...",
+    "...gggggggooooggggggg...",
+    "...gggggggwwwwggggggg...",
+    "...gggggggwwwwggggggg...",
+    "...gggggggwggwggggggg...",
+    "...gggggggggggggggggg...",
+    "....gggggggggggggggg....",
+    ".....gggggggggggggg.....",
+    "........................",
+    "........................",
+    "........................",
+];
+const GO_BLINK: &[&str] = &[
+    "........................",
+    "........................",
+    "........................",
+    ".....gggg......gggg.....",
+    ".....ggggg....ggggg.....",
+    "....gggggggggggggggg....",
+    "...gggggggggggggggggg...",
+    "...gggggggggggggggggg...",
+    "...gggggggggggggggggg...",
+    "...ggkkkkkkggkkkkkkgg...",
+    "...ggkkkkkkggkkkkkkgg...",
+    "...gggggggggggggggggg...",
+    "...gggggggggggggggggg...",
+    "...gggggggooooggggggg...",
+    "...gggggggooooggggggg...",
+    "...gggggggwwwwggggggg...",
+    "...gggggggwwwwggggggg...",
+    "...gggggggwggwggggggg...",
+    "...gggggggggggggggggg...",
+    "....gggggggggggggggg....",
+    ".....gggggggggggggg.....",
+    "........................",
+    "........................",
+    "........................",
+];
+
+pub static GO: Sprite = Sprite {
+    width: 24,
+    height: 24,
+    transparent: '.',
+    palette: &[
+        ('w', [255, 255, 255]),
+        ('k', [0, 0, 0]),
+        ('g', [175, 215, 255]),
+        ('g', [175, 215, 255]),
+        ('o', [255, 135, 0]),
+    ],
+    frames: &[GO_IDLE, GO_BLINK],
+    frame_ms: 500,
+};
+
+// Go mini, 16×12 (band tier).
+const GO_MINI_IDLE: &[&str] = &[
+    "................",
+    "...gggggggggg...",
+    "..gggggggggggg..",
+    "..ggwwwggwwwgg..",
+    "..ggwkwggwkwgg..",
+    "..gggggggggggg..",
+    "..gggggooggggg..",
+    "..gggggwwggggg..",
+    "..ggggwwwwgggg..",
+    "...gggggggggg...",
+    "....gggggggg....",
+    "................",
+];
+const GO_MINI_BLINK: &[&str] = &[
+    "................",
+    "...gggggggggg...",
+    "..gggggggggggg..",
+    "..gggggggggggg..",
+    "..ggkkkggkkkgg..",
+    "..gggggggggggg..",
+    "..gggggooggggg..",
+    "..gggggwwggggg..",
+    "..ggggwwwwgggg..",
+    "...gggggggggg...",
+    "....gggggggg....",
+    "................",
+];
+
+pub static GO_MINI: Sprite = Sprite {
+    width: MINI_WIDTH,
+    height: MINI_HEIGHT,
+    transparent: '.',
+    palette: &[
+        ('w', [255, 255, 255]),
+        ('k', [0, 0, 0]),
+        ('g', [175, 215, 255]),
+        ('g', [175, 215, 255]),
+        ('o', [255, 135, 0]),
+    ],
+    frames: &[GO_MINI_IDLE, GO_MINI_BLINK],
+    frame_ms: 500,
+};
+
+// Javascript, 24×24. palette: see below; '.' transparent.
+const JAVASCRIPT_IDLE: &[&str] = &[
+    "........................",
+    "........................",
+    "........................",
+    ".....jjjjjjjjjjjjjj.....",
+    "...jjjjjjjjjjjjjjjjjj...",
+    "..jjjjjjjjjjjjjjjjjjjj..",
+    "..jjjjjjjjjjjjjjjjjjjj..",
+    "..jjjjjjjjjjjjjjjjjjjj..",
+    "..jjjkkkkkkkjkkkkkkkkj..",
+    "..jjjkkkkkkkjkkkkkkkkj..",
+    "..jjjjjjkkkjjkkkjjjjjj..",
+    "..jjjjjjkkkjjkkkjjjjjj..",
+    "..jjjjjjkkkjjkkkkkkkkj..",
+    "..jjjjjjkkkjjkkkkkkkkj..",
+    "..jjjjjjkkkjjjjjjjkkkj..",
+    "..jjjkkkkkkjjjjjjjkkkj..",
+    "..jjjkkkkkkjjkkkkkkkkj..",
+    "..jjjjjjjjjjjjjjjjjjjj..",
+    "..jjjjjjjjjjjjjjjjjjjj..",
+    "...jjjjjjjjjjjjjjjjjj...",
+    ".....jjjjjjjjjjjjjj.....",
+    "........................",
+    "........................",
+    "........................",
+];
+const JAVASCRIPT_BLINK: &[&str] = &[
+    "........................",
+    "........................",
+    "........................",
+    ".....jjjjjjjjjjjjjj.....",
+    "...JJJJJJJJJJJJJJJJJJ...",
+    "..JJJJJJJJJJJJJJJJJJJJ..",
+    "..jjjjjjjjjjjjjjjjjjjj..",
+    "..jjjjjjjjjjjjjjjjjjjj..",
+    "..jjjkkkkkkkjkkkkkkkkj..",
+    "..jjjkkkkkkkjkkkkkkkkj..",
+    "..jjjjjjkkkjjkkkjjjjjj..",
+    "..jjjjjjkkkjjkkkjjjjjj..",
+    "..jjjjjjkkkjjkkkkkkkkj..",
+    "..jjjjjjkkkjjkkkkkkkkj..",
+    "..jjjjjjkkkjjjjjjjkkkj..",
+    "..jjjkkkkkkjjjjjjjkkkj..",
+    "..jjjkkkkkkjjkkkkkkkkj..",
+    "..jjjjjjjjjjjjjjjjjjjj..",
+    "..jjjjjjjjjjjjjjjjjjjj..",
+    "...jjjjjjjjjjjjjjjjjj...",
+    ".....jjjjjjjjjjjjjj.....",
+    "........................",
+    "........................",
+    "........................",
+];
+
+pub static JAVASCRIPT: Sprite = Sprite {
+    width: 24,
+    height: 24,
+    transparent: '.',
+    palette: &[
+        ('k', [0, 0, 0]),
+        ('j', [255, 215, 0]),
+        ('J', [255, 255, 95]),
+    ],
+    frames: &[JAVASCRIPT_IDLE, JAVASCRIPT_BLINK],
+    frame_ms: 500,
+};
+
+// Javascript mini, 16×12 (band tier).
+const JAVASCRIPT_MINI_IDLE: &[&str] = &[
+    "................",
+    "..jjjjjjjjjjjj..",
+    ".jjjjjjjjjjjjjj.",
+    ".jjjkkkkkkkkkkj.",
+    ".jjjjjkjjkjjjjj.",
+    ".jjjjjkjjkkkkkj.",
+    ".jjjjjkjjjjjjkj.",
+    ".jjjjkkjjjjjjkj.",
+    ".jjjkkkjjkkkkkj.",
+    ".jjjjjjjjjjjjjj.",
+    "..jjjjjjjjjjjj..",
+    "................",
+];
+const JAVASCRIPT_MINI_BLINK: &[&str] = &[
+    "................",
+    "..JJJJJJJJJJJJ..",
+    ".jjjjjjjjjjjjjj.",
+    ".jjjkkkkkkkkkkj.",
+    ".jjjjjkjjkjjjjj.",
+    ".jjjjjkjjkkkkkj.",
+    ".jjjjjkjjjjjjkj.",
+    ".jjjjkkjjjjjjkj.",
+    ".jjjkkkjjkkkkkj.",
+    ".jjjjjjjjjjjjjj.",
+    "..jjjjjjjjjjjj..",
+    "................",
+];
+
+pub static JAVASCRIPT_MINI: Sprite = Sprite {
+    width: MINI_WIDTH,
+    height: MINI_HEIGHT,
+    transparent: '.',
+    palette: &[
+        ('k', [0, 0, 0]),
+        ('j', [255, 215, 0]),
+        ('J', [255, 255, 95]),
+    ],
+    frames: &[JAVASCRIPT_MINI_IDLE, JAVASCRIPT_MINI_BLINK],
+    frame_ms: 500,
+};
+
 /// The sprite for a village, if it has one. Villages without one draw ASCII art.
 pub fn for_village(id: &str) -> Option<&'static Sprite> {
     match id {
         "rust" => Some(&FERRIS),
+        "python" => Some(&PYTHON),
+        "typescript" => Some(&TYPESCRIPT),
+        "go" => Some(&GO),
+        "javascript" => Some(&JAVASCRIPT),
         _ => None,
     }
 }
@@ -152,6 +606,10 @@ pub fn for_village(id: &str) -> Option<&'static Sprite> {
 pub fn mini_for_village(id: &str) -> Option<&'static Sprite> {
     match id {
         "rust" => Some(&FERRIS_MINI),
+        "python" => Some(&PYTHON_MINI),
+        "typescript" => Some(&TYPESCRIPT_MINI),
+        "go" => Some(&GO_MINI),
+        "javascript" => Some(&JAVASCRIPT_MINI),
         _ => None,
     }
 }
@@ -272,9 +730,11 @@ mod tests {
     }
 
     #[test]
-    fn only_rust_has_a_sprite_for_now() {
+    fn every_village_has_a_contract_sprite() {
         for v in VILLAGES {
-            assert_eq!(for_village(v.id).is_some(), v.id == "rust", "{}", v.id);
+            let s = for_village(v.id).unwrap_or_else(|| panic!("{} has no sprite", v.id));
+            assert_eq!(validate(s), Ok(()), "{}", v.id);
+            assert_ne!(s.frames[0], s.frames[1], "{}", v.id);
         }
     }
 
@@ -303,7 +763,14 @@ mod tests {
         assert_eq!(validate_size(&FERRIS_MINI, MINI_WIDTH, MINI_HEIGHT), Ok(()));
         assert!(validate(&FERRIS_MINI).unwrap_err().contains("24x24"));
         for v in VILLAGES {
-            assert_eq!(mini_for_village(v.id).is_some(), v.id == "rust", "{}", v.id);
+            let m = mini_for_village(v.id).unwrap_or_else(|| panic!("{} has no mini", v.id));
+            assert_eq!(
+                validate_size(m, MINI_WIDTH, MINI_HEIGHT),
+                Ok(()),
+                "{}",
+                v.id
+            );
+            assert_ne!(m.frames[0], m.frames[1], "{}", v.id);
         }
         let j = mini_to_json(Some(&FERRIS_MINI));
         assert_eq!(j["width"], 16);

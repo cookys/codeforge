@@ -247,28 +247,33 @@ mod tests {
     }
 
     #[test]
-    fn village_without_sprite_writes_null_sprite_key() {
-        let python = VILLAGES.iter().find(|v| v.id == "python").unwrap();
-        let p = PetState {
-            village: "python".into(),
-            ..ferris()
-        };
-        let v = build(
-            Some((&p, python)),
-            Extras::default(),
-            "2026-10-31T00:00:00Z",
-        );
-        let village = v["village"].as_object().unwrap();
-        assert!(
-            village.contains_key("sprite"),
-            "sprite key must always be written"
-        );
-        assert!(v["village"]["sprite"].is_null());
-        assert!(
-            village.contains_key("sprite_mini"),
-            "sprite_mini key must always be written"
-        );
-        assert!(v["village"]["sprite_mini"].is_null());
+    fn every_village_view_writes_both_sprite_keys() {
+        for v in VILLAGES {
+            let p = PetState {
+                village: v.id.into(),
+                ..ferris()
+            };
+            let view = build(Some((&p, v)), Extras::default(), "2026-10-31T00:00:00Z");
+            let village = view["village"].as_object().unwrap();
+            assert!(
+                village.contains_key("sprite"),
+                "sprite key must always be written"
+            );
+            assert!(
+                view["village"]["sprite"].is_object(),
+                "{} must carry a sprite object",
+                v.id
+            );
+            assert!(
+                village.contains_key("sprite_mini"),
+                "sprite_mini key must always be written"
+            );
+            assert!(
+                view["village"]["sprite_mini"].is_object(),
+                "{} must carry a sprite_mini object",
+                v.id
+            );
+        }
     }
 
     #[test]
