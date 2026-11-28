@@ -194,7 +194,7 @@
 - **Problem**: 繪圖指南說小圖最多 4 行，程式註解寫 6 行，實際五個村落都是 6 行、畫面放 5 行，新增村落時不知該畫幾行。
 - **Impact**: 新村落圖案可能畫錯行數而被截掉。
 - **Trigger**: 下次新增或重畫村落圖案，或動 statusline 的圖案欄
-- **Trigger-Type**: event
+- **Trigger-Type**: ready
 - **Effort**: XS
 - **Source**: 2026-10-31 pet-view-snapshot 收尾的文件掃描
 - **Pointer**: none
@@ -250,7 +250,7 @@
 - **Problem**: 同一行同時有跨行續行與未閉合的區塊註解時，續行狀態蓋掉註解狀態；註解本文若含結束符，續行提前結束，可能生出假的分身怪。
 - **Impact**: 只會多生假怪，不影響資料或 tick。
 - **Trigger**: 下次動 dup_detect.rs 的行分類，或實際看到這種假分身怪
-- **Trigger-Type**: event
+- **Trigger-Type**: ready
 - **Effort**: S
 - **Source**: B10 hetero code review 第 3 輪延後項（finding d06d04b2）
 - **Pointer**: none
