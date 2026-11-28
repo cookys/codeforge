@@ -2,7 +2,7 @@
 
 格式依 autopilot `references/backlog-entry.md`；一列一件，細節放在 Pointer 指的地方。自動派工從 Status=open 且 Trigger-Type=ready 的列取下一件。本檔由 `scripts/backlog-view.sh` 從 hippo 紀錄庫產生，不要手改。
 
-<!-- next-id: B102 -->
+<!-- next-id: B104 -->
 
 ### 兩個 dream 同時跑時 signal cursor 競態
 - **Id**: B1
@@ -915,3 +915,30 @@
 - **Origin**: self
 - **Trigger-Type**: ready
 - **Effort**: XS
+
+### 換版交付腳本化：rollout-bundle.sh 一鍵出標籤套件＋sha16＋驗證指令＋blob ref
+- **Id**: B102
+- **Status**: open
+- **Origin**: self
+- **Problem**: 換版交付（package.sh 產出 → ELF 尾加標籤 → 重打包 → sha16/驗證指令 → fleet upload → 交付訊息）已兩次手動跑（B100 一次、80b2a93 一次，後者還踩了 blob ref 64 碼 hex 被 fleet 哨兵擋、要折成 16 碼×4 行）。標籤若與包內容不同步會誤導讀回。
+- **Impact**: 每次換版多花手動步驟與踩坑風險；readback 驗證字串可能與實際安裝物件不同源。
+- **Trigger**: 下一次換版需求之前就要有（Mechanize repeats：第二次手動即觸發）
+- **Trigger-Type**: ready
+- **Effort**: S
+- **Source**: 2026-11-28 80b2a93 換版交付（PM 單 01M8J3FE0ECCGT8KNJGCNJT6HE）
+- **Pointer**: scripts/package.sh、scripts/install-release.sh、hangar bin/codeforge-rollout.sh
+- **Context**: 腳本要內建 ref 折行輸出（16 碼×4 行）與標籤 grep 驗證指令；audit line 記 sha；不改 package.sh 本體的 reproducibility 語意（標籤在 package 之後附加）
+
+### 窄 pane 寵物分頁屬性列被截斷（G36 ⑤ 拆出）
+- **Id**: B103
+- **Status**: open
+- **Since**: 2026-11-29
+- **Origin**: self
+- **Problem**: 窄 pane 下寵物分頁的屬性列被截斷（G36 第 1 階段四席審查後續、自 B39 第⑤項拆出；forge-stats 側）。
+- **Impact**: 窄視窗寵物頁屬性名稱或數值被切，誤讀；不擋使用。
+- **Trigger**: 下次動寵物分頁或 forge-stats 摘要列時處理（畫面改動須先過 UX 閘門）
+- **Trigger-Type**: ready
+- **Effort**: S
+- **Source**: G36 四席審查 g2（SHIP-AS-IS，f6baef59）→ B39（01M8J1YN5FKEE3TFJHZWK1SF2T 單上拆分留言）
+- **Pointer**: plugins/forge-stats（寵物分頁渲染）
+- **Context**: 先在 <=80 欄重現截斷位置再修；draw 變動過 doc/specs/forge-stats-ux-gate.md
