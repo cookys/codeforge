@@ -860,7 +860,7 @@
 
 ### backlog-restore.py 複本漂移防護（與 hippo 上游比對，無上游則跳過）
 - **Id**: B93
-- **Status**: open
+- **Status**: done
 - **Origin**: lane
 - **Trigger-Type**: ready
 - **Effort**: S
