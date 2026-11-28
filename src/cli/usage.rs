@@ -453,9 +453,8 @@ pub fn run(action: Action) -> Result<()> {
         }
         Action::Pools { json } => crate::usage::usage_v1::run(json, now_ms()),
         Action::Push => {
-            let (_conn, path) = collected(true)?;
-            let dir = path.parent().map(PathBuf::from).unwrap_or_default();
-            let sha = summary::push(&dir, "fleet")?;
+            let (_conn, _) = collected(true)?;
+            let sha = summary::push(&summary::SummaryEnv::from_process_env(), "fleet")?;
             println!("{sha}");
             Ok(())
         }
@@ -478,7 +477,7 @@ pub fn run(action: Action) -> Result<()> {
             Ok(())
         }
         Action::Export { hourly, sessions } => {
-            let (conn, path) = collected(true)?;
+            let (conn, _) = collected(true)?;
             if hourly {
                 // validate before any stdout write: a failure prints nothing
                 let v = hourly::build(&conn, &summary::host_alias(&summary::hostname()), now_ms())?;
@@ -502,8 +501,7 @@ pub fn run(action: Action) -> Result<()> {
                 println!();
                 return Ok(());
             }
-            let dir = path.parent().map(PathBuf::from).unwrap_or_default();
-            let bytes = summary::export_bytes(&dir)?;
+            let bytes = summary::export_bytes(&summary::SummaryEnv::from_process_env())?;
             use std::io::Write;
             std::io::stdout().lock().write_all(&bytes)?;
             println!();

@@ -16,6 +16,7 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// (day, source, account, model, speed)
 type DayKey = (String, String, String, String, String);
@@ -149,6 +150,96 @@ pub fn contract() -> Value {
 /// `<live_base>/codeforge/usage`.
 pub fn summary_dir(live_base: &Path) -> PathBuf {
     live_base.join(crate::pet::view::DIR).join("usage")
+}
+
+/// Summary reader inputs. Unlike the writer, readers probe existence, not mount type.
+#[derive(Default)]
+pub struct SummaryEnv {
+    pub override_dir: Option<PathBuf>,
+    pub xdg_runtime_dir: Option<PathBuf>,
+    pub uid: Option<u32>,
+    pub home: Option<PathBuf>,
+}
+
+impl SummaryEnv {
+    pub fn from_process_env() -> Self {
+        Self {
+            override_dir: std::env::var_os("AUTOPILOT_LIVE_DIR").map(PathBuf::from),
+            xdg_runtime_dir: std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
+            uid: summary_uid(),
+            home: std::env::var_os("HOME").map(PathBuf::from),
+        }
+    }
+}
+
+#[cfg(unix)]
+fn summary_uid() -> Option<u32> {
+    // SAFETY: getuid has no preconditions and never fails.
+    Some(unsafe { libc::getuid() })
+}
+
+#[cfg(not(unix))]
+fn summary_uid() -> Option<u32> {
+    None
+}
+
+/// Fixed B100 order; the injected existence probe keeps tests off host paths and env.
+/// Returns the first existing summary and every existing copy, including the chosen one.
+pub fn resolve_summary_with(
+    env: &SummaryEnv,
+    exists: impl Fn(&Path) -> bool,
+) -> (Option<PathBuf>, Vec<PathBuf>) {
+    let mut bases = Vec::new();
+    if let Some(p) = env
+        .override_dir
+        .as_ref()
+        .filter(|p| !p.as_os_str().is_empty())
+    {
+        bases.push(p.clone());
+    }
+    if let Some(p) = env
+        .xdg_runtime_dir
+        .as_ref()
+        .filter(|p| !p.as_os_str().is_empty())
+    {
+        bases.push(p.join("autopilot"));
+    }
+    if let Some(uid) = env.uid {
+        bases.push(PathBuf::from(format!("/run/user/{uid}/autopilot")));
+        bases.push(PathBuf::from(format!("/dev/shm/autopilot-{uid}")));
+        bases.push(PathBuf::from(format!("/tmp/autopilot-{uid}")));
+    }
+    if let Some(home) = &env.home {
+        bases.push(home.join(".autopilot"));
+    }
+    let mut candidates = Vec::new();
+    for base in bases {
+        let base: PathBuf = base.components().collect();
+        let path = summary_dir(&base).join(FILE);
+        if !candidates.contains(&path) {
+            candidates.push(path);
+        }
+    }
+    let existing: Vec<_> = candidates.into_iter().filter(|p| exists(p)).collect();
+    (existing.first().cloned(), existing)
+}
+
+const SUMMARY_DIVERGENCE_WARNING: &str = "codeforge usage: warning: multiple summary.json copies";
+static SUMMARY_WARNED: AtomicBool = AtomicBool::new(false);
+
+fn summary_path(env: &SummaryEnv) -> Result<PathBuf> {
+    let (chosen, copies) = resolve_summary_with(env, Path::exists);
+    warn_summary_copies(&copies, &SUMMARY_WARNED, &mut std::io::stderr());
+    chosen.context("讀不到 summary.json（NotFound）")
+}
+
+fn warn_summary_copies(copies: &[PathBuf], warned: &AtomicBool, out: &mut impl std::io::Write) {
+    if copies.len() >= 2 && !warned.swap(true, Ordering::SeqCst) {
+        let paths: Vec<_> = copies.iter().map(|p| p.display().to_string()).collect();
+        // JSON quoting keeps even a path containing a newline on one diagnostic line.
+        let paths = serde_json::to_string(&paths).unwrap_or_default();
+        let _ = writeln!(out, "{SUMMARY_DIVERGENCE_WARNING}: {paths}");
+    }
 }
 
 /// `host-` + sha8(hostname): never the hostname itself.
@@ -584,8 +675,12 @@ fn without_email(mut v: Value) -> Option<Vec<u8>> {
 /// Read the local `summary.json` back, validate it, and return the bytes `usage push` would
 /// upload: every account's `email` and `name` removed, or the original bytes when no account
 /// has either. Nothing is written and no process is spawned; the local file keeps the identity.
-pub fn export_bytes(dir: &Path) -> Result<Vec<u8>> {
-    let bytes = std::fs::read(dir.join(FILE))
+pub fn export_bytes(env: &SummaryEnv) -> Result<Vec<u8>> {
+    validated_bytes(&summary_path(env)?)
+}
+
+fn validated_bytes(path: &Path) -> Result<Vec<u8>> {
+    let bytes = std::fs::read(path)
         .map_err(|e| anyhow::anyhow!("讀不到 summary.json（{:?}）", e.kind()))?;
     let v: Value = serde_json::from_slice(&bytes)
         .map_err(|_| anyhow::anyhow!("summary.json 不是合法 JSON"))?;
@@ -596,8 +691,10 @@ pub fn export_bytes(dir: &Path) -> Result<Vec<u8>> {
 /// Read the summary back (validated, email-free), and upload exactly those bytes (copied to a
 /// private 0600 file) as `usage-summary.json`: the local path is never the uploaded name.
 /// Returns the blob sha the fleet printed.
-pub fn push(dir: &Path, fleet_bin: &str) -> Result<String> {
-    let bytes = export_bytes(dir)?;
+pub fn push(env: &SummaryEnv, fleet_bin: &str) -> Result<String> {
+    let path = summary_path(env)?;
+    let bytes = validated_bytes(&path)?;
+    let dir = path.parent().context("讀不到 summary.json（NotFound）")?;
     let mut tmp = tempfile::Builder::new()
         .prefix(".push.")
         .suffix(".json")
@@ -641,6 +738,126 @@ pub fn push(dir: &Path, fleet_bin: &str) -> Result<String> {
 mod tests {
     use super::*;
     use crate::usage::quota::{AuthState, Window, RESET_SENTINEL_S};
+
+    fn reader_env(dir: &Path) -> SummaryEnv {
+        SummaryEnv {
+            override_dir: Some(dir.parent().unwrap().parent().unwrap().to_path_buf()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn summary_warning_lists_all_paths_once_and_is_silent_for_single_or_missing() {
+        let warned = AtomicBool::new(false);
+        let mut out = Vec::new();
+        let copies = [
+            PathBuf::from("/fixture/first/summary.json"),
+            PathBuf::from("/fixture/second\nline/summary.json"),
+        ];
+        warn_summary_copies(&[], &warned, &mut out);
+        warn_summary_copies(&copies[..1], &warned, &mut out); // cjk-ok: &[PathBuf] 切片，非字串位元組索引
+        assert!(out.is_empty());
+        warn_summary_copies(&copies, &warned, &mut out);
+        warn_summary_copies(&copies, &warned, &mut out);
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(text.lines().count(), 1);
+        assert!(text.contains("warning: multiple summary.json copies"));
+        for path in copies {
+            assert!(text.contains(&serde_json::to_string(&path.display().to_string()).unwrap()));
+        }
+    }
+
+    // Map candidate names into a tempdir: no env mutation and no host-path probes.
+    fn fixture_path(root: &Path, path: &Path) -> PathBuf {
+        root.join(path.strip_prefix("/").unwrap())
+    }
+
+    #[test]
+    fn summary_resolution_divergence_picks_inferred_before_shm() {
+        let tmp = tempfile::tempdir().unwrap();
+        let inferred = PathBuf::from("/run/user/1234/autopilot/codeforge/usage/summary.json");
+        let shm = PathBuf::from("/dev/shm/autopilot-1234/codeforge/usage/summary.json");
+        for path in [&inferred, &shm] {
+            let path = fixture_path(tmp.path(), path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "{}").unwrap();
+        }
+        let env = SummaryEnv {
+            uid: Some(1234),
+            ..Default::default()
+        };
+        let (chosen, copies) = resolve_summary_with(&env, |p| fixture_path(tmp.path(), p).exists());
+        assert_eq!(chosen, Some(inferred.clone()));
+        assert_eq!(copies, vec![inferred, shm]);
+    }
+
+    #[test]
+    fn summary_resolution_late_single_and_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = PathBuf::from("/home/fixture");
+        let env = SummaryEnv {
+            uid: Some(1234),
+            home: Some(home.clone()),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_summary_with(&env, |p| fixture_path(tmp.path(), p).exists()),
+            (None, vec![])
+        );
+        let late = summary_dir(&home.join(".autopilot")).join(FILE);
+        let path = fixture_path(tmp.path(), &late);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "{}").unwrap();
+        assert_eq!(
+            resolve_summary_with(&env, |p| fixture_path(tmp.path(), p).exists()),
+            (Some(late.clone()), vec![late])
+        );
+    }
+
+    #[test]
+    fn summary_resolution_full_order_normalizes_and_deduplicates() {
+        let env = SummaryEnv {
+            override_dir: Some(PathBuf::from("/run/user/1234/autopilot///")),
+            xdg_runtime_dir: Some(PathBuf::from("/run/user/1234/")),
+            uid: Some(1234),
+            home: Some(PathBuf::from("/home/fixture/")),
+        };
+        let (chosen, copies) = resolve_summary_with(&env, |_| true);
+        let bases = [
+            "/run/user/1234/autopilot",
+            "/dev/shm/autopilot-1234",
+            "/tmp/autopilot-1234",
+            "/home/fixture/.autopilot",
+        ];
+        let expected: Vec<_> = bases
+            .iter()
+            .map(|b| summary_dir(Path::new(b)).join(FILE))
+            .collect();
+        assert_eq!(chosen, expected.first().cloned());
+        assert_eq!(copies, expected);
+        assert_eq!(
+            copies.iter().map(|p| p.as_os_str()).collect::<Vec<_>>(),
+            expected.iter().map(|p| p.as_os_str()).collect::<Vec<_>>()
+        );
+        let env = SummaryEnv {
+            override_dir: Some("/override".into()),
+            xdg_runtime_dir: Some("/custom-xdg".into()),
+            uid: Some(1234),
+            ..Default::default()
+        };
+        let (_, copies) = resolve_summary_with(&env, |_| true);
+        assert_eq!(
+            copies,
+            [
+                "/override",
+                "/custom-xdg/autopilot",
+                "/run/user/1234/autopilot",
+                "/dev/shm/autopilot-1234",
+                "/tmp/autopilot-1234"
+            ]
+            .map(|b| summary_dir(Path::new(b)).join(FILE))
+        );
+    }
 
     fn row(model: &str, speed: &str, project: &str) -> Row {
         Row {
@@ -1113,7 +1330,7 @@ mod tests {
     fn push_uploads_the_validated_bytes_under_a_fixed_name() {
         use std::os::unix::fs::PermissionsExt;
         let base = tempfile::tempdir().unwrap();
-        let dir = base.path().join("MARKERDIR/usage");
+        let dir = summary_dir(&base.path().join("MARKERDIR"));
         let path = write(&dir, &good()).unwrap();
         assert_eq!(
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
@@ -1132,7 +1349,7 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let sha = push(&dir, fake.to_str().unwrap()).unwrap();
+        let sha = push(&reader_env(&dir), fake.to_str().unwrap()).unwrap();
         assert_eq!(sha, "ab".repeat(32));
         let argv = std::fs::read_to_string(&log).unwrap();
         assert!(argv.contains("--name\nusage-summary.json\n"), "{argv}");
@@ -1146,7 +1363,7 @@ mod tests {
         with_email["accounts"][0]["name"] = json!("someone");
         validate(&with_email).unwrap();
         crate::live::write_live_json(&dir, FILE, &with_email).unwrap();
-        push(&dir, fake.to_str().unwrap()).unwrap();
+        push(&reader_env(&dir), fake.to_str().unwrap()).unwrap();
         let sent: Value =
             serde_json::from_slice(&std::fs::read(log.with_extension("bytes")).unwrap()).unwrap();
         assert!(sent["accounts"][0].get("email").is_none(), "{sent}");
@@ -1164,25 +1381,28 @@ mod tests {
         let mut bad = good();
         bad["days"][0]["model"] = json!("/home/me");
         crate::live::write_live_json(&dir, FILE, &bad).unwrap();
-        assert!(push(&dir, fake.to_str().unwrap()).is_err());
+        assert!(push(&reader_env(&dir), fake.to_str().unwrap()).is_err());
         assert!(!log.exists(), "fleet ran on an invalid summary");
         // no fleet binary: a clear error
-        let err = push(&base.path().join("nope").join(".."), "/nonexistent/fleet")
-            .unwrap_err()
-            .to_string();
+        let err = push(
+            &reader_env(&base.path().join("nope").join("..")),
+            "/nonexistent/fleet",
+        )
+        .unwrap_err()
+        .to_string();
         assert!(!err.is_empty());
     }
 
     #[test]
     fn export_bytes_strips_email_and_name_and_validates() {
         let base = tempfile::tempdir().unwrap();
-        let dir = base.path().join("MARKERDIR/usage");
+        let dir = summary_dir(&base.path().join("MARKERDIR"));
         let mut v = good();
         v["accounts"][0]["email"] = json!("a@example.com");
         v["accounts"][0]["name"] = json!("alpha");
         validate(&v).unwrap();
         write(&dir, &v).unwrap();
-        let out = export_bytes(&dir).unwrap();
+        let out = export_bytes(&reader_env(&dir)).unwrap();
         let out: Value = serde_json::from_slice(&out).unwrap();
         validate(&out).unwrap();
         assert!(out["accounts"][0].get("email").is_none(), "{out}");
@@ -1202,25 +1422,25 @@ mod tests {
     #[test]
     fn export_bytes_refuses_an_invalid_summary() {
         let base = tempfile::tempdir().unwrap();
-        let dir = base.path().join("MARKERDIR/usage");
+        let dir = summary_dir(&base.path().join("MARKERDIR"));
         let mut v = good();
         v["days"][0]["model"] = json!("/home/me");
         write(&dir, &v).unwrap();
-        let e = export_bytes(&dir).unwrap_err().to_string();
+        let e = export_bytes(&reader_env(&dir)).unwrap_err().to_string();
         assert!(!e.contains("MARKERDIR") && !e.contains("/home/me"), "{e}");
         // no summary yet: an error, no output
-        let empty = base.path().join("MARKEREMPTY");
+        let empty = summary_dir(&base.path().join("MARKEREMPTY"));
         std::fs::create_dir_all(&empty).unwrap();
-        assert!(export_bytes(&empty).is_err());
+        assert!(export_bytes(&reader_env(&empty)).is_err());
     }
 
     #[test]
     fn export_bytes_without_identity_is_byte_identical() {
         let base = tempfile::tempdir().unwrap();
-        let dir = base.path().join("MARKERDIR/usage");
+        let dir = summary_dir(&base.path().join("MARKERDIR"));
         let path = write(&dir, &good()).unwrap();
         let on_disk = std::fs::read(&path).unwrap();
-        assert_eq!(export_bytes(&dir).unwrap(), on_disk);
+        assert_eq!(export_bytes(&reader_env(&dir)).unwrap(), on_disk);
     }
 
     #[test]
@@ -1234,7 +1454,7 @@ mod tests {
     fn errors_name_files_and_fields_never_local_paths_or_raw_values() {
         use std::os::unix::fs::PermissionsExt;
         let base = tempfile::tempdir().unwrap();
-        let dir = base.path().join("MARKERDIR/usage");
+        let dir = summary_dir(&base.path().join("MARKERDIR"));
         let home = dirs::home_dir().unwrap();
         let clean = |e: anyhow::Error| {
             let full = format!("{e:?}");
@@ -1250,7 +1470,7 @@ mod tests {
         };
         // no summary yet
         std::fs::create_dir_all(&dir).unwrap();
-        clean(push(&dir, "fleet").unwrap_err());
+        clean(push(&reader_env(&dir), "fleet").unwrap_err());
         // an unexpected key is counted, not echoed
         let mut v = good();
         v["accounts"][0]["me@example.com"] = json!(1);
@@ -1258,7 +1478,13 @@ mod tests {
         assert!(full.contains("1 個不允許的欄位"), "{full}");
         // fleet missing, and fleet failing with a path on its stderr
         write(&dir, &good()).unwrap();
-        clean(push(&dir, base.path().join("MARKERBIN/fleet").to_str().unwrap()).unwrap_err());
+        clean(
+            push(
+                &reader_env(&dir),
+                base.path().join("MARKERBIN/fleet").to_str().unwrap(),
+            )
+            .unwrap_err(),
+        );
         let fake = base.path().join("fleet-fail");
         std::fs::write(
             &fake,
@@ -1269,7 +1495,7 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let full = clean(push(&dir, fake.to_str().unwrap()).unwrap_err());
+        let full = clean(push(&reader_env(&dir), fake.to_str().unwrap()).unwrap_err());
         assert!(full.contains("exit 3"), "{full}");
         // writing where a file stands in for the dir
         let blocked = base.path().join("MARKERFILE");

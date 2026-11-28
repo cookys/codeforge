@@ -168,6 +168,83 @@ const openUsage = async ($: Parameters<TestBody>[0]) => {
   return ui
 }
 
+// B100 fixtures keep pet/heartbeats separate from summary precedence.
+function summaryWorld(on: Parameters<TestBody>[1], files: Record<string, string>, env: Record<string, string> = {}, pointer?: string) {
+  on('command.register', () => ({ value: { command: 'forge-stats' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  const writes: { path: string; text: string }[] = []
+  const reads: string[] = []
+  on('env.get', (_, e) => ({ value: ({ HOME: '/home/t', ...env } as Record<string, string>)[e.name] }))
+  on('process.run', () => ({ value: { exitCode: 0, stdout: '1000\n', stderr: '' } }))
+  on('fs.stat', (_, e) => {
+    if (e.path in files) return { value: { kind: 'file', size: files[e.path]!.length, mtimeMs: 0, isLink: false } }
+    throw new Error('ENOENT ' + e.path)
+  })
+  on('fs.read', (_, e) => {
+    reads.push(e.path)
+    if (pointer && e.path === '/home/t/.autopilot/live-pointer.json') return { value: JSON.stringify({ live_base: pointer }) }
+    if (e.path in files) return { value: files[e.path] }
+    throw new Error('ENOENT ' + e.path)
+  })
+  on('fs.write', (_, e) => { writes.push({ path: e.path, text: e.text }); return { value: undefined } })
+  return { writes, reads }
+}
+const withAlias = (alias: string) => JSON.stringify(summary({ accounts: [{ alias, written_at_ms: Date.now(), five_hour: null, seven_day: null }] }))
+const SHM_SUMMARY = '/dev/shm/autopilot-1000/codeforge/usage/summary.json'
+const warningLines = (writes: { path: string; text: string }[]) => writes.filter(w => w.path === '/home/t/.autopilot/forge-stats-debug.log').flatMap(w => w.text.trim().split('\n'))
+
+test('readUsage divergence picks inferred before shm and logs every copy on one debug warning line', async ($, on) => {
+  const f = summaryWorld(on, { [SUMMARY]: withAlias('first'), [SHM_SUMMARY]: withAlias('second') })
+  const ui = await openUsage($)
+  expect((await ui.find({ type: 'Text', text: /first/ })) !== undefined).toBe(true)
+  expect(await ui.find({ type: 'Text', text: /second/ })).toBe(undefined)
+  const warnings = warningLines(f.writes)
+  expect(warnings.length > 0).toBe(true)
+  for (const line of warnings) {
+    expect(line).toContain('warning: multiple summary.json copies')
+    expect(line).toContain(SUMMARY)
+    expect(line).toContain(SHM_SUMMARY)
+  }
+  expect(f.reads.filter(p => p === SHM_SUMMARY)).toEqual([])
+  await ui.unmount()
+})
+
+test('readUsage single late summary has no divergence warning', async ($, on) => {
+  const f = summaryWorld(on, { [SHM_SUMMARY]: withAlias('only') })
+  const ui = await openUsage($)
+  expect((await ui.find({ type: 'Text', text: /only/ })) !== undefined).toBe(true)
+  expect(warningLines(f.writes)).toEqual([])
+  await ui.unmount()
+})
+
+for (const [name, env, pointer, chosen] of [
+  ['override first', { AUTOPILOT_LIVE_DIR: '/override///', XDG_RUNTIME_DIR: '/custom-xdg/' }, '/pointer', '/override'],
+  ['custom XDG before inferred', { AUTOPILOT_LIVE_DIR: '/missing', XDG_RUNTIME_DIR: '/custom-xdg/' }, undefined, '/custom-xdg/autopilot'],
+  ['inferred with override and XDG missing', { AUTOPILOT_LIVE_DIR: '/missing', XDG_RUNTIME_DIR: '/missing-xdg/' }, undefined, LIVE],
+  ['pointer after missing override', { AUTOPILOT_LIVE_DIR: '/missing' }, '/pointer/', '/pointer'],
+] as const) {
+  test('readUsage B100 precedence: ' + name, async ($, on) => {
+    const allBases = ['/override', '/pointer', '/custom-xdg/autopilot', LIVE, '/dev/shm/autopilot-1000']
+    const files = Object.fromEntries(allBases.map(b => [b + '/codeforge/usage/summary.json', withAlias(b === chosen ? 'chosen' : 'later')]))
+    const f = summaryWorld(on, files, env, pointer)
+    const ui = await openUsage($)
+    expect((await ui.find({ type: 'Text', text: /chosen/ })) !== undefined).toBe(true)
+    expect(await ui.find({ type: 'Text', text: /later/ })).toBe(undefined)
+    expect(warningLines(f.writes).length > 0).toBe(true)
+    await ui.unmount()
+  })
+}
+
+test('readUsage still records a debug warning when HOME is unset', async ($, on) => {
+  const f = summaryWorld(on, { [SUMMARY]: withAlias('first'), [SHM_SUMMARY]: withAlias('second') }, { HOME: '' })
+  const ui = await openUsage($)
+  const debug = f.writes.filter(w => w.path === LIVE + '/forge-stats-debug.log')
+  expect(debug.length > 0).toBe(true)
+  expect(debug[0]!.text).toContain('warning: multiple summary.json copies')
+  await ui.unmount()
+})
+
 test('the pane has a tab strip and the usage tab shows accounts and today\'s models', async ($, on) => {
   base(on, JSON.stringify(summary()))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
