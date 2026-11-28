@@ -108,3 +108,6 @@ usage_v1.fresh: "%{w} %{pct} 重置 %{at}（%{in} 後）"
 usage_v1.stale: "%{w} %{pct}（舊讀數，%{age} 前）"
 usage_v1.reset: "%{w} 已重置，等新讀數"
 usage_v1.source_old: "來源 %{name}：舊讀數，%{age} 前"
+
+# 配額合併拒絕提示（stderr，B96/B97）— 非 pane 鏡像鍵
+quota.merge_refused: "quota %{alias}: 該帳的 org 已知，本次讀取無 org_id，合併已略過（保留舊檔）"

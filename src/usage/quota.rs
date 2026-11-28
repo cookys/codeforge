@@ -406,10 +406,8 @@ pub fn merge_snapshot_with_warn(
             // can reach a known-org file. Refuse the merge; the pin must resolve its own org_id.
             if snap.org_id.is_none() && old.org_id.is_some() {
                 if let Some(w) = warn.as_mut() {
-                    w(&format!(
-                        "quota {}: 該帳的 org 已知，本次讀取無 org_id，合併已略過（保留舊檔）",
-                        snap.alias
-                    ));
+                    // a machine token, not display text: the caller owns the wording (B97)
+                    w("no_org_id");
                 }
                 return Ok((old.clone(), false));
             }
@@ -689,25 +687,10 @@ mod tests {
         .unwrap();
         assert!(!wrote);
         assert_eq!(m.org_id.as_deref(), Some("org-real"), "the old book stands");
-        assert_eq!(lines.len(), 1, "one line on the refusal: {lines:?}");
-        assert!(
-            lines[0].contains("acct-a"),
-            "the line names the alias: {}",
-            lines[0]
-        );
-        assert!(
-            lines[0].contains("org_id"),
-            "the line names the reason: {}",
-            lines[0]
-        );
-        // the line carries neither of the identity values it refuses around
-        for secret in ["me@example.com", "org-real"] {
-            assert!(
-                !lines[0].contains(secret),
-                "the warn line leaks {secret}: {}",
-                lines[0]
-            );
-        }
+        assert_eq!(lines.len(), 1, "one event on the refusal: {lines:?}");
+        // B97: the channel carries the machine token only — the caller formats the wording,
+        // so no identity value (or any display text at all) can leak from here.
+        assert_eq!(lines[0], "no_org_id", "the refusal event: {}", lines[0]);
         // the plain entry point keeps refusing, silently
         let (m2, wrote2) = merge_snapshot(dir.path(), &pinned).unwrap();
         assert!(!wrote2);
