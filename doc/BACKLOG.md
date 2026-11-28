@@ -2,7 +2,7 @@
 
 格式依 autopilot `references/backlog-entry.md`；一列一件，細節放在 Pointer 指的地方。自動派工從 Status=open 且 Trigger-Type=ready 的列取下一件。本檔由 `scripts/backlog-view.sh` 從 hippo 紀錄庫產生，不要手改。
 
-<!-- next-id: B96 -->
+<!-- next-id: B97 -->
 
 ### 兩個 dream 同時跑時 signal cursor 競態
 - **Id**: B1
@@ -878,3 +878,10 @@
 - **Origin**: lane
 - **Trigger-Type**: ready
 - **Effort**: XS
+
+### quota 合併被拒時無訊號：pin／unknown 讀取靜默丟數字，操作員查不到為何配額不顯示
+- **Id**: B96
+- **Status**: open
+- **Origin**: manual
+- **Trigger-Type**: ready
+- **Effort**: S
