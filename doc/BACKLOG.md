@@ -1086,7 +1086,7 @@
 
 ### pane 淺色主題對比實測（CC theme=light）與既有灰階 3 筆對比門檻
 - **Id**: B114
-- **Status**: open
+- **Status**: done
 - **Origin**: self
 - **Trigger-Type**: ready
 - **Effort**: S
