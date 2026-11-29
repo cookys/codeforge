@@ -2,7 +2,7 @@
 
 格式依 autopilot `references/backlog-entry.md`；一列一件，細節放在 Pointer 指的地方。自動派工從 Status=open 且 Trigger-Type=ready 的列取下一件。本檔由 `scripts/backlog-view.sh` 從 hippo 紀錄庫產生，不要手改。
 
-<!-- next-id: B114 -->
+<!-- next-id: B115 -->
 
 ### 兩個 dream 同時跑時 signal cursor 競態
 - **Id**: B1
@@ -1083,3 +1083,10 @@
 - **Source**: B110 Result／hangar 讀回單 01M8JTYH97A6KGZGHXHK1G7C1N
 - **Pointer**: 本機 tmp/fd-work/b110/inv2.tsv（證據列格式見 doc/specs/codeforge-usage.md「讀回清單列契約」）；blob fetch 後用 sha256 核對
 - **Context**: 驗收＝13 列 mtime 全部換成逐台 ISO8601 確切值、在 ops 單回帖貼對照一行；binary sha16 欄不動（判定欄僅在證據列）。
+
+### pane 淺色主題對比實測（CC theme=light）與既有灰階 3 筆對比門檻
+- **Id**: B114
+- **Status**: open
+- **Origin**: self
+- **Trigger-Type**: ready
+- **Effort**: S
