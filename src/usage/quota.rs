@@ -548,6 +548,20 @@ mod tests {
     }
 
     #[test]
+    fn the_sentinel_reset_folds_to_none_and_a_real_reset_survives() {
+        // the upstream "never resets" sentinel (B88/B89): every Rust display read must
+        // see unknown, never a year-2100 date (removal gate: doc/specs/codeforge-usage.md)
+        let w = |resets_at: i64| Window {
+            pct: 0.5,
+            resets_at,
+            seen: None,
+        };
+        assert_eq!(w(RESET_SENTINEL_S).real_resets_at(), None);
+        assert_eq!(w(RESET_SENTINEL_S + 1).real_resets_at(), None);
+        assert_eq!(w(NOW_S).real_resets_at(), Some(NOW_S));
+    }
+
+    #[test]
     fn a_file_named_otherwise_than_its_alias_is_skipped_and_root_round_trips() {
         let base = tempfile::tempdir().unwrap();
         let dir = base.path().join("q");
