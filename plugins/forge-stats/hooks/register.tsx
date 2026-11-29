@@ -214,7 +214,76 @@ function rule(title: string, cols: number, note?: string): Line {
   return [seg(GLYPH.open + ' ', 'structure'), seg(title, 'bold'), seg(tail, 'dim'), seg(GLYPH.rule.repeat(fill), 'structure')]
 }
 
-const kv = (key: string, ...value: Seg[]): Line => [seg(padRight(key, KEY_W), 'dim'), ...value]
+const cells = (ss: readonly Seg[]) => ss.reduce((n, s) => n + displayWidth(s.text), 0)
+
+type Chunk = { segs: Seg[]; atomic?: boolean; dropLead?: boolean }
+
+// The pane cuts a row at `cols` (wrap truncate) and the panel reader cuts a tier line at the tier width.
+// A stat token that straddles that cut is misread, so each token stays whole and every line fits.
+function pushFit(out: Line[], cols: number, head: Seg, chunks: Chunk[]): void {
+  const budget = Math.max(cells([head]), cols)
+  const hang = seg(' '.repeat(Math.min(KEY_W, Math.max(0, budget - 1))))
+  let cur: Seg[] = [head]
+  let used = cells(cur)
+  const meaningful = (l: readonly Seg[]) => l.some(s => s.text.trim() !== '')
+  const flush = () => {
+    if (meaningful(cur)) out.push(cur)
+    cur = [hang]
+    used = cells(cur)
+  }
+  const trimLead = (segs: Seg[], dropLead: boolean) => (dropLead && cur.length <= 1 && segs[0]?.text === ' · ' ? segs.slice(1) : segs)
+  const placeAtomic = (segs: Seg[], dropLead: boolean) => {
+    let piece = trimLead(segs, dropLead)
+    let w = cells(piece)
+    if (cur.length > 1 && used + w > budget) {
+      flush()
+      piece = trimLead(segs, dropLead)
+      w = cells(piece)
+    }
+    cur.push(...piece)
+    used += w
+  }
+  const placeText = (s: Seg) => {
+    let rest: Seg | null = s
+    while (rest !== null && rest.text !== '') {
+      const w = displayWidth(rest.text)
+      if (used + w <= budget) {
+        cur.push(rest)
+        used += w
+        break
+      }
+      if (cur.length > 1) {
+        flush()
+        continue
+      }
+      const room = budget - used
+      const chars = Array.from(rest.text)
+      let take = 0
+      let tw = 0
+      for (const ch of chars) {
+        const cw = displayWidth(ch)
+        if (take > 0 && tw + cw > room) break
+        if (take === 0 && cw > room) {
+          take = 1
+          tw = cw
+          break
+        }
+        tw += cw
+        take++
+      }
+      cur.push({ ...rest, text: chars.slice(0, take).join('') })
+      used += tw
+      const left = chars.slice(take).join('')
+      rest = left === '' ? null : { ...rest, text: left }
+      if (rest !== null && used >= budget) flush()
+    }
+  }
+  for (const chunk of chunks) {
+    if (chunk.atomic) placeAtomic(chunk.segs, chunk.dropLead === true)
+    else for (const s of chunk.segs) placeText(s)
+  }
+  if (meaningful(cur)) out.push(cur)
+}
 
 function petLines(view: PetView, cols: number, tr: T, now: number, withArt = true): Line[] {
   const { pet: p, village: v } = view
@@ -224,25 +293,41 @@ function petLines(view: PetView, cols: number, tr: T, now: number, withArt = tru
   }
   const out: Line[] = withArt ? v.art_full.map(a => [seg('  ' + a, 'mono')] as Line) : []
   if (withArt && v.art_full.length) out.push([seg(' ')])
-  out.push(kv(tr('name'), seg(p.name, 'bold'), seg(`  Lv.${p.level}`)))
-  out.push(kv(tr('village'), seg(v.display_name), seg(` · ${v.language}`, 'dim')))
+  const label = (id: Parameters<T>[0]) => seg(padRight(tr(id), KEY_W), 'dim')
+  pushFit(out, cols, label('name'), [{ segs: [seg(p.name, 'bold')] }, { segs: [seg(`  Lv.${p.level}`)], atomic: true }])
+  pushFit(out, cols, label('village'), [{ segs: [seg(v.display_name)] }, { segs: [seg(` · ${v.language}`, 'dim')], atomic: true }])
   if (p.xp_to_next > 0) {
-    const width = cols >= 100 ? 40 : Math.max(8, Math.min(20, cols - KEY_W - 18))
-    const m = meter(p.xp / p.xp_to_next, width)
-    const pct = pctInt(p.xp / p.xp_to_next)
-    out.push(kv(tr('xp'), seg(m.on), seg(m.off, 'idle'), seg(padLeft(`${pct}%`, 5)), seg(`  ${p.xp}/${p.xp_to_next}`, 'dim')))
+    const pct = padLeft(`${pctInt(p.xp / p.xp_to_next)}%`, 5)
+    const frac = `  ${p.xp}/${p.xp_to_next}`
+    let width = cols >= 100 ? 40 : Math.max(8, Math.min(20, cols - KEY_W - 18))
+    while (width > 0 && KEY_W + width + displayWidth(pct) + displayWidth(frac) > cols) width--
+    const ratio = p.xp / p.xp_to_next
+    const m = meter(ratio, width)
+    pushFit(out, cols, label('xp'), [
+      ...(width > 0 ? [{ segs: [seg(m.on), seg(m.off, 'idle')], atomic: true }] : []),
+      { segs: [seg(pct)], atomic: true },
+      { segs: [seg(frac, 'dim')], atomic: true },
+    ])
   }
   const stats: [string, number][] = [['ATK', p.atk], ['HP', p.hp], ['DEF', p.def], ['SUP', p.sup], ['VER', p.ver]]
-  const parts: Seg[] = []
-  stats.forEach(([k, n], i) => {
-    if (i > 0) parts.push(seg(' · ', 'structure'))
-    parts.push(seg(k + ' ', 'dim'), seg(String(n)))
-  })
-  out.push(kv(tr('stats'), ...parts))
-  if (p.strategy) out.push(kv(tr('strategy'), seg(p.strategy)))
-  if (p.message) out.push(kv(tr('says'), seg(p.message)))
+  pushFit(
+    out,
+    cols,
+    label('stats'),
+    stats.map(([k, n], i) => ({
+      segs: [...(i > 0 ? [seg(' · ', 'structure')] : []), seg(k + ' ', 'dim'), seg(String(n))],
+      atomic: true,
+      dropLead: i > 0,
+    })),
+  )
+  if (p.strategy) pushFit(out, cols, label('strategy'), [{ segs: [seg(p.strategy)] }])
+  if (p.message) pushFit(out, cols, label('says'), [{ segs: [seg(p.message)] }])
   const stale = staleMinutes(view, now)
-  if (stale !== null) out.push([seg('  ' + tr('staleNote', { n: stale }), 'dim')])
+  if (stale !== null) {
+    const note = seg('  ' + tr('staleNote', { n: stale }), 'dim')
+    if (displayWidth(note.text) <= cols) out.push([note])
+    else pushFit(out, cols, seg(''), [{ segs: [note] }])
+  }
   return out
 }
 
