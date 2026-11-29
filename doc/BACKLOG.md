@@ -1015,7 +1015,7 @@
 
 ### Rust 讀側 real_resets_at 補哨兵直測（>=SENTINEL 折 None 無回歸測試）
 - **Id**: B109
-- **Status**: open
+- **Status**: done
 - **Since**: 2026-11-29
 - **Origin**: self
 - **Problem**: 哨兵退場的發射端修復（B88/d84bcb9）之後，Rust 讀側 `real_resets_at`（src/usage/quota.rs:117，`(resets_at < RESET_SENTINEL_S).then_some(..)`）是把 >=4102444800 折成 None 的單一真相源，卻無直接單元測試；quota.rs 的 test mod 只測 merge／identity，沒餵 sentinel 值斷言回 None。TS 側已有 sentinel-display.test.tsx／side.test.ts 覆蓋，Rust 側是對稱缺口。
