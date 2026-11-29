@@ -112,6 +112,7 @@ pub struct Window {
 
 impl Window {
     /// The real reset time, when this is not the upstream "never resets" sentinel.
+    /// 移除這層防線前必跑 scripts/sentinel-removal-check.sh（退場條件：doc/specs/codeforge-usage.md）
     pub fn real_resets_at(&self) -> Option<i64> {
         (self.resets_at < RESET_SENTINEL_S).then_some(self.resets_at)
     }

@@ -304,6 +304,19 @@ grok／kimi 被拒（`expired`／`revoked`）且沒有 `MAX_AGE_MS` 內的快取
 `4102444800`＝2100-01-01）時**不輸出**這個欄位，不輸出假時間（B88，hangar 01M8H0N14J）。缺欄＝不知道重置時間：
 讀取端（pane、`usage fleet`）不得把缺欄當壞快照，也不得拿假值排程；`usage fleet` 對缺欄的視窗不顯示、
 不拿假重置時間參與合併（stale 哨兵讀數因此不再餵 by-pool 加總）。
+
+**哨兵兼容防線的退場條件**（B106/B107）：發射端自 B88（develop merge `d84bcb9`，2026-11-28）起不再輸出
+哨兵值；讀取兩側另對 `>= reset_sentinel_s`（常數：TS `reset_sentinel_s`、Rust `quota::RESET_SENTINEL_S`，
+值 `4102444800`）做「一律當 unknown／省略」的相容防線，覆蓋各台舊版寫入的殘留檔案。退場時要移除的
+就是這些讀取端的哨兵特例：TS `plugins/forge-stats/hooks/model.ts`（`usageWindow`）與 `quota.ts`
+（`resetsAtLocal`）、Rust `src/usage/quota.rs`（`Window` 的 resets 存取子）、`fleet_quota.rs` 與
+`quota_mirror.rs` 的哨兵過濾。退場程序：
+`scripts/sentinel-removal-check.sh` 吃各台部署 pin 的 git sha 清單（`host<TAB>git_sha`，向 hangar 唯讀取得；
+**binary sha16 不可用**，跨台 build 路徑不同不可比），預設 threshold `d84bcb9`，逐台 `merge-base` 判定；
+exit 0 印「可移除（最早移除日 today+8d）」、exit 1 有台未達標或讀不到、exit 2 為用法／清單錯誤
+（含空清單——截斷讀回不得誤發可移除）。**8 天自全機讀回全綠之日起算**（讀回紀錄掛 fleet 單），
+覆蓋 7 天 `days` 視窗內殘留舊檔的 aging。發射端不輸出與「缺欄＝unknown」是永久契約、不在退場範圍；
+退場同時處置釘住防線行為的哨兵 golden（`side.test.ts`、`sentinel-display.test.tsx`）。
 所有整數（計數、時間、`resets_at`）都必須在 0..=2^53−1（`UINT_MAX`，JS number 能精確表示的
 範圍）；飽和後的加總寫出時壓在這個上限。
 某份本機配額快照的值超出契約（`written_at_ms`／`resets_at` 不在 0..=2^53−1、`pct` 不在 0..=1.5）時，
