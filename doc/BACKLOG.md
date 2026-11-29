@@ -1134,14 +1134,14 @@
 - **Id**: B118
 - **Status**: open
 - **Origin**: self
-- **Problem**: 金樣重採腳本首跑（feat/golden-reshoot scripts/contrast-golden.sh，2026-11-29）在 dark 主題抓到 13 個 FAIL run：row3 提示行與 row40 右側 strip（來源／QC／ϟ／tok/s chip）的次要文字 #767676 on #1e1e1e = 3.67:1，低於正文門檻 4.5。實測＋腳本證（node 掃全部灰階）：**沒有任何單一灰色能同時過白底與 #1e1e1e 的正文 4.5**——最佳單一灰 #7e7e7e 也只有 light 4.06／dark 4.11；現行 256 模式固定灰 INACTIVE_256 #767676（mods/live/ui.ts:1109）＝淺 4.54 過、深 3.67 輸。ui.ts:1107 註解「4.54 light, 4.4 dark」是拿錯底色算的。故原路子「換一個 ≥4.5 的 ThemeKey」對單一固定色在數學上不可能成立（與 B116 同型前提證偽）。
-- **Impact**: 深色模式 strip 與提示行次要文字長期低於 AA；同類改動可以無聲溜過閘門。不是 CC chrome——#767676 是 mod 自己在 256 模式下選送的 exact-cube 灰，歸屬我們。
-- **Trigger**: blocked
-- **Trigger-Type**: blocked
-- **Effort**: S（若主題訊號可得）／範圍裁定（若不可得）
-- **Source**: B115 金樣重採腳本首跑（chair 席暫存 ~/.tmp/b115-golden-run1，含 13 FAIL 清單）
-- **Pointer**: mods/live/ui.ts:1107-1116（256 灰表 drawSeg/ink/INACTIVE_256）、scripts/contrast-check.js（BAR text 4.5）、scripts/contrast-golden.sh
-- **Context**: 正確修法＝256 模式下按主題挑 cube 灰（深底用較亮灰、淺底留 #767676，各過自己底的 4.5），而非單一固定色。這需要 mod 在畫的時候知道 CC 作用中主題；mod 目前只在 session.start 讀 COLORTERM（register.ts:3233），無主題 accessor。**已把介面事實問題問 autopilot（mod／CC mod host owner）：CC 是否對 mod 暴露作用中主題，或 COLORFGBG 等 env 訊號是否足以判定（fleet 單 01M8M9ABR8GKKKB4X88DPV44KR comment 01M8MC6255）。** 依答覆分岔：A/B（訊號可得）→ 做主題化灰表＋雙主題金樣全綠＋反向探針（換回舊灰即紅）；C（不可得）→ 改走範圍裁定（strip chips／提示行歸非文字 UI 走 3.0，或 cc-* 豁免＋寫明歸屬），另開單。驗收：scripts/contrast-golden.sh 重採雙主題金樣全綠。
+- **Problem**: 金樣重採腳本首跑（feat/golden-reshoot scripts/contrast-golden.sh，2026-11-29）在 dark 主題抓到 13 個 FAIL run：row3 提示行與 row40 右側 strip（來源／QC／ϟ／tok/s chip）的次要文字 #767676 on #1e1e1e = 3.67:1，低於正文門檻 4.5。**根因＝金樣是對 live pin 5b27f499a 擷取，而該 pin 不含 B114 修正；非 develop 的代碼缺陷。**（本欄先前一度誤登記為「256 模式單一灰數學上無法雙主題 ≥4.5、需 mod 讀作用中主題」——那結論是讀了過時的 live-pin checkout 得出的，作廢。）
+- **Impact**: 若 live 跑舊 pin，操作員深色模式 strip／提示行次要文字仍 3.67 未達 AA。但**程式碼修正已在 develop**：B114（7ef333854）把 pane 淡灰改送 inactive theme key，由 CC 依作用中主題量化——dark 246 #949494=5.50、light 241 #626262=6.10，雙主題都過（mods/live/color256.test.ts:44-47 明測；舊固定灰 #767676 已刪）。靜態稽核（develop tip）：strip chips 走 PALETTE.idle、無固定灰繞過 drawSeg，ui-lint L8 全域禁止 PALETTE 外色彩字面值。
+- **Trigger**: ready
+- **Trigger-Type**: ready
+- **Effort**: S
+- **Source**: B115 金樣重採腳本首跑（chair 席暫存 ~/.tmp/b115-golden-run1）；根因與修正確認經 autopilot（mod owner）核實（comment 01M8MC6255 ↔ 回覆 01M8MCJGA）
+- **Pointer**: 代碼修正＝autopilot develop 7ef333854（B114）；本 repo 剩餘動作＝scripts/contrast-fixtures/decide-dark.ansi（現行金樣**不含** strip／提示行 run，故對比閘之前漏抓才綠）
+- **Context**: 兩件收尾（都不是改代碼，代碼已由 B114 修好）：(1) **金樣補蓋**——請 autopilot 在 develop tip 重採雙主題金樣後把 .ansi 給我，折進 scripts/contrast-fixtures 讓對比閘真的蓋住 strip／提示行 row（否則同類回歸仍會無聲溜過）。done-when：新金樣含這些 row 且對比閘雙主題綠。(2) **live pin bump**——live pin 5b27f499a 尚無 B114；下次換版（PM-gated rollout，hangar 執行）pin 到含 7ef333854 的 develop tip，操作員 live 即修好。此為換版事項、非本欄代碼範圍，已由本 lane 知會 PM。
 
 ### grok-cli 與 trinity (Grok Bot) 的用量來源
 - **Id**: B119
