@@ -25,6 +25,14 @@ pub fn usage_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("usage")
 }
 
+/// True when `path` names a symlink (never follows it). Both platforms refuse to run the store
+/// through a link: unix race-safely at open (`O_NOFOLLOW`, see `open_entry`), non-unix — which
+/// has no such flag — by this check up front in `open`. One predicate, so the refusal means the
+/// same thing wherever it fires.
+fn is_symlink(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+}
+
 /// How an entry of the store is opened: never through a symlink (`O_NOFOLLOW`), never blocking
 /// on a FIFO (`O_NONBLOCK`); the handle must then be a real dir / regular file, and a wider mode
 /// is tightened on that handle (`fchmod`), so nothing is ever changed through a link.
@@ -43,7 +51,7 @@ fn open_entry(path: &Path, name: &str, dir: bool, create: bool) -> Result<Option
         Ok(f) => Ok(Some(f)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && !create => Ok(None),
         // O_NOFOLLOW answers ELOOP for a link, or ENOTDIR with O_DIRECTORY: name the link as such
-        Err(_) if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) => {
+        Err(_) if is_symlink(path) => {
             anyhow::bail!("用量儲存區的 {name} 是 symlink，拒絕使用")
         }
         Err(e) if e.raw_os_error() == Some(libc::ENOTDIR) => {
@@ -145,8 +153,19 @@ pub fn open(dir: &Path) -> Result<(Connection, Vec<String>)> {
         sidecars(dir, &mut notes)?;
     }
     #[cfg(not(unix))]
-    std::fs::create_dir_all(dir)
-        .map_err(|e| anyhow::anyhow!("無法建立用量目錄（{:?}）", e.kind()))?;
+    {
+        // No O_NOFOLLOW off unix: refuse a symlinked dir or db up front, same wording as the
+        // unix arm, so `open` refuses a link on every platform (usage.db is additionally
+        // opened with SQLITE_OPEN_NOFOLLOW below, which covers a swap after this check).
+        if is_symlink(dir) {
+            anyhow::bail!("用量儲存區的 usage 是 symlink，拒絕使用");
+        }
+        if is_symlink(&dir.join("usage.db")) {
+            anyhow::bail!("用量儲存區的 usage.db 是 symlink，拒絕使用");
+        }
+        std::fs::create_dir_all(dir)
+            .map_err(|e| anyhow::anyhow!("無法建立用量目錄（{:?}）", e.kind()))?;
+    }
     // SQLite opens the path itself: NOFOLLOW so it never follows a link swapped in after the check
     use rusqlite::OpenFlags;
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -338,6 +357,27 @@ mod tests {
         assert!(!full.contains(base.path().to_str().unwrap()), "{full}");
         let home = dirs::home_dir().unwrap();
         assert!(!full.contains(home.to_str().unwrap()), "{full}");
+    }
+
+    #[test]
+    fn the_shared_symlink_predicate_names_links_whatever_platform_uses_it() {
+        // The non-unix `open` guard is this predicate alone (no O_NOFOLLOW there): pin what it
+        // answers, so the refusal means the same thing on both sides.
+        let base = tempfile::tempdir().unwrap();
+        let real = base.path().join("real");
+        std::fs::write(&real, b"x").unwrap();
+        let link = base.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(is_symlink(&link), "a link is named");
+        assert!(!is_symlink(&real), "a regular file is not");
+        assert!(
+            !is_symlink(&base.path().join("missing")),
+            "a missing path is not"
+        );
+        // a link whose target is gone is still a link: refused, not treated as absent
+        let dangling = base.path().join("dangling");
+        std::os::unix::fs::symlink(base.path().join("gone"), &dangling).unwrap();
+        assert!(is_symlink(&dangling), "a dangling link is named");
     }
 
     /// The connection's shared lock on the -shm DMS byte (offset 128), seen from another
