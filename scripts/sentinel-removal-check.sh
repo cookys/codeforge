@@ -17,8 +17,8 @@
 # that repo with git -C, then runs merge-base with --git-dir. The caller's cwd
 # is never used as the repo.
 # --expect <N> requires exactly N hosts after de-duplication. A mismatch is an
-# inventory error (exit 2). An empty inventory is vacuously all-OK; pass
-# --expect to pin the fleet size.
+# inventory error (exit 2). An inventory with no host lines is an error too: an
+# empty or truncated readback must never print 可移除. --expect pins fleet size.
 #
 # A host is OK only when its git sha resolves to a commit and
 # `git merge-base --is-ancestor <threshold> <host_sha>` succeeds. A sha that
@@ -30,8 +30,8 @@
 # commit. Pass the deployed git sha, never the binary sha16.
 #
 # Exit: 0 every host OK (prints 可移除 and the earliest removal date, today+8d);
-# 1 at least one host FAIL; 2 usage or inventory error (including --expect,
-# a bad threshold, or a repo that is not a git repository).
+# 1 at least one host FAIL; 2 usage or inventory error (including --expect, an
+# empty inventory, a bad threshold, or a repo that is not a git repository).
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -109,6 +109,11 @@ for line in "${lines[@]}"; do
   seen[$host]=1
   sha_of[$host]=$sha
 done
+
+if [[ ${#order[@]} -eq 0 ]]; then
+  printf 'sentinel-removal-check: inventory has no host lines\n' >&2
+  exit 2
+fi
 
 if [[ -n $expect && $((10#$expect)) -ne ${#order[@]} ]]; then
   printf 'sentinel-removal-check: --expect %s but inventory has %s host(s)\n' "$expect" "${#order[@]}" >&2
