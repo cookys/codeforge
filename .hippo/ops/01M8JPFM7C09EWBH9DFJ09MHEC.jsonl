@@ -10,3 +10,4 @@
 {"op_id":"01M8JPHSGYJBKKE5XBBH72QJ6H","actor":"local/cookys-team","at":"2026-11-29T03:46:01.374Z","kind":"set","field":"provenance","value":{"kind":"autopilot-backlog","value":"B106","locator":"doc/BACKLOG.md#B106"},"supersedes":[],"create_nonce":"c7c53eb15e1dbd906851e9008bb6e092"}
 {"op_id":"01M8JPHSHPV1T8HWP9WAR1M83N","actor":"local/cookys-team","at":"2026-11-29T03:46:01.398Z","kind":"set","field":"visibility","value":"internal","supersedes":["01M8JPFM7C09EWBH9DFJ09MHEG"],"create_nonce":"c7c53eb15e1dbd906851e9008bb6e092"}
 {"op_id":"01M8JPHSJG56DMKCPH2MX33DA3","actor":"local/cookys-team","at":"2026-11-29T03:46:01.424Z","kind":"set","field":"type","value":"debt","supersedes":[],"create_nonce":"c7c53eb15e1dbd906851e9008bb6e092"}
+{"op_id":"01M8JT42VQHGFV4X0HGV9S1B4M","actor":"local/cookys-team","at":"2026-11-29T04:48:26.487Z","kind":"close","field":"status","value":"done","supersedes":["01M8JPFM7C09EWBH9DFJ09MHEF"],"create_nonce":"c7c53eb15e1dbd906851e9008bb6e092"}

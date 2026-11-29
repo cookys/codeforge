@@ -2,7 +2,7 @@
 
 格式依 autopilot `references/backlog-entry.md`；一列一件，細節放在 Pointer 指的地方。自動派工從 Status=open 且 Trigger-Type=ready 的列取下一件。本檔由 `scripts/backlog-view.sh` 從 hippo 紀錄庫產生，不要手改。
 
-<!-- next-id: B107 -->
+<!-- next-id: B109 -->
 
 ### 兩個 dream 同時跑時 signal cursor 競態
 - **Id**: B1
@@ -973,7 +973,7 @@
 
 ### 哨兵防線移除前的全機 sha 讀回檢查腳本化（8 天防線退場條件）
 - **Id**: B106
-- **Status**: open
+- **Status**: done
 - **Since**: 2026-11-29
 - **Origin**: self
 - **Problem**: 配額哨兵兼容防線（reader 端把 resets_at >= 4102444800 當 unknown）設了 8 天退場條件：各台都升級到會寫正值的 build 後才拿掉。目前要人工逐台讀回 sha 才能判斷，容易漏台。
@@ -984,3 +984,31 @@
 - **Source**: B99（單 01M8HJ1KXVDJAKQBCMQKGCXG36）收尾與 handoff 外待列
 - **Pointer**: scripts/rollout-bundle.sh 的 verify 行模式；主機清單向 hangar 要（read-only）；防線本體在 plugins/forge-stats/hooks/model.ts 與 src/quota 兩側
 - **Context**: 驗收＝新腳本對給定主機清單輸出每台 codeforge sha 與是否 >= 修復版，全部達標時印「可移除」；測試用本地 fake host 清單跑通（不碰各主機）
+
+### 全機哨兵退場讀回：向 hangar 取 host×部署 sha 清單跑 sentinel-removal-check
+- **Id**: B107
+- **Status**: open
+- **Since**: 2026-11-29
+- **Origin**: self
+- **Problem**: 8 天哨兵防線的退場條件是「各台都升級到含 B88 修復（d84bcb9）的 build」；各台部署 pin 的 git sha 只有 hangar 知道，尚未做正式讀回，防線拿不掉。
+- **Impact**: 防線拖著＝Rust 與 TS 兩側 reader 各背一條永遠的相容分支；誤拿掉＝舊版主機寫的哨兵值會被當真數顯示。
+- **Trigger**: ready（B106 檢查腳本已在 develop）
+- **Trigger-Type**: ready
+- **Effort**: S
+- **Source**: B106 交件與 B99 收尾
+- **Pointer**: scripts/sentinel-removal-check.sh；向 hangar 要 `host<TAB>git_sha` 清單（read-only，請求 01M8JST5EV55Q29FZ4H3RWTM0Q）
+- **Context**: 驗收＝腳本實跑一次，輸出與判定貼回本單；全綠時記下最早移除日（today+8d）作為退場排程日；有 FAIL／unknown 的台列清單交 hangar 排升級
+
+### usage spec 補「哨兵退場條件」小節（threshold、檢查腳本、兩側防線範圍、8 天起算）
+- **Id**: B108
+- **Status**: open
+- **Since**: 2026-11-29
+- **Origin**: self
+- **Problem**: 哨兵語意（resets_at >= 4102444800 ⇒ unknown）與 8 天退場條件目前散在 fleet 單、sentinel-removal-check.sh 註解與記憶檔；doc/specs/codeforge-usage.md 是 usage 契約的單一來源，退場條款卻未入檔。
+- **Impact**: 之後執行退場的席照 spec 辦事會漏掉範圍（兩側 reader 防線與發射端語意的差別、threshold 是哪個 commit、8 天從何起算）。
+- **Trigger**: ready
+- **Trigger-Type**: ready
+- **Effort**: S
+- **Source**: B106 交件收尾
+- **Pointer**: doc/specs/codeforge-usage.md；scripts/sentinel-removal-check.sh；threshold=d84bcb9
+- **Context**: 驗收＝spec 增「哨兵退場條件」小節：threshold commit、檢查腳本用法與 exit 語意、兩側防線本體位置（plugins/forge-stats/hooks/model.ts 與 src/quota 讀側）、8 天起算＝全機讀回全綠之日
