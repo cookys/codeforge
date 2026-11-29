@@ -141,6 +141,7 @@ shellcheck install.sh .githooks/post-checkout scripts/install-checkout-guard.sh 
   scripts/trinity-import/trinity-import.sh scripts/trinity-import/trinity-import.test.sh \
   scripts/check-private-leaks.sh scripts/check-private-leaks.test.sh scripts/hook-env.test.sh \
   .githooks/pre-push scripts/push-ref-guard.sh scripts/push-ref-guard.test.sh \
+  scripts/push-content-guard.sh scripts/push-content-guard.test.sh \
   scripts/tux-sync.sh scripts/tux-sync.test.sh scripts/tux-lock.sh scripts/tux-lock.test.sh \
   scripts/tux-cross.sh scripts/tux-cross.test.sh scripts/check-cjk-safe.test.sh scripts/tux-golden-data.test.sh scripts/fmt.test.sh \
   scripts/pane-gate/nojump-check.test.sh scripts/pane-gate/toolchain.test.sh scripts/pane-gate/v74-keys/parse.test.sh \
@@ -192,6 +193,9 @@ printf '%s\n' "$TUX_CROSS_RESULT"
 
 step "public push guard (origin is public: only develop/main)"
 ./scripts/push-ref-guard.test.sh
+
+step "push content guard (pushed commits add no home paths / LAN hosts)"
+./scripts/push-content-guard.test.sh
 
 step "release archive hermetic (B43)"
 ./scripts/test-archive-hermetic.sh
