@@ -230,6 +230,21 @@ PATH="$tmp/nofleet:$PATH" ROLLOUT_BUNDLE_PACKAGE_CMD="$tmp/pkg-missing.sh" \
 [[ ! -e $tmp/fail-out ]] || fail "failed package wrote --out"
 controls=$((controls + 1))
 
+# 8) --path-hint <dir> uses <dir>/codeforge on both verify lines (B105).
+hint=$tmp/local-bin
+hint_out=$(PATH="$tmp/nofleet:$PATH" ROLLOUT_BUNDLE_PACKAGE_CMD="$tmp/pkg.sh" \
+  "$rb" "$sha" --target test-target --out "$tmp/hint-out" \
+  --old-label 'codeforge:olddead' --path-hint "$hint") \
+  || fail "path-hint run exited non-zero"
+grep -Fxq "grep -a -c 'codeforge:$sha8' \"$hint/codeforge\"" <<<"$hint_out" \
+  || fail "path-hint verify command missing: $hint_out"
+grep -Fxq "grep -a -c 'codeforge:olddead' \"$hint/codeforge\"  # expect 0" <<<"$hint_out" \
+  || fail "path-hint old-label verify line missing: $hint_out"
+if grep -F "$install_path" <<<"$hint_out"; then
+  fail "path-hint run still printed the default install path"
+fi
+controls=$((controls + 1))
+
 after=$(
   git -C "$repo" status --porcelain
   git -C "$repo" rev-parse HEAD
