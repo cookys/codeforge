@@ -2,7 +2,7 @@
 
 格式依 autopilot `references/backlog-entry.md`；一列一件，細節放在 Pointer 指的地方。自動派工從 Status=open 且 Trigger-Type=ready 的列取下一件。本檔由 `scripts/backlog-view.sh` 從 hippo 紀錄庫產生，不要手改。
 
-<!-- next-id: B106 -->
+<!-- next-id: B107 -->
 
 ### 兩個 dream 同時跑時 signal cursor 競態
 - **Id**: B1
@@ -970,3 +970,17 @@
 - **Source**: B102（k39）審查備註，本輪登記
 - **Pointer**: scripts/rollout-bundle.sh（verify 行組版）；各主機安裝路徑清單在 hangar inventory
 - **Context**: 驗收＝rollout-bundle.test.sh 新增控制項綠（指定自訂目錄時 verify 行用該目錄）；既有 8 控制項不動；只動 scripts/rollout-bundle.sh(.test.sh)
+
+### 哨兵防線移除前的全機 sha 讀回檢查腳本化（8 天防線退場條件）
+- **Id**: B106
+- **Status**: open
+- **Since**: 2026-11-29
+- **Origin**: self
+- **Problem**: 配額哨兵兼容防線（reader 端把 resets_at >= 4102444800 當 unknown）設了 8 天退場條件：各台都升級到會寫正值的 build 後才拿掉。目前要人工逐台讀回 sha 才能判斷，容易漏台。
+- **Impact**: 防線拿不掉會一直拖著；誤拿掉則舊版主機寫的哨兵值會被當真數顯示。
+- **Trigger**: ready（預先寫好腳本，各台升級讀回時直接跑）
+- **Trigger-Type**: ready
+- **Effort**: S
+- **Source**: B99（單 01M8HJ1KXVDJAKQBCMQKGCXG36）收尾與 handoff 外待列
+- **Pointer**: scripts/rollout-bundle.sh 的 verify 行模式；主機清單向 hangar 要（read-only）；防線本體在 plugins/forge-stats/hooks/model.ts 與 src/quota 兩側
+- **Context**: 驗收＝新腳本對給定主機清單輸出每台 codeforge sha 與是否 >= 修復版，全部達標時印「可移除」；測試用本地 fake host 清單跑通（不碰各主機）
