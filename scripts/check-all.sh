@@ -125,6 +125,9 @@ step "architecture map coverage (ARCHITECTURE.md)"
 step "v5 rollout preflight controls (inventory columns, rollback usability, dry-run touches nothing)"
 ./scripts/v5-rollout-preflight.test.sh
 
+step "sentinel removal check (deployed git sha contains the fix; inventory file only, no hosts)"
+./scripts/sentinel-removal-check.test.sh
+
 step "cargo deny (licenses)"
 cargo deny check licenses
 
@@ -140,6 +143,7 @@ shellcheck install.sh .githooks/post-checkout scripts/install-checkout-guard.sh 
   scripts/pane-gate/v74-keys/ux-review.sh scripts/pane-gate/v74-keys/ux-review.test.sh \
   scripts/check-architecture-coverage.sh scripts/check-architecture-coverage.test.sh \
   scripts/backlog-view.sh scripts/backlog-view.test.sh scripts/v5-rollout-preflight.sh scripts/v5-rollout-preflight.test.sh \
+  scripts/sentinel-removal-check.sh scripts/sentinel-removal-check.test.sh \
   scripts/quota-strings-parity.sh scripts/quota-strings-parity.test.sh \
   scripts/install-release.sh scripts/install-release.test.sh scripts/repro-check.sh
 
