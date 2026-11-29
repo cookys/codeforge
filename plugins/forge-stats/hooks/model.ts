@@ -405,6 +405,7 @@ function usageWindow(v: unknown, generatedAt: number): UsageWindow | null | unde
   if (typeof v.pct !== 'number' || !Number.isFinite(v.pct) || v.pct < 0 || v.pct > C.pct_max) return undefined
   // the upstream "never resets" sentinel is unknown, not a decades-long countdown (B88/B89/B99:
   // old summary files may still carry it even though the writer no longer emits it)
+  // 移除這層防線前必跑 scripts/sentinel-removal-check.sh（退場條件：doc/specs/codeforge-usage.md）
   const sentinel = 'resets_at' in v && (v.resets_at as number) >= C.reset_sentinel_s
   return { pct: v.pct, resetsAtMs: 'resets_at' in v && !sentinel ? (v.resets_at as number) * 1000 : null }
 }
