@@ -70,6 +70,6 @@ git push -q origin feat/x 2>/dev/null || fail "control: plain push failed"
 has "$T/pub.git" refs/heads/feat/x || fail "control: feature branch did not land without the guard"
 
 # The shipped pre-push hook runs the guard before check-all.
-grep -q 'scripts/push-ref-guard.sh" "\$@" || exit 1' "$here/../.githooks/pre-push" \
+grep -q 'scripts/push-ref-guard.sh" "\$@' "$here/../.githooks/pre-push" \
   || fail ".githooks/pre-push does not run the guard"
 echo "push-ref-guard.test.sh: ok"

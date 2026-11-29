@@ -2,7 +2,13 @@
 # Enabled by `./scripts/check-all.sh --install-hook`. Local stand-in for CI: refuse the push if
 # any gate fails. Skip once with `git push --no-verify`.
 # First the public-ref guard (origin is public: only develop/main; scripts/push-ref-guard.sh),
-# which reads git's ref lines on stdin, then the full gate.
+# then the push-content guard (the commits' added lines carry no home paths; scripts/push-content-guard.sh),
+# then the full gate. Git feeds both guards the same ref lines on stdin, so buffer them once.
 top="$(git rev-parse --show-toplevel)"
-"$top/scripts/push-ref-guard.sh" "$@" || exit 1
+buf="$(mktemp)"
+trap 'rm -f "$buf"' EXIT
+cat >"$buf"
+"$top/scripts/push-ref-guard.sh" "$@" <"$buf" || exit 1
+"$top/scripts/push-content-guard.sh" "$@" <"$buf" || exit 1
+rm -f "$buf"
 exec "$top/scripts/check-all.sh"
