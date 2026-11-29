@@ -1001,7 +1001,7 @@
 
 ### usage spec 補「哨兵退場條件」小節（threshold、檢查腳本、兩側防線範圍、8 天起算）
 - **Id**: B108
-- **Status**: open
+- **Status**: done
 - **Since**: 2026-11-29
 - **Origin**: self
 - **Problem**: 哨兵語意（resets_at >= 4102444800 ⇒ unknown）與 8 天退場條件目前散在 fleet 單、sentinel-removal-check.sh 註解與記憶檔；doc/specs/codeforge-usage.md 是 usage 契約的單一來源，退場條款卻未入檔。
