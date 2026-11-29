@@ -3,11 +3,12 @@
 # Packages <sha> through scripts/package.sh, appends a tail label, repacks,
 # and prints the binary sha16, verify commands, and (with --upload) a folded blob ref.
 #
-#   rollout-bundle.sh [<sha>] [--target <triple>] [--out <dir>] [--old-label <str>] [--upload]
+#   rollout-bundle.sh [<sha>] [--target <triple>] [--out <dir>] [--old-label <str>] [--path-hint <dir>] [--upload]
 #
 # <sha> is any git rev. When omitted, the rev is origin/develop and the output says so.
 # --target defaults to x86_64-unknown-linux-gnu. --out defaults to ./dist (caller cwd).
 # --old-label <str> adds one verify line: that string must be absent (expect 0).
+# --path-hint <dir> uses <dir>/codeforge on the verify lines. Omitted, those lines stay on the cargo bin.
 # --upload runs `fleet upload` (from PATH) on the labeled tar.gz. Without it, nothing
 # is uploaded and a manual command is printed.
 #
@@ -27,18 +28,20 @@ repo=$(cd "$here/.." && pwd)
 # shellcheck disable=SC1091 # library sits next to this script; sourced for pack_tarball
 . "$here/lib/pack-tarball.sh"
 
-usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
 sha=""
 target="x86_64-unknown-linux-gnu"
 out=""
 old_label=""
+path_hint=""
 do_upload=0
 while [[ $# -gt 0 ]]; do
   case $1 in
     --target) [[ $# -ge 2 ]] || usage; target=$2; shift 2 ;;
     --out) [[ $# -ge 2 ]] || usage; out=$2; shift 2 ;;
     --old-label) [[ $# -ge 2 ]] || usage; old_label=$2; shift 2 ;;
+    --path-hint) [[ $# -ge 2 ]] || usage; path_hint=$2; shift 2 ;;
     --upload) do_upload=1; shift ;;
     -h|--help) usage ;;
     -*) usage ;;
@@ -132,7 +135,11 @@ sq() { # one single-quoted shell word
   printf "'%s'" "$s"
 }
 # shellcheck disable=SC2016 # expanded by the operator's shell when they paste the verify line
-install_path='${CARGO_HOME:-$HOME/.cargo}/bin/codeforge'
+if [[ -n $path_hint ]]; then
+  install_path=$path_hint/codeforge
+else
+  install_path='${CARGO_HOME:-$HOME/.cargo}/bin/codeforge'
+fi
 
 if [[ $defaulted -eq 1 ]]; then
   printf '# sha omitted; using origin/develop %s\n' "$full"
