@@ -1072,7 +1072,7 @@
 
 ### 讀回證據列逐台 mtime 釘齊（hangar 全碼 TSV 到位後）
 - **Id**: B113
-- **Status**: open
+- **Status**: done
 - **Since**: 2026-11-29
 - **Origin**: self
 - **Problem**: B110 第二輪判定用的證據列 mtime 目前記的是批次範圍（11-28 22:19:38Z–22:21Z），hangar ops 全碼 TSV（blob ref 前 16 碼 c9191d8fefce72f0，全碼待補）有逐台確切值；證據列不逐台釘齊，日後查「該台何時換到 80b2a935 建置」只能靠範圍推。
