@@ -1044,7 +1044,7 @@
 
 ### 讀回清單列契約入 spec（欄位、unknown 來源、HEAD≠部署的證據列）
 - **Id**: B111
-- **Status**: open
+- **Status**: done
 - **Since**: 2026-11-29
 - **Origin**: self
 - **Problem**: 哨兵退場讀回的清單格式（host TAB git_sha、unknown 如何標、HEAD 與實際部署版本不一致時附什麼證據）目前只活在 fleet 單與本席手上的 inv.tsv；B107 ops 單要求每列附 HEAD＋執行檔 sha16/mtime 兩個值，判讀依據無檔可循，下一次讀回（第二輪、8 天後退場輪）格式會漂移。
