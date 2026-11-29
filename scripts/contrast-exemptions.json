@@ -1,0 +1,12 @@
+{
+  "note": "contrast-check.js exemption list (B114, Fleet-Task 01M8KGMVT7TG6T9880BCGGPJFZ). The chair's fourth class: Claude Code's own chrome, drawn outside the pane frame — not codeforge or pane code, so its contrast is CC's to own. Each entry names a real colour and the row it draws.",
+  "exemptions": [
+    {
+      "id": "cc-bottom-row-dark",
+      "theme": "dark",
+      "color": "#6c6c6c",
+      "text": "v[0-9]+\\.[0-9]+\\.[0-9]+",
+      "reason": "CC 自有 chrome：pane 框以外的底部狀態列（含版本號 v2.1.332 灰字，256 量化後 #6c6c6c，3.17:1）。不是 codeforge/pane 的代碼，由 CC 主題自管。"
+    }
+  ]
+}
