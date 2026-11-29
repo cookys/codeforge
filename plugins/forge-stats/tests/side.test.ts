@@ -1,7 +1,7 @@
 // O4 band contract (doc/specs/panel-band-contract.md §2): the `side` of codeforge.panel/1, pure. Widths, no money, no ●, the mirror as the only source when present, fallbacks.
 import { expect, test } from 'claude-code/testing'
 
-import { displayWidth } from '../hooks/model'
+import { displayWidth, parseUsage } from '../hooks/model'
 import type { UsageView } from '../hooks/model'
 import { SIDE_FULL_W, SIDE_MEMORY_W, SIDE_USAGE_W, sideAccounts, sideState } from '../hooks/side'
 import { mergeQuota, parseQuotaView } from '../hooks/quota'
@@ -142,6 +142,34 @@ test('reset golden: a sentinel parsed through the quota mirror has no countdown'
   expect(accts.map(a => a.alias)).toEqual(['sentinel'])
   expect(accts[0].wins.map(w => w.label)).toEqual(['5h', '7d'])
   const side = sideState(view(), mirror, lights, NOW, zh) as PanelSide
+  for (const [sentinel, future] of [side.usage.tiers['50'].map(text), side.usage_full.tiers['40'].map(text)]) {
+    expect(sentinel.includes('後重置')).toBe(false)
+    expect(future.includes('後重置')).toBe(true)
+  }
+  expect(side.usage.tiers['50'].map(text)).toEqual([
+    '5h ▰▰▰▰▰▱▱▱▱▱ 50%',
+    '7d ▰▰▰▰▰▱▱▱▱▱ 50% · 1h00m 後重置',
+  ])
+  expect(side.usage_full.tiers['40'].slice(0, 2).map(text)).toEqual([
+    '5h ▰▰▰▰▱▱▱▱ 50%',
+    '7d ▰▰▰▰▱▱▱▱ 50% · 1h00m 後重置',
+  ])
+})
+
+test('reset golden: an old summary file carrying the sentinel renders no countdown end-to-end', () => {
+  // The real user-visible chain for an old file (B104): summary.json with the "never resets"
+  // sentinel → parseUsage → sideState. The 5h window keeps its pct but must never grow a countdown.
+  const parsed = parseUsage(JSON.stringify({
+    schema: 'codeforge.usage-summary/1',
+    generated_at_ms: NOW,
+    host: 'host-00000000',
+    prices_as_of: '2026-11-06',
+    accounts: [{ alias: 'work', written_at_ms: NOW, five_hour: { pct: 0.5, resets_at: 4102444800 }, seven_day: { pct: 0.5, resets_at: NOW / 1000 + 3600 } }],
+    days: [],
+  }), NOW)
+  expect(parsed.status).toBe('ok')
+  expect(parsed.accounts[0].fiveHour).toEqual({ pct: 0.5, resetsAtMs: null })
+  const side = sideState(parsed, null, lights, NOW, zh) as PanelSide
   for (const [sentinel, future] of [side.usage.tiers['50'].map(text), side.usage_full.tiers['40'].map(text)]) {
     expect(sentinel.includes('後重置')).toBe(false)
     expect(future.includes('後重置')).toBe(true)
