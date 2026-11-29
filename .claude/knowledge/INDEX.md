@@ -4,6 +4,7 @@
 
 | Date | Category | Title | File |
 |------|----------|-------|------|
+| 2026-11-30 | env | lane-run 派工兩個隱藏前提：`CODEFORGE_LANE_DISPATCH` 要指到 dispatch-hetero.sh；data-class 閘只認 brief **行首** `Lane: <註冊slug>`（管線式標頭不 match＝fail-closed private＝拒 codex）；發前用 data-class-policy.js check-lane 預檢 | `environment.md` |
 | 2026-11-29 | harness | CC statusline 把真彩前景按 round(v/51) 重寫成 xterm cube（非 nearest！94→136）；只發 51 倍數才畫得準；真主題拍片走沙箱 HOME `.claude.json` theme，`--settings theme` 無效 | `harness-patterns.md` |
 | 2026-11-29 | env | lane-run dispatch 只認 --branch/--base/--timeout，多傳 --runner 秒敗 rc=2（引擎已寫死 codex gpt-6.1-sol high）；背景包裝別用 `; echo` 吃 exit 碼 | `environment.md` |
 | 2026-11-29 | debug | 配額顯示「形狀」→ surface 對照表（「後重置」只在 forge-stats side.ts／autopilot band；statusline 只印 d/h-m、「剩」只在 credits 行）；先比字形鎖 surface 再要原始檔，別從 pct 數字反推 | `debug-patterns.md` |
@@ -13,7 +14,6 @@
 | 2026-11-02 | env | settings.json symlink atomic write / hook command forwarder subcommand / shared dotfiles settings：rename 會把 symlink 換成一般檔 → 先 canonicalize 寫 target；hook 用 `codeforge hook` 子命令不帶路徑版號、轉發器錯誤 exit 1 不是 2；共用檔偵測（git 子行程 stdio null、清 GIT_*） | `environment.md` |
 | 2026-10-31 | arch | AbovePrompt band layout / statusline heartbeat detection：band 一實例、上層不呼叫 next 就輪不到；mod 心跳檔讓 statusline 縮成 2 行 | `harness-patterns.md` |
 | 2026-10-31 | api | pixel sprite format / half-block raster animation / terminal pixel art palette：調色盤+字元列、`▀` fg=上 bg=下、xterm-256 cube 色、`$.clock.every(500)`+`$.ui.blit`（幀放模組變數）、Raster 用 `e.surface==='terminal'` 判斷 | `harness-patterns.md` |
-| 2026-10-31 | build | mod 測試不能 import JSON／外掛資料夾外的檔（用 `.ts` 鏡像 + Rust 比對）；`$.clock.now()` 未模擬會讓整個 session.start 被 skip；AbovePrompt 讓出要有帶 matcher 的下層替身 | `harness-patterns.md` |
 
 ## Knowledge Files
 

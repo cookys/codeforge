@@ -190,3 +190,10 @@ git -c user.name=<名稱> -c user.email=<公司信箱> commit -m "..."
 **Solution**: dispatch 子命令不要傳引擎旗標——lane-run 內部（:99）已寫死 `--runner codex --model gpt-6.1-sol --effort high --no-verify-tip --no-campaign`。要換引擎/模型就直接繞過 lane-run 直呼 dispatch-hetero.sh（自帶 worktree 管理）。派工送出後用**完成通知**確認存活，首次失敗通常秒死、通知會立刻到。
 **When this fires**: 呼叫 lane-run dispatch 帶任何非白名單旗標時。
 **Related**: memory [[dispatch-hetero-and-gate-gotchas]]
+
+## lane-run dispatch 的兩個隱藏前提：CODEFORGE_LANE_DISPATCH 與 brief 行首 `Lane:`
+**Date**: 2026-11-30 | **Context**: B115 派 codex（fleet 01M8M0Z5FF，連兩次 rc=2）
+**Problem**: ① `dispatch-hetero.sh` 不在 PATH 時 lane-run 秒敗 rc=2「not on PATH; set CODEFORGE_LANE_DISPATCH」。② 補上 PATH 後仍 rc=2：`precondition_failed … data-class-lane: private lane "(missing)" refused gpt-6.1-sol family=openai (Claude-only)`。data-class-policy.js 抓 lane 只認 brief 前 20 行**行首**的 `Lane: <slug>`（regex 允許 `- `/`* `／粗體前綴），管線式標頭「Engine: … | Lane: x | …」不 match → lane 空＝未註冊＝**fail-closed private**＝只准 Claude 家族，codex/gpt 全拒。自創 slug（例 b115-golden）也照拒：閘門查的是 autopilot 註冊表（routing table lanes），不是 brief 自報。
+**Solution**: ① 派工前 `export CODEFORGE_LANE_DISPATCH=/home/team/projects/autopilot/scripts/dispatch-hetero.sh`。② brief 第 2 行獨立寫 `Lane: codeforge`。已註冊且准 openai 家族的 lane：codeforge/autopilot/fleet/hangar/hippo/alfred/lab（internal）、*-glm（internal local GLM）；308＝private Claude-only。派工前預檢（秒回、免等派工秒死）：`node /home/team/projects/autopilot/scripts/lib/data-class-policy.js check-lane --prompt-file <brief> --engine gpt-6.1-sol` rc=0 才發。
+**When this fires**: 首次在本機用 lane-run/dispatch-hetero 派 non-Claude 引擎、把 brief 標頭改成單行管線式、或換自創 lane slug 時。
+**Related**: 上條「lane-run dispatch 只認三個旗標」；memory [[dispatch-hetero-and-gate-gotchas]]
