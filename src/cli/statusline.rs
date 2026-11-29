@@ -2799,6 +2799,77 @@ mod tests {
         assert!(!baseline[0].contains("M·finish"), "{baseline:?}");
         assert!(!baseline[0].contains('▮') && !baseline[0].contains('▯'));
     }
+
+    /// G36 review ③ pin: the bar's colour thresholds read the RAW ratio, while the printed
+    /// number floors — a floored display must never drag the colour down with it.
+    #[test]
+    fn bar_colour_uses_the_raw_ratio_while_the_display_floors() {
+        let c = Contract::default(); // warn 80, error 100
+        assert_eq!(
+            bar_rgb(0.799, &c),
+            BAR_LOW,
+            "79.9 % reads 79 % and stays green"
+        );
+        assert_eq!(
+            bar_rgb(0.80, &c),
+            BAR_MID,
+            "80 % is yellow, not floored to green"
+        );
+        assert_eq!(
+            bar_rgb(0.999, &c),
+            BAR_MID,
+            "99.9 % reads 99 % and stays yellow"
+        );
+        assert_eq!(bar_rgb(1.0, &c), BAR_HIGH, "100 % is red");
+        assert_eq!(fmt_pct(0.799, &c), "79%");
+        assert_eq!(fmt_pct(0.999, &c), "99%");
+    }
+
+    /// G36 review ④ pin: a flagged token's `⏶` survives every drop of the band down to the
+    /// single alias-only chip — a narrow room draws the warning or the whole quota segment
+    /// goes, never a trimmed chip that reads clean.
+    #[test]
+    fn a_flagged_token_warn_survives_every_narrow_mirror_segment() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path().join("quota/claude");
+        std::fs::create_dir_all(&d).unwrap();
+        let row_of = |alias: &str, expires: Option<i64>| {
+            serde_json::json!({"writer_courier": "local", "host_role": "agent",
+                "observed_at_hub": null, "skewed": false,
+                "record": {"schema": "fleet.quota/1", "provider": "claude", "alias": alias,
+                    "visibility": "L3", "host_role": "agent", "refusal": null, "token_state": "unknown",
+                    "token_state_at": null, "token_issued_at": null, "token_expires_at": expires,
+                    "windows": [{"kind": "rolling_5h", "utilization": 0.62, "used": null, "limit": null,
+                        "unit": null, "resets_at": Q_NOW + 7500, "source": "passive",
+                        "observed_at": Q_NOW - 60}]}})
+        };
+        // `work`'s token expired: its chip carries the warn; `home` is a plain chip that can
+        // be trimmed away, so the forms genuinely narrow.
+        let view = serde_json::json!({"schema": "fleet.quota-view/1", "namespace": null,
+            "hub_offset": 0, "rows": [row_of("work", Some(Q_NOW - 3600)), row_of("home", None)]});
+        std::fs::write(d.join("work.json"), view.to_string()).unwrap();
+        let entries = crate::usage::quota_mirror_read::load_from(t.path(), Q_NOW).unwrap();
+        assert!(!entries.is_empty(), "fixture loaded");
+        let data = StatusInput {
+            mirror: Some(entries),
+            ..Default::default()
+        };
+        let c = Contract::default();
+        for avail in [80usize, 60, 40, 20, 10, 3] {
+            let seg = strip_ansi(&quota_segment(&data, Q_NOW, avail, false, &c));
+            assert!(
+                seg.is_empty() || vis(&seg) <= avail,
+                "avail {avail}: {seg:?}"
+            );
+            assert!(
+                seg.is_empty() || seg.contains('⏶'),
+                "warn trimmed away at avail {avail}: {seg:?}"
+            );
+        }
+        // where anything is drawn, the flagged chip — not the trimmable plain one — is what stays
+        let narrow = strip_ansi(&quota_segment(&data, Q_NOW, 12, false, &c));
+        assert!(narrow.is_empty() || narrow.contains("work"), "{narrow:?}");
+    }
 }
 
 #[cfg(test)]

@@ -974,7 +974,7 @@ pub fn accounts_text(
 
 #[cfg(test)]
 mod tests {
-    use super::Tr;
+    use super::{band_forms, plain, Band, BandChip, Tr};
 
     #[test]
     fn the_merge_refused_line_is_localed_in_both_languages() {
@@ -992,6 +992,56 @@ mod tests {
         assert!(
             zh.contains("acct-x") && zh.contains("合併") && !zh.contains("%{"),
             "zh-TW line: {zh}"
+        );
+    }
+
+    /// G36 review ④ pin: the token-flagged chip ranks first (6.1) and `chip_parts_of` draws its
+    /// `⏶` even in the alias-only form — every form `band_forms` offers, down to the single
+    /// narrowest chip, still carries the warning.
+    #[test]
+    fn every_band_form_keeps_the_token_warn_glyph() {
+        let chip = |token: bool, alias: &str| BandChip {
+            token,
+            key: format!("claude:{alias}"),
+            alias: alias.into(),
+            head: "5h 62%".into(),
+            short: "62%".into(),
+            inactive: false,
+            reset: None,
+            age: None,
+        };
+        let b = Band {
+            // flagged first (quota_band ranks token chips rank 0) + one trimmable plain chip
+            chips: vec![
+                chip(true, "a"),
+                BandChip {
+                    token: false,
+                    key: "claude:b".into(),
+                    alias: "b".into(),
+                    head: "5h 30%".into(),
+                    short: "30%".into(),
+                    inactive: false,
+                    reset: None,
+                    age: None,
+                },
+            ],
+            no_data: 0,
+            no_data_word: "無資料".into(),
+        };
+        let forms = band_forms(&b);
+        assert!(forms.len() >= 2, "forms offered: {}", forms.len());
+        for f in &forms {
+            assert!(
+                plain(f).contains('⏶'),
+                "warn dropped from a form: {}",
+                plain(f)
+            );
+        }
+        // the narrowest (last) form is the flagged chip alone, glyph and all
+        let last = plain(forms.last().unwrap());
+        assert!(
+            last.contains('⏶') && last.contains('a'),
+            "last form: {last}"
         );
     }
 }
