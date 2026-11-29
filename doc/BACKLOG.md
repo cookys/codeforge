@@ -2,7 +2,7 @@
 
 格式依 autopilot `references/backlog-entry.md`；一列一件，細節放在 Pointer 指的地方。自動派工從 Status=open 且 Trigger-Type=ready 的列取下一件。本檔由 `scripts/backlog-view.sh` 從 hippo 紀錄庫產生，不要手改。
 
-<!-- next-id: B119 -->
+<!-- next-id: B120 -->
 
 ### 兩個 dream 同時跑時 signal cursor 競態
 - **Id**: B1
@@ -1142,3 +1142,16 @@
 - **Source**: B115 金樣重採腳本首跑（chair 席暫存 ~/.tmp/b115-golden-run1，含 13 FAIL 清單）
 - **Pointer**: scripts/contrast-check.js、scripts/contrast-exemptions.json、mods/live strip 渲染（autopilot 端）
 - **Context**: 收斂路子同 B116：換 dark ≥4.5 的 ThemeKey（或屬 CC chrome 的走 cc-* 豁免＋寫明歸屬），換完用 scripts/contrast-golden.sh 重採雙主題金樣全綠才算收；反向探針：換回原 key 閘紅。
+
+### grok-cli 與 trinity (Grok Bot) 的用量來源
+- **Id**: B119
+- **Status**: open
+- **Origin**: peer
+- **Problem**: capacity 的 pool-view 有兩池 source=no_source：grok-cli（alias 2）與 trinity (Grok Bot) 的用量與燒率為未知，hourly-check 旗標 patrol:grok-cli(alias 2)|undeclared_no_source。PM 11-30 裁定 B：capacity 已把 registry 兩列標 excluded 靜音（不當 0 也不當 100），等本 repo 補上用量來源後改回 collecting。
+- **Impact**: 機隊配額盤點（pool-view、rebalance 判斷）看不到這兩個池。
+- **Trigger**: ready
+- **Trigger-Type**: ready
+- **Effort**: M
+- **Source**: capacity fleet 訊息 01M8M7X2814RMXY6WZ7Y7D5HM1（2026-11-30，引 PM 裁定 B）；背景列：develop 99af473（grokbot row）、e144c3c（trinity pct import＋本機 15 分 timer）
+- **Pointer**: capacity 的 docs/pool-registry.json（excluded 列與 note）；本 repo scripts/trinity-import/（既有 trinity pct 匯入路徑）、usage export 餵料鏈（capacity 消費本 repo 輸出之處）
+- **Context**: capacity 已表明不改資料來源、不碰 grok 帳號憑證。trinity 那列多半是把既有匯入結果露進 capacity 的消費鏈即可；grok-cli (alias 2) 要先查明用量可從哪個可得介面讀取（CLI 自帶統計或其他本機可得來源），介面確認先和 capacity 對好再動工。驗收＝capacity 兩列回到 collecting、hourly-check 不再 undeclared。
