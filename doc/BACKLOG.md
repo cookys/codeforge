@@ -945,7 +945,7 @@
 
 ### side.ts 哨兵顯示的 golden 測試（B99 殘留債）
 - **Id**: B104
-- **Status**: open
+- **Status**: done
 - **Since**: 2026-11-29
 - **Origin**: self
 - **Problem**: B99 把配額哨兵（>= 4102444800 一律當 unknown）在 Rust 與 pane 兩側讀點收斂，但 pane 側顯示路徑沒有 golden 測試釘住「哨兵值不顯示百分比、一律 unknown」；下次改顯示可能靜默回退。
