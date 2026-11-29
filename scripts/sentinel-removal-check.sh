@@ -5,6 +5,11 @@
 # readback) supplies the inventory. This script never contacts a host: no
 # network, no ssh.
 #
+# The row contract (fields, legal `unknown` sources, HEAD!=deployed evidence
+# comment lines, all-green day = clock start) is specified in
+# doc/specs/codeforge-usage.md (section 讀回清單列契約) — that section is the
+# single source of truth; change it there and keep this header pointing here.
+#
 #   sentinel-removal-check.sh --inventory <file|-> [--threshold <sha>] [--repo <dir>] [--expect <N>]
 #
 # --inventory <file> is one host per line: host, then spaces or a tab, then the

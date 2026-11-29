@@ -317,6 +317,19 @@ exit 0 印「可移除（最早移除日 today+8d）」、exit 1 有台未達標
 （含空清單——截斷讀回不得誤發可移除）。**8 天自全機讀回全綠之日起算**（讀回紀錄掛 fleet 單），
 覆蓋 7 天 `days` 視窗內殘留舊檔的 aging。發射端不輸出與「缺欄＝unknown」是永久契約、不在退場範圍；
 退場同時處置釘住防線行為的哨兵 golden（`side.test.ts`、`sentinel-display.test.tsx`）。
+
+**讀回清單列契約**（B107 第一輪讀回流程固化；`scripts/sentinel-removal-check.sh` 的輸入格式，本節是單一來源）：
+- 每列 `<host><TAB><git_sha>`：`git_sha` 是該台**部署 pin** 的 git commit（可縮寫，須能在 `--repo` 解析）。
+- 讀不到部署 git sha 時填 `unknown`（不是空白、更不是 binary sha16）。`unknown` 的合法來源只有兩種：
+  **binary-only**（該台跑非 git 安裝，執行檔無對應 commit）或**無記錄**（無換版記錄可讀）。
+  暫時讀不到、權限中途失敗都不得填 `unknown`——補讀或整份當清單錯誤（exit 2），不得混入。
+- HEAD≠部署（部署落後 HEAD，或 sha 不含 threshold 但另有實際部署證據）時，可在該列後加 `#` 開頭
+  證據註解列：`# <host> build-evidence: binary_sha16=<16碼hex> mtime=<ISO8601> basis=<一句話判定依據>`；
+  證據列只供人工判讀貼 fleet 單，腳本不消費；判定仍以 git_sha 列為準。binary sha16 只准出現在證據註解列，
+  不准當 `git_sha`（跨台 build 路徑不同不可比）。
+- **全綠日＝起算日**：每列都是可解析 sha 且 merge-base 過才算全綠；任一新 `unknown`／FAIL 當日不算，
+  隔日重讀重計。全綠當日在 fleet 單記「最早移除日＝該日＋8d」。
+- 清單規模以 `--expect <N>` 釘住機隊台數：列數不符＝讀回截斷，exit 2（防把部分清單當全綠）。
 所有整數（計數、時間、`resets_at`）都必須在 0..=2^53−1（`UINT_MAX`，JS number 能精確表示的
 範圍）；飽和後的加總寫出時壓在這個上限。
 某份本機配額快照的值超出契約（`written_at_ms`／`resets_at` 不在 0..=2^53−1、`pct` 不在 0..=1.5）時，
