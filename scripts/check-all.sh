@@ -108,6 +108,10 @@ step "quota strings parity (en.yaml mirror section <-> strings.ts, scripts/quota
 ./scripts/quota-strings-parity.test.sh
 ./scripts/quota-strings-parity.sh
 
+step "contrast gate (real-theme ANSI goldens: 文字≥4.5, 非文字UI≥3.0, 規則線豁免, CC chrome 依 id+理由豁免)"
+./scripts/check-contrast.test.sh
+./scripts/check-contrast.sh
+
 step "private-leaks (hashed denylist + email allowlist, public tree)"
 ./scripts/check-private-leaks.test.sh
 ./scripts/check-private-leaks.sh
@@ -145,6 +149,7 @@ shellcheck install.sh .githooks/post-checkout scripts/install-checkout-guard.sh 
   scripts/backlog-view.sh scripts/backlog-view.test.sh scripts/v5-rollout-preflight.sh scripts/v5-rollout-preflight.test.sh \
   scripts/sentinel-removal-check.sh scripts/sentinel-removal-check.test.sh \
   scripts/quota-strings-parity.sh scripts/quota-strings-parity.test.sh \
+  scripts/check-contrast.sh scripts/check-contrast.test.sh \
   scripts/install-release.sh scripts/install-release.test.sh scripts/repro-check.sh
 
 step "g40 real-data scan (negative controls)"
