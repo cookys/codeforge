@@ -2,7 +2,7 @@
 
 格式依 autopilot `references/backlog-entry.md`；一列一件，細節放在 Pointer 指的地方。自動派工從 Status=open 且 Trigger-Type=ready 的列取下一件。本檔由 `scripts/backlog-view.sh` 從 hippo 紀錄庫產生，不要手改。
 
-<!-- next-id: B115 -->
+<!-- next-id: B117 -->
 
 ### 兩個 dream 同時跑時 signal cursor 競態
 - **Id**: B1
@@ -1090,3 +1090,29 @@
 - **Origin**: self
 - **Trigger-Type**: ready
 - **Effort**: S
+
+### 對比金樣重採腳本入 scripts（拍片配方別留在 session 沙箱）
+- **Id**: B115
+- **Status**: open
+- **Origin**: self
+- **Problem**: 真 CC 雙主題金樣的拍片配方（沙箱 HOME＋stubbin＋tmux 步驟）只存在於拍當次的 session 暫存目錄；金樣過時後無人能重現重拍，等於一次性。
+- **Impact**: statusline／palette 一改金樣就失效，下次要從頭摸索，交件準則（真主題實拍）名存實亡。
+- **Trigger**: 隨時可開工（配方剛摸熟，趁熱搬進 repo）
+- **Trigger-Type**: ready
+- **Effort**: M
+- **Source**: B114 收尾自記
+- **Pointer**: scripts/contrast-fixtures 與 scripts/contrast-check.js
+- **Context**: 驗收＝scripts/ 一支可重入腳本（深淺兩份沙箱 HOME、合成 fixture、拍完跑 check-contrast 全綠）、跑兩次產物一致、不碰真 ~/.claude；亂改 palette 後重採的金樣必須被閘門判紅。
+
+### pane 按鍵提示改選淺色對比合格的 ThemeKey，撤掉 cc-remember-light 豁免
+- **Id**: B116
+- **Status**: open
+- **Origin**: self
+- **Problem**: pane 按鍵提示（[s]/[b] 等單字）走語意 ThemeKey remember，CC 淺色主題把它配成 #8787ff（對比 3.03:1），只能靠對比閘的豁免清單放行。色值是 CC 主題的、不是我們的，但選哪個 key 是我們的事。
+- **Impact**: 淺色模式按鍵提示長期低於正文門檻，豁免清單越長越没人看；操作員可能看不清可按键。
+- **Trigger**: ready
+- **Trigger-Type**: ready
+- **Effort**: S
+- **Source**: B114 雙主題閘落地時的殘留（豁免條目 cc-remember-light 已寫明要收斂由本 repo 決定）
+- **Pointer**: scripts/contrast-exemptions.json 與 scripts/contrast-fixtures
+- **Context**: 驗收＝換一個淺色 ≥4.5 的 ThemeKey（候選 inert，深 0x6C798F／淺 0x6C798F）、雙主題金樣重採全綠、刪除豁免條目；反向探針：換回 remember 閘門紅。
