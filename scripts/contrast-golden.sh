@@ -1,6 +1,14 @@
 #!/usr/bin/env bash
 # Re-entrant dual-theme golden capture script for real Claude Code contrast checks.
 #
+# What the capture reads: the pane pulls live state from the operator's own store —
+# $HOME/.autopilot/live-pointer.json selects the live base, durable cards come from
+# <git-common-dir>/autopilot/decisions/*.json, and AUTOPILOT_STATE_DIR only redirects the
+# drafts file. So a fresh golden embeds whatever cards/fleet counts are live at capture
+# time: review the ANSI before promoting it over scripts/contrast-fixtures/ (origin is a
+# PUBLIC repo), and expect the content to differ between runs. With no cards the page
+# still renders its three-column empty state (width-driven), so the run stays meaningful.
+#
 # Dependencies:
 #   - tmux (required for headless 209x49 pane capture; a real terminal is not required)
 #   - claude CLI (in PATH, $HOME/.local/bin/claude, or CLAUDE_BIN)
@@ -24,7 +32,7 @@ OUT_DIR="${GOLDEN_OUT:-}"
 THEME="both"
 
 usage() {
-  sed -n '2,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  awk 'NR>1 && /^#/ { sub(/^# ?/, ""); print; next } NR>1 { exit }' "${BASH_SOURCE[0]}"
 }
 
 while [ "$#" -gt 0 ]; do
