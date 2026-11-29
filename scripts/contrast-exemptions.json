@@ -13,7 +13,7 @@
       "theme": "light",
       "color": "#8787ff",
       "text": "^[a-z]$",
-      "reason": "pane 按鍵提示的 hotkey 字元（[s]/[b] 等單字）由 CC Button 元件自繪，著色由 CC 淺色主題 own（#8787ff，256 量化 38;5;105，白底 3.03:1）。mod 的 seg color 只作用在 label 文字、進不到 hotkey 字元（金樣實測 @autopilot develop dd8129585：label 已隨 action 變 #0000ff，hotkey 字元仍 #8787ff）；Button API 無 hotkey 著色參數（doc/specs/codeforge-mod-ui.md §3）。同 cc-bottom-row-dark 類：CC 畫的、由 CC 主題自管（B116 實測定案，原歸因『走 ThemeKey remember』有誤——remember 淺色實測 8.59:1 及格）。"
+      "reason": "pane 按鍵提示的 hotkey 字元（[s]/[b] 等單字）由 CC Button 元件自繪，著色由 CC 淺色主題 own（#8787ff，256 量化 38;5;105，白底 3.03:1）。mod 的 seg color 只作用在 label 文字、進不到 hotkey 字元（金樣實測 @autopilot develop dd8129585：label 已隨 action 變 #0000ff，hotkey 字元仍 #8787ff）；Button API 無 hotkey 著色參數（doc/specs/codeforge-mod-ui.md §3）。同 cc-bottom-row-dark 類：CC 畫的、由 CC 主題自管（B116 實測定案，原歸因『走 ThemeKey remember』有誤——remember 淺色實測 8.59:1 及格）。到期：B120 自繪 keyhint 結構落地（雙主題 ≥4.5 腳本實測）就移除本豁免（PM 裁定 01M8M95K1，2026-11-30）。"
     }
   ]
 }
