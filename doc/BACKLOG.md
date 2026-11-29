@@ -2,7 +2,7 @@
 
 格式依 autopilot `references/backlog-entry.md`；一列一件，細節放在 Pointer 指的地方。自動派工從 Status=open 且 Trigger-Type=ready 的列取下一件。本檔由 `scripts/backlog-view.sh` 從 hippo 紀錄庫產生，不要手改。
 
-<!-- next-id: B104 -->
+<!-- next-id: B106 -->
 
 ### 兩個 dream 同時跑時 signal cursor 競態
 - **Id**: B1
@@ -258,7 +258,7 @@
 
 ### G36 第 1 階段 review 的後續（statusline 配額列）
 - **Id**: B39
-- **Status**: open
+- **Status**: done
 - **Since**: 2026-11-03
 - **Origin**: self
 - **Problem**: 配額列審查留下小項：權限檢查字面與計畫不一致、非 unix 不擋 symlink、黃色計算看資料不看畫面、提示被擠掉、窄 pane 寵物屬性列被截斷。
@@ -918,7 +918,7 @@
 
 ### 換版交付腳本化：rollout-bundle.sh 一鍵出標籤套件＋sha16＋驗證指令＋blob ref
 - **Id**: B102
-- **Status**: open
+- **Status**: done
 - **Origin**: self
 - **Problem**: 換版交付（package.sh 產出 → ELF 尾加標籤 → 重打包 → sha16/驗證指令 → fleet upload → 交付訊息）已兩次手動跑（B100 一次、80b2a93 一次，後者還踩了 blob ref 64 碼 hex 被 fleet 哨兵擋、要折成 16 碼×4 行）。標籤若與包內容不同步會誤導讀回。
 - **Impact**: 每次換版多花手動步驟與踩坑風險；readback 驗證字串可能與實際安裝物件不同源。
@@ -931,7 +931,7 @@
 
 ### 窄 pane 寵物分頁屬性列被截斷（G36 ⑤ 拆出）
 - **Id**: B103
-- **Status**: open
+- **Status**: done
 - **Since**: 2026-11-29
 - **Origin**: self
 - **Problem**: 窄 pane 下寵物分頁的屬性列被截斷（G36 第 1 階段四席審查後續、自 B39 第⑤項拆出；forge-stats 側）。
@@ -942,3 +942,31 @@
 - **Source**: G36 四席審查 g2（SHIP-AS-IS，f6baef59）→ B39（01M8J1YN5FKEE3TFJHZWK1SF2T 單上拆分留言）
 - **Pointer**: plugins/forge-stats（寵物分頁渲染）
 - **Context**: 先在 <=80 欄重現截斷位置再修；draw 變動過 doc/specs/forge-stats-ux-gate.md
+
+### side.ts 哨兵顯示的 golden 測試（B99 殘留債）
+- **Id**: B104
+- **Status**: open
+- **Since**: 2026-11-29
+- **Origin**: self
+- **Problem**: B99 把配額哨兵（>= 4102444800 一律當 unknown）在 Rust 與 pane 兩側讀點收斂，但 pane 側顯示路徑沒有 golden 測試釘住「哨兵值不顯示百分比、一律 unknown」；下次改顯示可能靜默回退。
+- **Impact**: 配額顯示誤讀的回歸偵測缺口；不擋使用。
+- **Trigger**: 下次動 forge-stats 用量顯示時處理
+- **Trigger-Type**: ready
+- **Effort**: S
+- **Source**: B99（單 01M8HJ1KXVDJAKQBCMQKGCXG36）收尾留言登记的殘留債
+- **Pointer**: plugins/forge-stats/tests（照 quota.test.tsx 先例）；語意見 doc/specs/codeforge-usage.md
+- **Context**: 驗收＝新測在 HEAD 綠、把 unknown 處理拿掉後紅（反向探針）；只動 tests/（必要時 side.ts 僅讀點）
+
+### rollout-bundle.sh 的 verify 指令按目標主機選 PATH（cargo 與 local/bin）
+- **Id**: B105
+- **Status**: open
+- **Since**: 2026-11-29
+- **Origin**: self
+- **Problem**: scripts/rollout-bundle.sh 產出的驗證指令寫死 ${CARGO_HOME:-$HOME/.cargo}/bin/codeforge；部分主機的 codeforge 裝在 ~/.local/bin，交付時要手改指令。
+- **Impact**: 每次換版交付多一步手改，容易貼錯路徑。
+- **Trigger**: 下次用 rollout-bundle.sh 交付時處理
+- **Trigger-Type**: ready
+- **Effort**: S
+- **Source**: B102（k39）審查備註，本輪登記
+- **Pointer**: scripts/rollout-bundle.sh（verify 行組版）；各主機安裝路徑清單在 hangar inventory
+- **Context**: 驗收＝rollout-bundle.test.sh 新增控制項綠（指定自訂目錄時 verify 行用該目錄）；既有 8 控制項不動；只動 scripts/rollout-bundle.sh(.test.sh)
