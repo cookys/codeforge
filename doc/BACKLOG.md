@@ -2,7 +2,7 @@
 
 格式依 autopilot `references/backlog-entry.md`；一列一件，細節放在 Pointer 指的地方。自動派工從 Status=open 且 Trigger-Type=ready 的列取下一件。本檔由 `scripts/backlog-view.sh` 從 hippo 紀錄庫產生，不要手改。
 
-<!-- next-id: B117 -->
+<!-- next-id: B119 -->
 
 ### 兩個 dream 同時跑時 signal cursor 競態
 - **Id**: B1
@@ -1116,3 +1116,29 @@
 - **Source**: B114 雙主題閘落地時的殘留（豁免條目 cc-remember-light 已寫明要收斂由本 repo 決定）
 - **Pointer**: scripts/contrast-exemptions.json 與 scripts/contrast-fixtures
 - **Context**: 驗收＝換一個淺色 ≥4.5 的 ThemeKey（候選 inert，深 0x6C798F／淺 0x6C798F）、雙主題金樣重採全綠、刪除豁免條目；反向探針：換回 remember 閘門紅。
+
+### 公開歷史髒 commit 債：475eed8 帶家目錄路徑進 origin（PM 裁定暫不改寫歷史）
+- **Id**: B117
+- **Status**: open
+- **Origin**: self
+- **Problem**: commit 475eed8（docs(knowledge)，已推公開 origin）把帶家目錄路徑（該機帳號名）的知識檔內容帶進了公開歷史。PM 裁定（fleet 01M8M1KBP2HNBXAD7FVNQ7BTBM，2026-11-29）：現在不改寫歷史、不開卡（帳號名稱非憑證）；810c302 已把檔內寫法改成 ~ 並防再犯，hippo 有同類先例（等下次大版本匯出或公開發布再一併開卡）。本列是這筆債的正式登記。
+- **Impact**: 公開歷史含機隊帳號名與路徑樣式。非憑證、低敏感，但公開可見，且同類洩漏（工作區閘掃不到 commit 內容）會一再發生，直到 pre-push 內容閘落地。
+- **Trigger**: parked
+- **Trigger-Type**: parked
+- **Effort**: S
+- **Source**: PM 裁定 01M8M1KBP2（2026-11-29）；引入 sha 475eed8、修正 sha 810c302
+- **Pointer**: .claude/knowledge/（該檔現況為 ~ 寫法）；pre-push 內容閘見 feat/push-content-guard
+- **Context**: 處置（歷史重寫 or 接受並記錄）到時開卡由操作員裁定，本列只登記債；帳號名稱本身不改為寫進任何新檔。
+
+### 對比金樣 dark 主題 #767676 文字列 13 處 FAIL（重採後回歸，非舊金樣行為）
+- **Id**: B118
+- **Status**: open
+- **Origin**: self
+- **Problem**: 金樣重採腳本首跑（feat/golden-reshoot scripts/contrast-golden.sh，2026-11-29）在 dark 主題抓到 13 個 FAIL run：row3 提示行與 row40 右側 strip（來源／QC／ϟ／tok/s chip）的次要文字 #767676 on #1e1e1e = 3.67:1，低於正文門檻 4.5。舊金樣 decide-dark.ansi 沒有這些 run（0 fail），所以對比閘之前都是綠的——是金樣覆蓋缺口，不是新引入的色。
+- **Impact**: 深色模式 strip 與提示行次要文字長期低於 AA；同類改動可以無聲溜過閘門。與已回報 PM 的淺色 remember #8787ff（B116）同類：色值經 ThemeKey 來自 CC 主題，選哪個 key 是我們的責任。
+- **Trigger**: ready
+- **Trigger-Type**: ready
+- **Effort**: S
+- **Source**: B115 金樣重採腳本首跑（chair 席暫存 ~/.tmp/b115-golden-run1，含 13 FAIL 清單）
+- **Pointer**: scripts/contrast-check.js、scripts/contrast-exemptions.json、mods/live strip 渲染（autopilot 端）
+- **Context**: 收斂路子同 B116：換 dark ≥4.5 的 ThemeKey（或屬 CC chrome 的走 cc-* 豁免＋寫明歸屬），換完用 scripts/contrast-golden.sh 重採雙主題金樣全綠才算收；反向探針：換回原 key 閘紅。
