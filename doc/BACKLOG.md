@@ -2,7 +2,7 @@
 
 格式依 autopilot `references/backlog-entry.md`；一列一件，細節放在 Pointer 指的地方。自動派工從 Status=open 且 Trigger-Type=ready 的列取下一件。本檔由 `scripts/backlog-view.sh` 從 hippo 紀錄庫產生，不要手改。
 
-<!-- next-id: B110 -->
+<!-- next-id: B114 -->
 
 ### 兩個 dream 同時跑時 signal cursor 競態
 - **Id**: B1
@@ -1026,3 +1026,60 @@
 - **Source**: B107 讀回順帶發現的對稱缺口（TS 有、Rust 無）
 - **Pointer**: src/usage/quota.rs:117（real_resets_at）；RESET_SENTINEL_S＝4_102_444_800；比對 plugins/forge-stats/tests/sentinel-display.test.tsx 的断言形態
 - **Context**: 驗收＝quota.rs test mod 加兩條：resets_at==RESET_SENTINEL_S 與 > 常數時 real_resets_at 回 None、正常值回 Some；反向探針拿掉 .then_some 折疊（改回 Some(resets_at)）測試必紅；cargo test quota 綠、check-all rc=0。
+
+### 第二輪全機哨兵讀回（ops 清單到位後跑 sentinel-removal-check）
+- **Id**: B110
+- **Status**: done
+- **Since**: 2026-11-29
+- **Origin**: self
+- **Problem**: B107 第一輪讀回只有 2/9 台有 git sha 證據；hangar ops 二輪讀回（單 01M8JTYH97A6KGZGHXHK1G7C1N，Oplog 0c5676d6＋0c01dc56）交件後已跑完第二輪，見 Result。
+- **Impact**: 判定已成立，8 天退場時鐘已起算（本單 close，退場執行另單 2026-12-07 後開）。
+- **Trigger**: event（hangar ops 單交件）
+- **Trigger-Type**: event
+- **Effort**: XS
+- **Source**: B107 交件
+- **Pointer**: scripts/sentinel-removal-check.sh；ops 單 01M8JTYH97A6KGZGHXHK1G7C1N；判定清單存本機 tmp/fd-work/b110/inv2.tsv（非 repo）
+- **Context**: 驗收＝收到清單後重跑腳本、判定貼 ops 單；HEAD 不含 d84bcb9 但有建置證據的台逐台寫依據再判；全綠當日在單上記「最早移除日＝當日＋8d」。
+- **Result**: （2026-11-29）: 部署 pin＝80b2a935（hangar 換版回報 dispatch 01M8J44XPN0「codeforge 80b2a935 換版…做完了」；d84bcb9 ⊆ 80b2a935 ANCESTRY OK）。13 帳號同一 binary（sha16 247d04629db80109，mtime 11-28 22:19:38Z–22:21Z；其中兩台為 hangar 本機補讀＋本席自讀）。sentinel-removal-check --expect 13 → 13/13 OK、exit 0。全綠日 2026-11-29，最早移除日 **2026-12-07**。各台 checkout HEAD（3b9eba503／本機 c3330d8）為舊 checkout，僅 evidence 不作 pin（HEAD≠部署契約）。退場執行＝拿掉兩側 reader 防線＋golden 退場，另單 12-07 後開。
+
+### 讀回清單列契約入 spec（欄位、unknown 來源、HEAD≠部署的證據列）
+- **Id**: B111
+- **Status**: open
+- **Since**: 2026-11-29
+- **Origin**: self
+- **Problem**: 哨兵退場讀回的清單格式（host TAB git_sha、unknown 如何標、HEAD 與實際部署版本不一致時附什麼證據）目前只活在 fleet 單與本席手上的 inv.tsv；B107 ops 單要求每列附 HEAD＋執行檔 sha16/mtime 兩個值，判讀依據無檔可循，下一次讀回（第二輪、8 天後退場輪）格式會漂移。
+- **Impact**: hangar ops 或之後接手的席交錯格式→判讀靠猜，誤判「全綠」＝提前拆防線（舊機哨兵值被當真數顯示）。
+- **Trigger**: ready
+- **Trigger-Type**: ready
+- **Effort**: XS
+- **Source**: B107 第一輪讀回流程
+- **Pointer**: doc/specs/codeforge-usage.md（哨兵退場條件小節）；scripts/sentinel-removal-check.sh 頭部契約；單 01M8JT6M5CPWYV36T90DXEZ995
+- **Context**: 驗收＝退場小節增「讀回清單列契約」：欄位（host、git_sha 或 unknown、可選 HEAD≠部署時的建置證據列）、unknown 的合法來源（binary-only 或無記錄）、全綠日＝起算日；腳本頭部註解與 spec 互指；doc-drift rc=0。
+
+### 哨兵防線退場執行（兩側 reader＋goldens，2026-12-07 起）
+- **Id**: B112
+- **Status**: open
+- **Since**: 2026-11-29
+- **Origin**: self
+- **Problem**: 配額哨兵 8 天相容防線（Rust 讀側折疊 unknown ＋ pane/side.ts 顯示防線＋對應 goldens）按 B110 判定最早可於 2026-12-07 移除；不撤＝兩側各背一條不會再觸發的死分支與測試。
+- **Impact**: reader 契約長期多一條永不觸發的分支，goldens 背舊語意。
+- **Trigger**: event（2026-12-07 起可動；屆時先重跑 sentinel-removal-check 確認仍全綠）
+- **Trigger-Type**: event
+- **Effort**: S
+- **Source**: B110 Result（全綠日 2026-11-29，最早移除日 2026-12-07）
+- **Pointer**: scripts/sentinel-removal-check.sh；doc/specs/codeforge-usage.md「退場條件」；B110 紀錄
+- **Context**: 驗收＝兩側防線與對應 golden 一併移除、check-all 綠、退場 commit 引用本單；移除前重跑檢查確認無新 unknown／FAIL；任一讀回轉紅當日不算，顺延。
+
+### 讀回證據列逐台 mtime 釘齊（hangar 全碼 TSV 到位後）
+- **Id**: B113
+- **Status**: open
+- **Since**: 2026-11-29
+- **Origin**: self
+- **Problem**: B110 第二輪判定用的證據列 mtime 目前記的是批次範圍（11-28 22:19:38Z–22:21Z），hangar ops 全碼 TSV（blob ref 前 16 碼 c9191d8fefce72f0，全碼待補）有逐台確切值；證據列不逐台釘齊，日後查「該台何時換到 80b2a935 建置」只能靠範圍推。
+- **Impact**: 退場前若有任何一台讀回轉紅，無法精確比對換版時刻；契約證據列完整性欠一格。
+- **Trigger**: ready（hangar 補全碼 blob ref 後即可做；拿到就能跑，不用等 12-07）
+- **Trigger-Type**: ready
+- **Effort**: XS
+- **Source**: B110 Result／hangar 讀回單 01M8JTYH97A6KGZGHXHK1G7C1N
+- **Pointer**: 本機 tmp/fd-work/b110/inv2.tsv（證據列格式見 doc/specs/codeforge-usage.md「讀回清單列契約」）；blob fetch 後用 sha256 核對
+- **Context**: 驗收＝13 列 mtime 全部換成逐台 ISO8601 確切值、在 ops 單回帖貼對照一行；binary sha16 欄不動（判定欄僅在證據列）。
