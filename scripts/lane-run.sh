@@ -15,7 +15,8 @@ usage() {
 Usage: lane-run.sh [--scratch DIR] <command> [arguments]
   mods-test <worktree>
   gate <checkout> <out-dir> [--v76|--v75]   (default: --v76)
-  dispatch <brief-file> --branch B --base BASE [--timeout 50m]
+  dispatch <brief-file> --branch B --base BASE [--timeout 50m] [--fleet-task ID]
+      (ID is the fleet task the dispatcher must cite; AUTOPILOT_FLEET_TASK also works)
   result <dispatch-json>
 CODEFORGE_LANE_SCRATCH takes precedence over --scratch (required except for result).
 Worktree, checkout, out-dir and brief paths are relative to scratch; result paths
@@ -35,6 +36,7 @@ repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 scratch() {
   S=${CODEFORGE_LANE_SCRATCH:-$1}
   [[ -n "$S" ]] || die 'set CODEFORGE_LANE_SCRATCH or pass --scratch DIR'
+  mkdir -p "$S"
   cd -- "$S"
   S=$PWD
   mkdir -p "$S/lane-run"
@@ -69,18 +71,19 @@ gate() {
 }
 
 dispatch() {
-  local brief=$1 branch='' base='' timeout=50m rc=0 summary_rc=0
+  local brief=$1 branch='' base='' timeout=50m fleet_task=${AUTOPILOT_FLEET_TASK:-} rc=0 summary_rc=0
   local dispatcher=${CODEFORGE_LANE_DISPATCH:-dispatch-hetero.sh}
   local json=$S/lane-run/dispatch.json log=$S/lane-run/dispatch.log
   shift
   while (($#)); do
     case "$1" in
-      --branch|--base|--timeout)
+      --branch|--base|--timeout|--fleet-task)
         (($# >= 2)) && [[ -n "$2" && "$2" != --* ]] || die "$1 requires a value"
         case "$1" in
           --branch) branch=$2 ;;
           --base) base=$2 ;;
           --timeout) timeout=$2 ;;
+          --fleet-task) fleet_task=$2 ;;
         esac
         shift 2
         ;;
@@ -96,6 +99,8 @@ dispatch() {
   dispatcher=$(readlink -f -- "$dispatcher")
   (
     cd -- "$repo" || exit
+    # dispatch-hetero refuses a brief without a Fleet-Task: pass the seat's task id through the env it reads.
+    [[ -z "$fleet_task" ]] || export AUTOPILOT_FLEET_TASK="$fleet_task"
     bash "$dispatcher" --no-campaign --no-verify-tip --runner codex --model gpt-6.1-sol --effort high \
       --prompt-file "$brief" --branch "$branch" --base "$base" --timeout "$timeout"
   ) </dev/null >"$json" 2>"$log" || rc=$?
