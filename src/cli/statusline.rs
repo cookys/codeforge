@@ -900,25 +900,31 @@ enum Bar {
 
 /// Every colour the line draws: (role, dark, light, bar). Same-hue families: model amber, branch
 /// and low bar green, cwd teal, ahead/behind blue, bar green/amber/red, update amber.
-/// LIGHT values sit ON the xterm 6x6x6 cube (0/95/135/175/215/255 per channel): the real CC
-/// quantises truecolour to 256 aggressively (measured in a 2026-11-29 light capture: 0x8A5A00
-/// drew as #AF8700 = 3.34:1, off the bar), so a light value off the cube is not the colour the
-/// user sees. On-cube values survive quantisation unchanged.
+/// The real CC statusline renderer rewrites truecolour to 256 before drawing, per channel
+/// `round(v/51)` → cube level, drawn as the xterm value of that level (0/95/135/175/215/255);
+/// all-equal channels instead go to the grey ramp `8+10·round((v-8)/10)` (measured in the
+/// 2026-11-29 captures: 0x875F00 drew as #AF8700 = 3.34:1, while 118/138 greys drew exact).
+/// So a light value is not the colour the user sees unless it survives: emit 51·level (0x00/33/
+/// 66/99/cc/ff) and the drawn colour is exactly the intended xterm cube colour; greys must sit on
+/// the ramp (…, 0x6C, 0x76, 0x8A, …) or equal a cube channel value that rounds back to itself
+/// (0xAF does, 0x87 and 0x5F do not).
 const THEME_ROLES: [(&str, Rgb, Rgb, Bar); 14] = [
-    ("DELIM", DELIM, (0x8A, 0x8A, 0x8A), Bar::Dim),
-    ("DELIM_DIM", DELIM_DIM, (0x8A, 0x8A, 0x8A), Bar::Dim),
-    ("AHEAD_BEHIND", AHEAD_BEHIND, (0x00, 0x5F, 0xAF), Bar::Text),
-    ("MODEL_C", MODEL_C, (0x87, 0x5F, 0x00), Bar::Text),
-    ("CWD_C", CWD_C, (0x00, 0x5F, 0x5F), Bar::Text),
-    ("BRANCH_C", BRANCH_C, (0x00, 0x5F, 0x00), Bar::Text),
-    ("BAR_LOW", BAR_LOW, (0x00, 0x5F, 0x00), Bar::Text),
-    ("BAR_MID", BAR_MID, (0x87, 0x5F, 0x00), Bar::Text),
+    // The three roles sharing dark 0x6C share one light value (light_of maps by dark): 0x76 not
+    // 0x8A, because the version chip is drawn in DELIM and the gate judges it as text (4.5).
+    ("DELIM", DELIM, (0x76, 0x76, 0x76), Bar::Dim),
+    ("DELIM_DIM", DELIM_DIM, (0x76, 0x76, 0x76), Bar::Dim),
+    ("AHEAD_BEHIND", AHEAD_BEHIND, (0x00, 0x33, 0x99), Bar::Text),
+    ("MODEL_C", MODEL_C, (0x66, 0x33, 0x00), Bar::Text),
+    ("CWD_C", CWD_C, (0x00, 0x33, 0x33), Bar::Text),
+    ("BRANCH_C", BRANCH_C, (0x00, 0x33, 0x00), Bar::Text),
+    ("BAR_LOW", BAR_LOW, (0x00, 0x33, 0x00), Bar::Text),
+    ("BAR_MID", BAR_MID, (0x66, 0x33, 0x00), Bar::Text),
     ("BAR_HIGH", BAR_HIGH, (0xAF, 0x00, 0x00), Bar::Text),
-    ("BAR_EMPTY", BAR_EMPTY, (0x8A, 0x8A, 0x8A), Bar::Dim),
+    ("BAR_EMPTY", BAR_EMPTY, (0x76, 0x76, 0x76), Bar::Dim),
     ("BAR_LBL", BAR_LBL, (0x76, 0x76, 0x76), Bar::Dim),
     ("REMAIN", REMAIN, (0x4A, 0x4A, 0x4A), Bar::Text),
     ("STAT_VAL", STAT_VAL, (0x4A, 0x4A, 0x4A), Bar::Text),
-    ("UPDATE_C", UPDATE_C, (0x87, 0x5F, 0x00), Bar::Text),
+    ("UPDATE_C", UPDATE_C, (0x66, 0x33, 0x00), Bar::Text),
 ];
 
 /// Theme, first match wins (PM 01M88BD7K5): `CODEFORGE_THEME` = light|dark (the settings switch,
@@ -3046,8 +3052,10 @@ mod theme_tests {
     fn apply_theme_recolours_plain_and_bold_codes_and_keeps_text() {
         let line = format!("{}{}", tc("a", MODEL_C), tc_bold("b", DELIM));
         let light = apply_theme(&line, Theme::Light);
-        assert!(light.contains("38;2;135;95;0m"), "{light:?}");
-        assert!(light.contains("38;2;138;138;138m"), "{light:?}");
+        // Light values are quantiser-native 51-multiples / grey-ramp steps (see THEME_ROLES):
+        // CC's round(v/51) draws exactly #875F00 and #767676 from these.
+        assert!(light.contains("38;2;102;51;0m"), "{light:?}");
+        assert!(light.contains("38;2;118;118;118m"), "{light:?}");
         assert_eq!(strip(&light), "ab");
         assert_eq!(apply_theme(&line, Theme::Dark), line);
     }

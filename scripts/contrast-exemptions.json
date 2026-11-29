@@ -7,6 +7,13 @@
       "color": "#6c6c6c",
       "text": "v[0-9]+\\.[0-9]+\\.[0-9]+",
       "reason": "CC 自有 chrome：pane 框以外的底部狀態列（含版本號 v2.1.332 灰字，256 量化後 #6c6c6c，3.17:1）。不是 codeforge/pane 的代碼，由 CC 主題自管。"
+    },
+    {
+      "id": "cc-remember-light",
+      "theme": "light",
+      "color": "#8787ff",
+      "text": "^[a-z]$",
+      "reason": "pane 按鍵提示（[s]/[b] 等單字）走 mods/live 語意 ThemeKey 'remember'（SegOpts.color 只開放 9 個 ThemeKey，無任意 RGB；mods/tux/palette.ts action:\"remember\"）。#8787ff 是 CC 淺色主題對 remember 的配色（實測 3.03:1），色值屬 CC 主題、非 pane 程式碼；要收斂由 autopilot 改選 key（已回報 PM）。"
     }
   ]
 }
