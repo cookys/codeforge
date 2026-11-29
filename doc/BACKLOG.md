@@ -959,7 +959,7 @@
 
 ### rollout-bundle.sh 的 verify 指令按目標主機選 PATH（cargo 與 local/bin）
 - **Id**: B105
-- **Status**: open
+- **Status**: done
 - **Since**: 2026-11-29
 - **Origin**: self
 - **Problem**: scripts/rollout-bundle.sh 產出的驗證指令寫死 ${CARGO_HOME:-$HOME/.cargo}/bin/codeforge；部分主機的 codeforge 裝在 ~/.local/bin，交付時要手改指令。
