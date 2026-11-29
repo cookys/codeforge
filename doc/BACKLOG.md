@@ -2,7 +2,7 @@
 
 格式依 autopilot `references/backlog-entry.md`；一列一件，細節放在 Pointer 指的地方。自動派工從 Status=open 且 Trigger-Type=ready 的列取下一件。本檔由 `scripts/backlog-view.sh` 從 hippo 紀錄庫產生，不要手改。
 
-<!-- next-id: B109 -->
+<!-- next-id: B110 -->
 
 ### 兩個 dream 同時跑時 signal cursor 競態
 - **Id**: B1
@@ -987,7 +987,7 @@
 
 ### 全機哨兵退場讀回：向 hangar 取 host×部署 sha 清單跑 sentinel-removal-check
 - **Id**: B107
-- **Status**: open
+- **Status**: done
 - **Since**: 2026-11-29
 - **Origin**: self
 - **Problem**: 8 天哨兵防線的退場條件是「各台都升級到含 B88 修復（d84bcb9）的 build」；各台部署 pin 的 git sha 只有 hangar 知道，尚未做正式讀回，防線拿不掉。
@@ -1012,3 +1012,17 @@
 - **Source**: B106 交件收尾
 - **Pointer**: doc/specs/codeforge-usage.md；scripts/sentinel-removal-check.sh；threshold=d84bcb9
 - **Context**: 驗收＝spec 增「哨兵退場條件」小節：threshold commit、檢查腳本用法與 exit 語意、兩側防線本體位置（plugins/forge-stats/hooks/model.ts 與 src/quota 讀側）、8 天起算＝全機讀回全綠之日
+
+### Rust 讀側 real_resets_at 補哨兵直測（>=SENTINEL 折 None 無回歸測試）
+- **Id**: B109
+- **Status**: open
+- **Since**: 2026-11-29
+- **Origin**: self
+- **Problem**: 哨兵退場的發射端修復（B88/d84bcb9）之後，Rust 讀側 `real_resets_at`（src/usage/quota.rs:117，`(resets_at < RESET_SENTINEL_S).then_some(..)`）是把 >=4102444800 折成 None 的單一真相源，卻無直接單元測試；quota.rs 的 test mod 只測 merge／identity，沒餵 sentinel 值斷言回 None。TS 側已有 sentinel-display.test.tsx／side.test.ts 覆蓋，Rust 側是對稱缺口。
+- **Impact**: 之後重构 quota.rs 或改 threshold 常數時，誤動這層折疊不會被測到，舊版主機寫的哨兵值會被當真數顯示（重置時間顯示 2100 年）。
+- **Trigger**: ready
+- **Trigger-Type**: ready
+- **Effort**: XS
+- **Source**: B107 讀回順帶發現的對稱缺口（TS 有、Rust 無）
+- **Pointer**: src/usage/quota.rs:117（real_resets_at）；RESET_SENTINEL_S＝4_102_444_800；比對 plugins/forge-stats/tests/sentinel-display.test.tsx 的断言形態
+- **Context**: 驗收＝quota.rs test mod 加兩條：resets_at==RESET_SENTINEL_S 與 > 常數時 real_resets_at 回 None、正常值回 Some；反向探針拿掉 .then_some 折疊（改回 Some(resets_at)）測試必紅；cargo test quota 綠、check-all rc=0。
