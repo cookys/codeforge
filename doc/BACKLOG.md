@@ -2,7 +2,7 @@
 
 格式依 autopilot `references/backlog-entry.md`；一列一件，細節放在 Pointer 指的地方。自動派工從 Status=open 且 Trigger-Type=ready 的列取下一件。本檔由 `scripts/backlog-view.sh` 從 hippo 紀錄庫產生，不要手改。
 
-<!-- next-id: B120 -->
+<!-- next-id: B121 -->
 
 ### 兩個 dream 同時跑時 signal cursor 競態
 - **Id**: B1
@@ -1108,14 +1108,14 @@
 - **Id**: B116
 - **Status**: open
 - **Origin**: self
-- **Problem**: pane 按鍵提示（[s]/[b] 等單字）走語意 ThemeKey remember，CC 淺色主題把它配成 #8787ff（對比 3.03:1），只能靠對比閘的豁免清單放行。色值是 CC 主題的、不是我們的，但選哪個 key 是我們的事。
-- **Impact**: 淺色模式按鍵提示長期低於正文門檻，豁免清單越長越没人看；操作員可能看不清可按键。
+- **Problem**: 淺色模式待決頁的單字 hotkey（[s]/[b] 等）對比不及格，只能靠對比閘的豁免條目 cc-remember-light 放行。實測定案：該字元由 CC Button 元件自繪（#8787ff，3.03:1），色值與著色權都屬 CC 主題。
+- **Impact**: 豁免清單越長越沒人看；操作員可能看不清可選鍵。
 - **Trigger**: ready
 - **Trigger-Type**: ready
 - **Effort**: S
-- **Source**: B114 雙主題閘落地時的殘留（豁免條目 cc-remember-light 已寫明要收斂由本 repo 決定）
-- **Pointer**: scripts/contrast-exemptions.json 與 scripts/contrast-fixtures
-- **Context**: 驗收＝換一個淺色 ≥4.5 的 ThemeKey（候選 inert，深 0x6C798F／淺 0x6C798F）、雙主題金樣重採全綠、刪除豁免條目；反向探針：換回 remember 閘門紅。
+- **Source**: B114 雙主題閘落地時的殘留；本票原前提（換 ThemeKey 可撤豁免）已證偽（見 Context）
+- **Pointer**: scripts/contrast-exemptions.json（豁免條目）、doc/specs/codeforge-mod-ui.md §3（Button 能力邊界）
+- **Context**: 機制定案（真 CC light 209x49 金樣，@autopilot develop dd8129585）：hotkey 字元固定 38;5;105，mod 的 seg color 只到得到 label 文字（label 已實測隨 action 變藍）；Button API 無 hotkey 著色參數；原候選鍵 inert 不存在（已證，細節見 fleet 單 01M8M0W890JZPG29QQD4EKFSS1 對應討論單 01M8M0Z5GFMGE9N6YY5KS3J5SA）；remember 本身淺色實測 8.59 及格。故本票收斂改為二擇一（待 PM 裁定）：A. 保留豁免、歸因改正為 CC chrome（同 cc-bottom-row-dark 類）後結案；B. 併入 keyhint 重構新列一併處理。
 
 ### 公開歷史髒 commit 債：475eed8 帶家目錄路徑進 origin（PM 裁定暫不改寫歷史）
 - **Id**: B117
@@ -1155,3 +1155,16 @@
 - **Source**: capacity fleet 訊息 01M8M7X2814RMXY6WZ7Y7D5HM1（2026-11-30，引 PM 裁定 B）；背景列：develop 99af473（grokbot row）、e144c3c（trinity pct import＋本機 15 分 timer）
 - **Pointer**: capacity 的 docs/pool-registry.json（excluded 列與 note）；本 repo scripts/trinity-import/（既有 trinity pct 匯入路徑）、usage export 餵料鏈（capacity 消費本 repo 輸出之處）
 - **Context**: capacity 已表明不改資料來源、不碰 grok 帳號憑證。trinity 那列多半是把既有匯入結果露進 capacity 的消費鏈即可；grok-cli (alias 2) 要先查明用量可從哪個可得介面讀取（CLI 自帶統計或其他本機可得來源），介面確認先和 capacity 對好再動工。驗收＝capacity 兩列回到 collecting、hourly-check 不再 undeclared。
+
+### 待決頁按鍵提示改為「空白鍵:送出・j/k:選卡片・其餘鍵:選答案」，連同選答機制一起重構
+- **Id**: B120
+- **Status**: open
+- **Origin**: pm
+- **Problem**: 操作員裁定（經 PM 轉呈，訊息 01M8M8EVGR91VYNPHJD307AZNJ，2026-11-30）：待決頁按鍵提示文字改為「空白鍵:送出・j/k:選卡片・其余鍵:選答案」，並建議連同選答機制一起改；操作員傾向直接重構，不做過渡性小修。
+- **Impact**: 現行按鍵提示文字與操作員要的使用方式不符；且 hotkey 字元著色屬 CC Button 自繪、mod 改不動（B116 實測定案），要消除對比豁免需走自繪文字＋零尺寸 Button 收鍵的結構，適合在本重構一併處理。
+- **Trigger**: ready
+- **Trigger-Type**: ready
+- **Effort**: L
+- **Source**: 操作員裁定經 PM 轉呈（fleet 訊息 01M8M8EVGR91VYNPHJD307AZNJ）
+- **Pointer**: 實作在 autopilot repo mods/live（decide/pane）；規格與驗收在本 repo
+- **Context**: 畫面改動以 ux-v7／v7.4 為底，先讀 doc/design/pane-design-language.md 操作員固定準則 R1–R7；交件逐頁與設計稿並排（PM 01M7WKQJ）。develop 現況已有 prompt.help 與操作員手改的 pane 按鍵提示（PM 訊息同前）。相關：B116（hotkey 著色機制結論、豁免去留的連動案）。
