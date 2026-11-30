@@ -5,6 +5,8 @@
 | Date | Category | Title | File |
 |------|----------|-------|------|
 | 2026-11-30 | env | lane-run 派工兩個隱藏前提：`CODEFORGE_LANE_DISPATCH` 要指到 dispatch-hetero.sh；data-class 閘只認 brief **行首** `Lane: <註冊slug>`（管線式標頭不 match＝fail-closed private＝拒 codex）；發前用 data-class-policy.js check-lane 預檢 | `environment.md` |
+| 2026-11-30 | env | hippo close/show 只認 ULID 或 ≥6 碼短 id（`B63` 別名被拒，短 id 看 `hippo list` 行首）；交付驗收最後一步＝關紀錄列＋`backlog-view.sh` 重生 view＋.hippo 同批 commit，否則 courier dry-run 反覆催 | `environment.md` |
+| 2026-11-30 | env | check-test-outcome 預設評腳本所在 repo（跨 repo 必帶 `--root`）；range 含未被套件引用的資料檔（.hippo jsonl）→ `unjudged_full` 不寫 qc 節點＝以 pre-push 全量 check-all 綠為證據手推 stage-advance＋decision-ledger 記偏離 | `environment.md` |
 | 2026-11-30 | harness | CC 作用中主題落在 `~/.claude/settings.json` top-level `"theme"`（`.claude.json` 是 legacy、啟動遷移會跟 mod 第一 tick 賽跑→拍片直接 seed settings.json）；公開金樣卡面走 PATH shim 餵合成卡（hub feed 不吃沙箱隔離）；mod 別對每 tick 已讀的檔開第二讀者（讀次被帳號測試點名、節流是治標） | `harness-patterns.md` |
 | 2026-11-29 | harness | CC statusline 把真彩前景按 round(v/51) 重寫成 xterm cube（非 nearest！94→136）；只發 51 倍數才畫得準；真主題拍片走沙箱 HOME，`--settings theme` 無效（落檔處 11-30 更正為 settings.json，見上一列） | `harness-patterns.md` |
 | 2026-11-29 | env | lane-run dispatch 只認 --branch/--base/--timeout，多傳 --runner 秒敗 rc=2（引擎已寫死 codex gpt-6.1-sol high）；背景包裝別用 `; echo` 吃 exit 碼 | `environment.md` |

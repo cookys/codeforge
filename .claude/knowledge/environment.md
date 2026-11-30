@@ -197,3 +197,17 @@ git -c user.name=<名稱> -c user.email=<公司信箱> commit -m "..."
 **Solution**: ① 派工前 `export CODEFORGE_LANE_DISPATCH=~/projects/autopilot/scripts/dispatch-hetero.sh`。② brief 第 2 行獨立寫 `Lane: codeforge`。已註冊且准 openai 家族的 lane：codeforge/autopilot/fleet/hangar/hippo/alfred/lab（internal）、*-glm（internal local GLM）；308＝private Claude-only。派工前預檢（秒回、免等派工秒死）：`node ~/projects/autopilot/scripts/lib/data-class-policy.js check-lane --prompt-file <brief> --engine gpt-6.1-sol` rc=0 才發。
 **When this fires**: 首次在本機用 lane-run/dispatch-hetero 派 non-Claude 引擎、把 brief 標頭改成單行管線式、或換自創 lane slug 時。
 **Related**: 上條「lane-run dispatch 只認三個旗標」；memory [[dispatch-hetero-and-gate-gotchas]]
+
+## hippo close 要 ULID/短 id 不是顯示別名；交付結單要同批重生成 view
+**Date**: 2026-11-30 | **Context**: B63/B115 backlog 對帳（courier dry-run 一直再 ping）
+**Problem**: `hippo show B63`／`close B63` 被拒——"neither a ULID nor an id suffix of at least 6 characters"（view 裡的 `B63` 是顯示別名，不是紀錄 id）。另一面：交付完成沒關紀錄列，ready 列會一直掛著，courier 的 backlog dry-run 每輪都再催，下一個人誤會還沒開工（B63、B115 都是「早做完沒關單」）。
+**Solution**: `hippo close <8 碼短 id> done`（短 id 在 `hippo list` 每行行首；第二參數 done|cancelled|superseded|archived，`--replace` 修誤關）。關完必跑 `bash scripts/backlog-view.sh` 重生 doc/BACKLOG.md，`.hippo/ops/*.jsonl` op log 與 view 同批 commit（check-all 擋 view 手改）。把「關列＋重生 view」當成驗收最後一步，不是事後維護。
+**When this fires**: hippo show/close 拒絕 `Bxx` 別名、或 backlog dry-run 對同一列反覆催時。
+**Related**: 11-28/11-29 hippo 補遺條；memory [[fleet-task-result-affected-format]]
+
+## check-test-outcome 跨 repo 要 --root；含未被套件引用的資料檔時 unjudged_full 不判
+**Date**: 2026-11-30 | **Context**: dev-flow 收尾（寫 qc-gate 節點）
+**Problem**: ① `check-test-outcome.js --range base..head` 的預設評量 repo 是**腳本所在 repo**（autopilot），對 codeforge 的 sha 會 rev-parse unknown revision（verdict=checker_error，exit 2）。② 加 `--root <codeforge>` 後，range 若含任何測試套件都不引用的改動（`.hippo/ops/*.jsonl`），selector 回 `unjudged_full`：selected=0、不給 verdict（"whole suite stays a pre-merge duty"），qc 節點不寫、walk 卡 qc-gate。
+**Solution**: 跨 repo 必帶 `--root <目標 repo>`（head 要是該 repo 乾淨 HEAD 才原地跑，否則 detach worktree）。unjudged_full 不是紅，是「無法判定」：先讓 tip 過全量 check-all（codeforge push 的 pre-push 閘本身就跑整套 check-all，綠輸出即證據），再手動 `stage-advance --to qc-gate`／`--to finish`，並用 decision-ledger 記偏離（哪幾個節點手推、憑什麼證據）。
+**When this fires**: 跨 repo（codeforge 工作、AP 工具收尾）session 寫 qc-gate 節點，或 range 含 .hippo／資料檔時。
+**Related**: memory [[dispatch-hetero-and-gate-gotchas]]
