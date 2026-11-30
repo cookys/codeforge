@@ -32,6 +32,7 @@
 3. 移除豁免 `cc-button-hotkey-light`（`scripts/contrast-exemptions.json` 到期條件即本列落地，PM 01M8M95K1）。
 4. 鍵表回歸：keys.ts 路由表測試（空白/j/k/其餘字母、textMode 空白、移除鍵 no-op）＋R6 pickKeys 測試不破。
 5. 交件逐頁與設計稿並排（PM 01M7WKQJ），依本頁 §1 表逐鍵核。
+6. 範圍註記：wide v5 金樣不在 B120 範圍（PM 裁定 01M8N7WWHSZ，2026-11-30）——對比結案鏈只看 §3.1 的 209x49 雙主題與 80x12 dark。
 
 ## 4. 待 PM 裁定（附建議）
 
