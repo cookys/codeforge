@@ -110,6 +110,7 @@ step "quota strings parity (en.yaml mirror section <-> strings.ts, scripts/quota
 
 step "contrast gate (real-theme ANSI goldens: 文字≥4.5, 非文字UI≥3.0, 規則線豁免, CC chrome 依 id+理由豁免)"
 ./scripts/check-contrast.test.sh
+./scripts/contrast-golden.test.sh
 ./scripts/check-contrast.sh
 
 step "private-leaks (hashed denylist + email allowlist, public tree)"

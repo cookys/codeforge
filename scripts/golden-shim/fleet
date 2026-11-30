@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+decision=0
+list=0
+for arg in "$@"; do
+  [ "$arg" != decision ] || decision=1
+  [ "$arg" != list ] || list=1
+done
+if [ "$decision" = 1 ] && [ "$list" = 1 ]; then
+  cat "$(dirname "$0")/cards-seed.json"
+else
+  exec "$GOLDEN_REAL_FLEET" "$@"
+fi
