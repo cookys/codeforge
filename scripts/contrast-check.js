@@ -176,6 +176,7 @@ const exemptMatch = (doc, theme, fg, text) => {
 const judge = (content, themeName, exemptDoc) => {
   const theme = THEMES[themeName]
   const fails = []
+  const rows = []
   const used = new Set()
   let judged = 0, exempted = 0
   for (const [row, line] of content.split('\n').entries()) {
@@ -195,12 +196,13 @@ const judge = (content, themeName, exemptDoc) => {
       if (ex) { used.add(ex.id); exempted++; continue }
       judged++
       const r = minRatio(fg, fgQ, bg, bgQ)
+      rows.push({ row: row + 1, cls, fg: hex(fg), bg: hex(bg), ratio: r, need, sample: run.text.slice(0, 24) })
       if (r < need) {
         fails.push({ row: row + 1, cls, fg: hex(fg), bg: hex(bg), ratio: r, need, sample: run.text.slice(0, 24) })
       }
     }
   }
-  return { theme: themeName, judged, exempted, used: [...used], fails }
+  return { theme: themeName, judged, exempted, used: [...used], fails, rows }
 }
 
 const sample = (s) => JSON.stringify(s.replace(/\s+/g, ' ').trim().slice(0, 24))
@@ -208,7 +210,8 @@ const sample = (s) => JSON.stringify(s.replace(/\s+/g, ' ').trim().slice(0, 24))
 const main = () => {
   const args = process.argv.slice(2)
   const selfTest = args.includes('--self-test')
-  const argsRest = args.filter(a => a !== '--self-test')
+  const rowsFlag = args.includes('--rows') // per-row contrast values (B120: PM 01M8N7WWHSZ wants every row's ratio attached)
+  const argsRest = args.filter(a => a !== '--self-test' && a !== '--rows')
   let exemptPath = null
   const files = []
   for (let i = 0; i < argsRest.length; i++) {
@@ -255,6 +258,11 @@ const main = () => {
     console.log(`contrast-check: ${file} [theme=${themeName}, bg ${hex(theme.bg)} true / ${hex(quantized(theme.bg, false))} 256]`)
     for (const f of r.fails) {
       console.log(`  FAIL row=${f.row} class=${f.cls === 'text' ? '文字' : '非文字UI'} fg=${f.fg} bg=${f.bg} ratio=${f.ratio.toFixed(2)} need=${f.need} text=${sample(f.sample)}`)
+    }
+    if (rowsFlag) {
+      for (const w of r.rows) {
+        console.log(`  ROW row=${w.row} class=${w.cls === 'text' ? '文字' : '非文字UI'} fg=${w.fg} bg=${w.bg} ratio=${w.ratio.toFixed(2)} need=${w.need} text=${sample(w.sample)}`)
+      }
     }
     for (const id of r.used) console.log(`  EXEMPT id=${id} reason=${exemptDoc.exemptions.find(e => e.id === id).reason}`)
     if (r.fails.length > 0) {
