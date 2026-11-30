@@ -1,13 +1,7 @@
 #!/usr/bin/env bash
 # Re-entrant dual-theme golden capture script for real Claude Code contrast checks.
 #
-# What the capture reads: the pane pulls live state from the operator's own store —
-# $HOME/.autopilot/live-pointer.json selects the live base, durable cards come from
-# <git-common-dir>/autopilot/decisions/*.json, and AUTOPILOT_STATE_DIR only redirects the
-# drafts file. So a fresh golden embeds whatever cards/fleet counts are live at capture
-# time: review the ANSI before promoting it over scripts/contrast-fixtures/ (origin is a
-# PUBLIC repo), and expect the content to differ between runs. With no cards the page
-# still renders its three-column empty state (width-driven), so the run stays meaningful.
+# Captures use sandbox state and synthetic decision cards.
 #
 # Dependencies:
 #   - tmux (required for headless 209x49 pane capture; a real terminal is not required)
@@ -30,6 +24,7 @@ AUTOPILOT_CHECKOUT="${AUTOPILOT_CHECKOUT:-${HOME}/projects/autopilot}"
 CODEFORGE_BIN="${CODEFORGE_BIN:-${REPO_ROOT}/target/debug/codeforge}"
 OUT_DIR="${GOLDEN_OUT:-}"
 THEME="both"
+DETERMINISM=0
 
 usage() {
   awk 'NR>1 && /^#/ { sub(/^# ?/, ""); print; next } NR>1 { exit }' "${BASH_SOURCE[0]}"
@@ -46,6 +41,10 @@ while [ "$#" -gt 0 ]; do
       [ "$#" -ge 2 ] || { echo "error: --theme requires dark|light|both" >&2; exit 2; }
       THEME="$2"
       shift 2
+      ;;
+    --determinism)
+      DETERMINISM=1
+      shift
       ;;
     -h|--help)
       usage
@@ -99,6 +98,10 @@ else
   mkdir -p "$OUT_DIR"
 fi
 
+GOLDEN_REAL_FLEET="$(command -v fleet)" || { echo "error: fleet is required" >&2; exit 1; }
+GOLDEN_REAL_FLEET="$(realpath "$GOLDEN_REAL_FLEET")"
+export GOLDEN_REAL_FLEET
+
 WORK_DIR="$(mktemp -d)"
 ACTIVE_SESS=""
 
@@ -120,17 +123,13 @@ ln -sf "$CODEFORGE_BIN" "${STUBBIN}/codeforge"
 write_sandbox_home() {
   local theme="$1"
   local sandbox_home="${WORK_DIR}/home-${theme}"
-  local theme_line=""
-  mkdir -p "$sandbox_home"
-  if [ "$theme" = "light" ]; then
-    theme_line='  "theme": "light",'
-  fi
+  mkdir -p "$sandbox_home/.claude" "$sandbox_home/live" "$sandbox_home/data"
+  printf '{"theme":"%s"}\n' "$theme" > "${sandbox_home}/.claude/settings.json"
   cat > "${sandbox_home}/.claude.json" <<EOF
 {
   "numStartups": 1,
   "installMethod": "native",
   "autoUpdates": false,
-${theme_line}
   "hasCompletedOnboarding": true,
   "bypassPermissionsModeAccepted": true,
   "projects": {
@@ -144,12 +143,16 @@ EOF
 
 capture_theme() {
   local theme="$1"
-  local out_file="${OUT_DIR}/decide-${theme}.ansi"
+  local out_file="$2"
   local sandbox_home="${WORK_DIR}/home-${theme}"
   local sess="contrast-golden-${theme}-$$"
   local sl_json settings_arg ready screen
 
   write_sandbox_home "$theme"
+
+  export AUTOPILOT_LIVE_DIR="${sandbox_home}/live"
+  export CODEFORGE_DATA_DIR="${sandbox_home}/data"
+  export PATH="${REPO_ROOT}/scripts/golden-shim:${PATH}"
 
   tmux kill-session -t "$sess" 2>/dev/null || true
   ACTIVE_SESS="$sess"
@@ -168,6 +171,9 @@ capture_theme() {
     "HOME=${sandbox_home}"
     "PATH=${STUBBIN}:${HOME}/.local/bin:${PATH}"
     "AUTOPILOT_STATE_DIR=${STATE_DIR}"
+    "AUTOPILOT_LIVE_DIR=${AUTOPILOT_LIVE_DIR}"
+    "CODEFORGE_DATA_DIR=${CODEFORGE_DATA_DIR}"
+    "GOLDEN_REAL_FLEET=${GOLDEN_REAL_FLEET}"
     "AUTOPILOT_LOCALE=zh-TW"
     "$CLAUDE_BIN"
     --plugin-dir "$AUTOPILOT_CHECKOUT"
@@ -221,18 +227,32 @@ capture_theme() {
   echo "wrote ${out_file}"
 }
 
+# Only the known volatile values are masked; ANSI styling and all other bytes remain.
+mask_volatile() {
+  node - "$1" "$2" <<'NODE'
+const fs = require('fs')
+let data = fs.readFileSync(process.argv[2], 'utf8')
+data = data.replace(/(· )\d+(?= 秒(?:前)?)/g, '$1#')
+  .replace(/\d+(?:\.\d+)?(?=\s*tok\/s)/g, '#')
+  .replace(/(配額[^\n]*?)(\d+(?:\.\d+)?%)/g, '$1#%')
+fs.writeFileSync(process.argv[3], data)
+NODE
+}
+
 declare -a check_args=()
+for theme in dark light; do
+  [ "$THEME" = both ] || [ "$THEME" = "$theme" ] || continue
+  output="${OUT_DIR}/decide-${theme}.ansi"
+  capture_theme "$theme" "$output"
+  check_args+=("${output}:${theme}")
+  if [ "$DETERMINISM" = 1 ]; then
+    second="${WORK_DIR}/decide-${theme}-second.ansi"
+    capture_theme "$theme" "$second"
+    mask_volatile "$output" "${WORK_DIR}/${theme}-first-masked.ansi"
+    mask_volatile "$second" "${WORK_DIR}/${theme}-second-masked.ansi"
+    cmp "${WORK_DIR}/${theme}-first-masked.ansi" "${WORK_DIR}/${theme}-second-masked.ansi"
+    check_args+=("${WORK_DIR}/${theme}-first-masked.ansi:${theme}" "${WORK_DIR}/${theme}-second-masked.ansi:${theme}")
+  fi
+done
 
-if [ "$THEME" = "dark" ] || [ "$THEME" = "both" ]; then
-  capture_theme dark
-  check_args+=("${OUT_DIR}/decide-dark.ansi:dark")
-fi
-
-if [ "$THEME" = "light" ] || [ "$THEME" = "both" ]; then
-  capture_theme light
-  check_args+=("${OUT_DIR}/decide-light.ansi:light")
-fi
-
-node "${REPO_ROOT}/scripts/contrast-check.js" \
-  --exemptions "${REPO_ROOT}/scripts/contrast-exemptions.json" \
-  "${check_args[@]}"
+"${REPO_ROOT}/scripts/golden-gate.sh" "${check_args[@]}"
