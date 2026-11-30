@@ -487,7 +487,7 @@
 
 ### pane 120x30 分頁列換成兩列、「0: 鍛」截字
 - **Id**: B63
-- **Status**: open
+- **Status**: done
 - **Since**: 2026-11-18
 - **Origin**: self
 - **Problem**: 120x30 dock 寬 70 欄，分頁列換成兩列（1–6／7–0），每種尺寸都把「鍛造」截成「鍛」；純文字截圖也看不出選中哪一頁，只能靠標題列。
@@ -1093,7 +1093,7 @@
 
 ### 對比金樣重採腳本入 scripts（拍片配方別留在 session 沙箱）
 - **Id**: B115
-- **Status**: open
+- **Status**: done
 - **Origin**: self
 - **Problem**: 真 CC 雙主題金樣的拍片配方（沙箱 HOME＋stubbin＋tmux 步驟）只存在於拍當次的 session 暫存目錄；金樣過時後無人能重現重拍，等於一次性。
 - **Impact**: statusline／palette 一改金樣就失效，下次要從頭摸索，交件準則（真主題實拍）名存實亡。
