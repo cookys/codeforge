@@ -1,0 +1,32 @@
+{
+ "schema_version": 1,
+ "logical_plan_id": "codeforge:b115-golden-reshoot",
+ "generation": 2,
+ "findings": [
+  {
+   "fingerprint": "708f91d3d302d7f800b7019f96a785d183d1939ef1e43d438aaabbb0e1f952cb",
+   "disposition": "accepted_blocker",
+   "rationale": "折入 §6 段2／KR4／phases：新增 U1 產物 scripts/golden-gate.sh 作對比閘唯一呼叫點（拍片結尾與測試共用）。段 2 經它做低對比注入必非零＋高對比對照必零；base 上該檔不存在→對照案例即錯→段 2 誠實紅（紅＝真執行失敗，非 grep 旗標），U1 後轉綠。凍結 R9 的兩段皆 base 紅成立，段 1 不再是唯一紅源。"
+  },
+  {
+   "fingerprint": "abf4afb9db1997f7ef8b695afce1067c1c53e7ceca413571acd075e2cbd251d9",
+   "disposition": "accepted_nonblocking",
+   "rationale": "折入 phases:v1：phase 1 改 U2-first——乾淨 58e6a64 只放 contrast-golden.test.sh，閘＝整支非零（段1 缺項紅＋段2 golden-gate.sh 缺席紅）；phase 2 U1 落地後同一批斷言轉綠。低對比注入反探針維持 §6。"
+  },
+  {
+   "fingerprint": "99f8d22448ca0f5c1abe728ef3422f71b807478c959bb6bb36356e3d048c7c56",
+   "disposition": "accepted_nonblocking",
+   "rationale": "折入 phase 2/3 閘與 §5：check-all 只掛 contrast-golden.test.sh 一行；test 內明文禁 tmux、禁呼叫 contrast-golden.sh；--determinism 為獨立人工命令，用法寫進 contrast-golden.sh 頭部。"
+  },
+  {
+   "fingerprint": "bf895238e53d8021b870d1a3745de054190a1f6ae837f8b52d50085665d5a4aa",
+   "disposition": "accepted_nonblocking",
+   "rationale": "折入 §6 段1 清單與 phase 2 內容：tmux 啟動前於沙箱 HOME 下建立目錄並 export AUTOPILOT_LIVE_DIR＋CODEFORGE_DATA_DIR（不得指向真目錄）；base 缺該 export 時段 1 斷言紅。"
+  },
+  {
+   "fingerprint": "cdba64ae2294f1493299d586adab823ccd187d1903f596f2c2b32fa5023fcf21",
+   "disposition": "accepted_nonblocking",
+   "rationale": "折入 §3 shim 條目：父程序先解析真 fleet 絕對路徑（GOLDEN_REAL_FLEET）再前置 shim；引數中找 decision+list（忽略前後旗標）一律回種子卡；其餘 exec \"$GOLDEN_REAL_FLEET\" \"$@\" 走絕對路徑，免經 PATH 递归到自己。"
+  }
+ ]
+}

@@ -1,0 +1,163 @@
+{
+  "schema_version": 1,
+  "artifact_type": "plan_review_artifact",
+  "ticket": "01M8NZET5QQEBDRR2BAZHCXKSH",
+  "logical_plan_id": "codeforge:b115-golden-reshoot",
+  "session_id": "9aa57e75-27d4-4c1f-9ecf-e5f6b68923fa",
+  "session_key": "4203f21fa87b0cf2f19ec46356ccb26534a48f5ad8593240bb22ec574cec514f",
+  "generation": 2,
+  "verdict": "READY",
+  "semantic_verdict": "READY",
+  "terminal": true,
+  "policy_reason": "generation_cap_repair_recheck_passed",
+  "rubric_sha256": "1b8fe95f98ad60ee66542aab4886f436d716e0326a4428d2a5df86fe81b0f50d",
+  "manifest_sha256": "d24f5753bede47a40299bdc677a063ef5bf48c00e56866150e659403fa1c2d23",
+  "context_sha256": null,
+  "plan_sha256": "32166141df6cabff6313aa3797d66e4c23de2e98e2dd8b21bcabb3f39024be30",
+  "plan_path": "doc/plans/2026-11-30-b115-golden-reshoot.md",
+  "plan_git_blob_sha": "eb74520f99976a00bc4067e8d1ba9da27476d1fa",
+  "repo_head_sha": "58e6a64c9dc3925f9405c2a4cf5e8b6abf863fb6",
+  "plan_dirty_vs_head": null,
+  "growth_ratio": {
+    "numerator": 5593,
+    "denominator": 4673
+  },
+  "growth_warning": false,
+  "transport_status": "complete",
+  "attempts": [
+    {
+      "seat_id": "chair",
+      "target_id": "chair",
+      "attempt": 1,
+      "transport_envelope": {
+        "schema_version": 1,
+        "artifact_type": "runner_transport_envelope",
+        "request_binding": {
+          "runner": "codex",
+          "model": "gpt-6-astra",
+          "operation": "plan-review",
+          "request_digest": "f9438c7e020b4aa13d8361d609b6e98e40e571261cc909fc0df15a7d93f1aecc"
+        },
+        "outcome": {
+          "classification": "success",
+          "exit_status": 0,
+          "signal": null,
+          "error_code": null
+        },
+        "output_digests": {
+          "stdout_sha256": "2d9235c1671a6b5600b6f1281741a43b8a01504c2055ef9971b996adc3745063",
+          "stderr_sha256": "7f31644c4d792ed8c5d4663e3038fd6eefdd829a2ea310a022cbc622d8c6701a"
+        },
+        "private_raw_reference": {
+          "kind": "private-file",
+          "locator": "<tmp>/dispatch-author-codex-gs2bcu/stdout",
+          "digest": "2d9235c1671a6b5600b6f1281741a43b8a01504c2055ef9971b996adc3745063"
+        },
+        "receipt_digest": "80b0d8144a16b0b77e77fc72f18b5bbe5c15bc0107e509d97391e49b7a9e12b0"
+      },
+      "transport_status": "success",
+      "usage": null,
+      "duration_ms": 18906,
+      "parser_status": "strict",
+      "semantic_status": "available",
+      "unratified_semantic_status": "unavailable"
+    },
+    {
+      "seat_id": "deep",
+      "target_id": "deep",
+      "attempt": 1,
+      "transport_envelope": {
+        "schema_version": 1,
+        "artifact_type": "runner_transport_envelope",
+        "request_binding": {
+          "runner": "grok",
+          "model": "grok-4.7",
+          "operation": "plan-review",
+          "request_digest": "aa6251bd658e8f88718e21268c035352b2273a6fb4cccc2926aea5c2843b13f8"
+        },
+        "outcome": {
+          "classification": "success",
+          "exit_status": 0,
+          "signal": null,
+          "error_code": null
+        },
+        "output_digests": {
+          "stdout_sha256": "c3e27b0a66a171e34589c12740905a0524fc447efe725e77edacae04d296484c",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "private_raw_reference": {
+          "kind": "private-file",
+          "locator": "<tmp>/dispatch-author-log-4EjTsM",
+          "digest": "c3e27b0a66a171e34589c12740905a0524fc447efe725e77edacae04d296484c"
+        },
+        "receipt_digest": "9da9cb6dc692c6d21dc2d3d74ae4e12829385cef8918e61343d3f4d77ae17634"
+      },
+      "transport_status": "success",
+      "usage": null,
+      "duration_ms": 605983,
+      "parser_status": "strict",
+      "semantic_status": "available",
+      "unratified_semantic_status": "unavailable"
+    }
+  ],
+  "substitutions": [],
+  "reviewer_verdicts": [
+    {
+      "seat_id": "chair",
+      "target_id": "chair",
+      "family": "openai",
+      "runner": "codex",
+      "model": "gpt-6-astra",
+      "verdict": "STOP"
+    },
+    {
+      "seat_id": "deep",
+      "target_id": "deep",
+      "family": "xai",
+      "runner": "grok",
+      "model": "grok-4.7",
+      "verdict": "CONDITIONAL"
+    }
+  ],
+  "findings": [],
+  "backlog_candidates": [],
+  "accepted_blocker_count": 0,
+  "repair_authorized": false,
+  "next_generation": null,
+  "reviewed_at": "2026-11-30T10:44:54.499Z",
+  "usage": null,
+  "duration_ms": 11621,
+  "recheck": {
+    "status": "passed",
+    "blocker_count": 1,
+    "seat": {
+      "id": "recheck_chair",
+      "family": "openai",
+      "runner": "codex",
+      "model": "gpt-6-astra",
+      "effort": "low"
+    },
+    "excluded_seats": [],
+    "results": [
+      {
+        "id": "708f91d3d302d7f800b7019f96a785d183d1939ef1e43d438aaabbb0e1f952cb",
+        "status": "fixed",
+        "reason": "Segment 2 now independently fails on base because the missing golden-gate.sh fails the high-contrast acceptance assertion; after U1, it verifies low-contrast rejection and high-contrast acceptance through the unchanged checker."
+      }
+    ],
+    "not_fixed_ids": [],
+    "error": null,
+    "attempts": [
+      {
+        "seat_id": "recheck_chair",
+        "attempt": 1,
+        "usage": null,
+        "duration_ms": 11621,
+        "outcome": "answered"
+      }
+    ],
+    "usage": null,
+    "duration_ms": 11621,
+    "source_artifact_sha256": "026703601bd436699130369560973c30135242c2dcf04a231f3616a164df4164"
+  }
+}

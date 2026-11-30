@@ -1,0 +1,17 @@
+{
+ "schema_version": 1,
+ "logical_plan_id": "codeforge:b115-golden-reshoot",
+ "generation": 1,
+ "findings": [
+  {
+   "fingerprint": "e6eb7a19c10389c834a0ef17d99f184b5674dcbedda363973bc88c58f31f76b4",
+   "disposition": "accepted_nonblocking",
+   "rationale": "Folded §5: KR1 本輪證據收縮為 shim 對 decision list 回傳手寫種子＋test (d) 標記斷言＋種子/shim 合成內容；已 commit decide-*.ansi 本輪位元組不動，舊污染清除明寫屬後續重拍輪，不以後碟舊 fixture 乾淨為 done-when。"
+  },
+  {
+   "fingerprint": "c91924d71ecc829ad07212a1ffbfee1e04be395d2d979dbef4bb857acec1a806",
+   "disposition": "accepted_blocker",
+   "rationale": "Folded §6/§5/§3.5：反轉拆成兩段獨立斷言且規定在 58e6a64 只覆上 U2 執行。段 1 靜態斷言（缺 shim/theme seed/沙箱 HOME/--determinism 必紅，U1 轉綠，整份 test.sh 在 base 因段 1 紅）；段 2 反探針用暫存 .ansi 注入低對比前景→真呼叫未修改 contrast-check.js 斷言非零，另高對比對照斷言為零，該段在 base 即綠，U1 前後皆須真執行，明文禁止以 grep 旗標存在代替執行。"
+  }
+ ]
+}

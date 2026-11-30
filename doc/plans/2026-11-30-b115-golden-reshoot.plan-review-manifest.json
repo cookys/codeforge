@@ -1,0 +1,4 @@
+{"artifact_type":"plan_review_manifest","logical_plan_id":"codeforge:b115-golden-reshoot","max_attempts_per_seat":2,"minimum_distinct_families":2,"schema_version":1,"seats":[
+{"effort":"low","endpoint":"default","excluded_families":[],"fallbacks":[],"family":"openai","id":"chair","model":"gpt-6-astra","qualification_status":"qualified","readiness_status":"ready","required":true,"role":"chair","runner":"codex"},
+{"effort":"high","endpoint":"default","excluded_families":[],"fallbacks":[],"family":"xai","id":"deep","model":"grok-4.7","qualification_status":"qualified","readiness_status":"ready","required":true,"role":"deep","runner":"grok"}
+]}
