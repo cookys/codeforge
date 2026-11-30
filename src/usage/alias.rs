@@ -116,6 +116,44 @@ pub fn valid_email(s: &str) -> bool {
     )
 }
 
+/// What a login file says about its login account, as a closed three-value set (the
+/// `AuthState` pattern in `quota.rs`): written to the identity cache and the quota snapshot as
+/// one of these lowercase strings and nothing else. The capacity line reads this instead of
+/// guessing from a missing `alias` (fleet 01M8P0E1, PM ruling 01M8P0C7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IdentityTier {
+    /// `oauthAccount` is an object with a usable `organizationUuid` + `emailAddress`: an alias
+    /// was derived from it.
+    Present,
+    /// An `oauthAccount` object exists but yields no account (missing or empty uuid/email).
+    Empty,
+    /// No login account seen: no login file, no `oauthAccount` (or not an object), an
+    /// unparseable file, or an alias override that never consulted the login.
+    None,
+}
+
+/// The three `identity_tier` strings.
+impl IdentityTier {
+    /// The wire string for `identity_tier`. The vocabulary is exactly `present` / `empty` / `none`.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "present" => Some(IdentityTier::Present),
+            "empty" => Some(IdentityTier::Empty),
+            "none" => Some(IdentityTier::None),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            IdentityTier::Present => "present",
+            IdentityTier::Empty => "empty",
+            IdentityTier::None => "none",
+        }
+    }
+}
+
 /// A logged-in account as shown: an opaque alias, the org display and the login email (if known).
 #[derive(Clone, PartialEq, Eq)]
 pub struct Identity {
@@ -124,6 +162,9 @@ pub struct Identity {
     /// `organizationUuid` verbatim (never shown; written to the quota snapshot as `org_id`).
     pub org_id: Option<String>,
     pub email: Option<String>,
+    /// How the login backed this identity ([`IdentityTier`]): derived identities are `Present`;
+    /// an alias override that never read the login is `None`.
+    pub tier: IdentityTier,
 }
 
 /// `Debug` never prints the email: an `{:?}` in a log line must not leak it.
@@ -134,6 +175,7 @@ impl std::fmt::Debug for Identity {
             .field("org", &self.org)
             .field("org_id", &self.org_id.as_ref().map(|_| "<hidden>"))
             .field("email", &self.email.as_ref().map(|_| "<hidden>"))
+            .field("tier", &self.tier)
             .finish()
     }
 }
@@ -185,7 +227,27 @@ fn derive(bytes: &[u8]) -> Option<Identity> {
         org: acct.org_name.as_deref().and_then(org_display),
         org_id: Some(uuid),
         email: email_shown,
+        tier: IdentityTier::Present,
     })
+}
+
+/// The tier of a login file's bytes: `Present` when [`derive`] yields an account, `Empty` when
+/// an `oauthAccount` object exists but derive fails, `None` when there is none (a non-object
+/// counts as none: no account was seen). Unparseable bytes are `None` (nothing was seen).
+pub fn classify_login(bytes: &[u8]) -> IdentityTier {
+    let Ok(root) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return IdentityTier::None;
+    };
+    match root.get("oauthAccount") {
+        Some(serde_json::Value::Object(_)) => {
+            if derive(bytes).is_some() {
+                IdentityTier::Present
+            } else {
+                IdentityTier::Empty
+            }
+        }
+        _ => IdentityTier::None,
+    }
 }
 
 /// The login file: `<CLAUDE_CONFIG_DIR>/.claude.json` when set and non-empty, else
@@ -225,6 +287,9 @@ struct Cached {
     org_id: Option<String>,
     #[serde(default)]
     email: Option<String>,
+    /// One of [`IDENTITY_TIERS`]; `None` = a cache from before the tier existed (a miss).
+    #[serde(default)]
+    tier: Option<String>,
 }
 
 fn read_small(path: &Path, cap: u64) -> Option<Vec<u8>> {
@@ -276,22 +341,33 @@ fn login_identity_with(
         .ok()?
         .as_nanos() as i64;
     let from = |c: Cached| {
+        let tier = c
+            .tier
+            .as_deref()
+            .and_then(IdentityTier::parse)
+            .unwrap_or(IdentityTier::None);
         c.alias.filter(|a| valid_alias(a)).map(|alias| Identity {
             alias,
             org: c.org.filter(|o| valid_org(o)),
             org_id: c.org_id.filter(|i| !i.is_empty()),
             email: c.email.filter(|e| valid_email(e)),
+            tier,
         })
     };
     if let Some(c) = read_small(cache, 4096).and_then(|b| serde_json::from_slice::<Cached>(&b).ok())
     {
-        // a cache from before `org_id` (alias set, no org id) is a miss: re-derive once
+        // a cache from before `org_id` (alias set, no org id), or from before `tier` (no tier
+        // field at all), is a miss: re-derive once and store the new fields
         let has_id = c.alias.is_none() || c.org_id.is_some();
-        if c.mtime_ns == mtime_ns && c.size == meta.len() && has_id {
+        let has_tier = c.tier.as_deref().and_then(IdentityTier::parse).is_some();
+        if c.mtime_ns == mtime_ns && c.size == meta.len() && has_id && has_tier {
             return from(c);
         }
     }
-    let id = read(login).and_then(|b| derive(&b));
+    let (id, tier) = match read(login) {
+        Some(b) => (derive(&b), classify_login(&b)),
+        None => (None, IdentityTier::None),
+    };
     write_cache(
         cache,
         &Cached {
@@ -301,6 +377,7 @@ fn login_identity_with(
             org: id.as_ref().and_then(|i| i.org.clone()),
             org_id: id.as_ref().and_then(|i| i.org_id.clone()),
             email: id.as_ref().and_then(|i| i.email.clone()),
+            tier: Some(tier.as_str().to_string()),
         },
     );
     id
@@ -319,6 +396,7 @@ pub fn account_from(env_account: Option<&str>, login: Option<Identity>) -> Optio
             alias: a.to_string(),
             org: login.as_ref().and_then(|i| i.org.clone()),
             org_id: login.as_ref().and_then(|i| i.org_id.clone()),
+            tier: login.as_ref().map(|i| i.tier).unwrap_or(IdentityTier::None),
             email: login.and_then(|i| i.email),
         }),
         (_, login) => login,
@@ -344,6 +422,7 @@ pub fn current_claude_account(live_base: &Path) -> (PathBuf, Option<Identity>) {
                 org: None,
                 org_id: None,
                 email: None,
+                tier: IdentityTier::None,
             }),
         );
     }
@@ -566,7 +645,7 @@ mod tests {
             ),
             ("work-1", Some("Acme"), Some("me@example.com"))
         );
-        // a cache written before the email existed still loads (email None)
+        // a cache from before the tier existed (no `tier` key): metadata matches but it is a miss
         let dir = tempfile::tempdir().unwrap();
         let f = dir.path().join(".claude.json");
         std::fs::write(&f, login("o", "me@example.com", "Acme")).unwrap();
@@ -586,8 +665,65 @@ mod tests {
             ),
         )
         .unwrap();
+        // a cache written before the tier existed is a MISS (capacity 01M8P0E1): the login is
+        // re-read, the identity re-derived, and the tier lands so the cache counts as fresh again
         let old = login_identity(&f, &cache).unwrap();
-        assert_eq!((old.alias.as_str(), old.email), ("acct-1a2b3c4d", None));
+        assert_eq!(
+            (old.alias.as_str(), old.email.as_deref(), old.tier),
+            (
+                "acct-32a856a9",
+                Some("me@example.com"),
+                IdentityTier::Present
+            ),
+            "a tier-less cache must re-derive, not load"
+        );
+        let rewritten = std::fs::read_to_string(&cache).unwrap();
+        assert!(
+            rewritten.contains(r#""tier":"present""#),
+            "the re-derived cache carries the tier: {rewritten}"
+        );
+    }
+
+    #[test]
+    fn classify_login_names_all_three_tiers() {
+        // present: uuid + email derive an alias
+        assert_eq!(
+            classify_login(login("org-1", "me@example.com", "Acme").as_bytes()),
+            IdentityTier::Present
+        );
+        // empty: an oauthAccount object exists but yields no account (capacity 01M8P0E1: the
+        // login is there, it just names nothing; this is NOT the no-login state)
+        let no_uuid = r#"{"oauthAccount":{"emailAddress":"me@example.com"}}"#;
+        let no_email = r#"{"oauthAccount":{"organizationUuid":"org-1"}}"#;
+        let empty_uuid = login("", "me@example.com", "Acme");
+        for bad in [no_uuid, no_email, empty_uuid.as_str()] {
+            assert_eq!(classify_login(bad.as_bytes()), IdentityTier::Empty, "{bad}");
+        }
+        // none: no object, a null, unparseable bytes, or a valid-JSON file without the key
+        let null = r#"{"oauthAccount":null}"#;
+        let broken = r#"{"oauthAccount":"#;
+        for none in ["{}", null, broken, r#"{"projects":{}}"#] {
+            assert_eq!(
+                classify_login(none.as_bytes()),
+                IdentityTier::None,
+                "{none}"
+            );
+        }
+        // the env override never read a login: an override lane is none, not empty
+        let acct = account_from(Some("acct-1a2b3c4d"), None).unwrap();
+        assert_eq!(acct.tier, IdentityTier::None);
+    }
+
+    #[test]
+    fn same_org_two_emails_derive_two_aliases() {
+        // capacity 01M8P0E1: the alias hashes uuid+email, so one org's two logins never collide
+        let a = derive(login("org-1", "me@example.com", "Acme").as_bytes()).unwrap();
+        let b = derive(login("org-1", "work@example.com", "Acme").as_bytes()).unwrap();
+        assert_ne!(a.alias, b.alias);
+        assert_eq!(a.org_id, b.org_id);
+        for id in [&a, &b] {
+            assert!(valid_alias(&id.alias) && id.alias.len() == 13, "{id:?}");
+        }
     }
 
     #[test]

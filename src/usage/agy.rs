@@ -133,6 +133,14 @@ pub fn parse(
         .flatten()
         .filter(|p| p.five_hour.is_some() || p.seven_day.is_some())
         .map(|p| quota::Snapshot {
+            // agy self-reports pools: no Claude login behind them, and the observation time is
+            // the newest `seen` stamp its windows carry
+            identity_tier: None,
+            observed_at_ms: [p.five_hour.as_ref(), p.seven_day.as_ref()]
+                .into_iter()
+                .flatten()
+                .filter_map(|w| w.seen.as_ref().map(|s| s.at_ms))
+                .max(),
             alias: p.alias,
             org: None,
             org_id: None,

@@ -403,7 +403,8 @@ fn a_probe_round_matches_a_claude_root_account_without_a_quota_snapshot() {
             "alias": "seat-a",
             "org": null,
             "org_id": "",
-            "email": null
+            "email": null,
+            "tier": "present"
         }),
     )
     .unwrap();
@@ -436,6 +437,8 @@ fn usage_export_prints_the_validated_email_free_summary() {
         email: Some("me@example.com".into()),
         root: None,
         auth_state: None,
+        identity_tier: None,
+        observed_at_ms: Some(now_ms),
         written_at_ms: now_ms,
         five_hour: Some(Window {
             pct: 0.3,
@@ -490,6 +493,8 @@ fn usage_export_hourly_prints_the_hourly_document_and_plain_export_stays_the_sum
         email: Some("me@example.com".into()),
         root: None,
         auth_state: None,
+        identity_tier: None,
+        observed_at_ms: Some(now_ms),
         written_at_ms: now_ms,
         five_hour: Some(Window {
             pct: 0.3,
@@ -1396,6 +1401,8 @@ fn a_root_takes_the_alias_of_the_snapshot_naming_it() {
         email: None,
         root: root.map(String::from),
         auth_state: None,
+        identity_tier: None,
+        observed_at_ms: None,
         written_at_ms: at,
         five_hour: None,
         seven_day: None,
@@ -2126,6 +2133,8 @@ fn collect_observes_the_login_not_a_fresh_snapshot_of_the_previous_account() {
         email: None,
         root: Some(hash.clone()),
         auth_state: None,
+        identity_tier: None,
+        observed_at_ms: None,
         written_at_ms: NOW - 60_000,
         five_hour: None,
         seven_day: None,

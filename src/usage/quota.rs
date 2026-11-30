@@ -134,6 +134,15 @@ pub struct Snapshot {
     /// The auth state at the reading; `None` = the writer does not know (a Claude session,
     /// Codex, the trinity self-report) — omitted from the JSON and from the summary row.
     pub auth_state: Option<AuthState>,
+    /// What the login file backed this alias with (`present`/`empty`/`none`,
+    /// `alias::IdentityTier`); `None` = a pre-field writer — omitted from the JSON then.
+    pub identity_tier: Option<crate::usage::alias::IdentityTier>,
+    /// When this file's window values were LAST OBSERVED (a `rate_limits` reading was parsed).
+    /// `None` = a pre-field writer, or a writer that never observes (a mirror self-report).
+    /// Never set from a write: the 11-30 incident is exactly a stale value's rewrite masquerading
+    /// as a fresh reading (fleet 01M8P0E1, PM ruling 01M8P0C7). `written_at_ms` below stays the
+    /// file's write time; the two age differently and consumers must read both.
+    pub observed_at_ms: Option<i64>,
     pub written_at_ms: i64,
     pub five_hour: Option<Window>,
     pub seven_day: Option<Window>,
@@ -255,6 +264,12 @@ impl Snapshot {
         if let Some(state) = self.auth_state {
             v["auth_state"] = json!(state);
         }
+        if let Some(tier) = self.identity_tier {
+            v["identity_tier"] = json!(tier.as_str());
+        }
+        if let Some(ms) = self.observed_at_ms {
+            v["observed_at_ms"] = json!(ms);
+        }
         v
     }
 
@@ -287,6 +302,11 @@ impl Snapshot {
             .map(str::to_string);
         // a value off the set is dropped, not a reason to lose the quota numbers
         let auth_state = v["auth_state"].as_str().and_then(AuthState::parse);
+        // same rule: a tier off the set, or a file from before the field, drops the field only
+        let identity_tier = v["identity_tier"]
+            .as_str()
+            .and_then(crate::usage::alias::IdentityTier::parse);
+        let observed_at_ms = v["observed_at_ms"].as_i64().filter(|ms| *ms > 0);
         Some(Snapshot {
             alias: alias.to_string(),
             org,
@@ -294,6 +314,8 @@ impl Snapshot {
             email,
             root,
             auth_state,
+            identity_tier,
+            observed_at_ms,
             written_at_ms: v["written_at_ms"].as_i64()?,
             five_hour: window_from(&v["five_hour"]),
             seven_day: window_from(&v["seven_day"]),
@@ -425,6 +447,10 @@ pub fn merge_snapshot_with_warn(
                 email: snap.email.clone().or_else(|| old.email.clone()),
                 root: snap.root.clone().or_else(|| old.root.clone()),
                 auth_state: snap.auth_state.or(old.auth_state),
+                identity_tier: snap.identity_tier.or(old.identity_tier),
+                // an observation taken this turn wins; a writer that does not observe keeps the
+                // file's older observation rather than inventing one
+                observed_at_ms: snap.observed_at_ms.or(old.observed_at_ms),
                 written_at_ms: if taken {
                     snap.written_at_ms
                 } else {
@@ -541,6 +567,8 @@ mod tests {
             email: None,
             root: None,
             auth_state: None,
+            identity_tier: None,
+            observed_at_ms: Some(at_ms),
             written_at_ms: at_ms,
             five_hour: w(five),
             seven_day: w(seven),
@@ -646,6 +674,53 @@ mod tests {
         assert_eq!(m.org.as_deref(), Some("Beta"));
         assert_eq!(m.org_id.as_deref(), Some("org-2"));
         assert_eq!(m.email.as_deref(), Some("new@example.com"));
+    }
+
+    #[test]
+    fn identity_tier_and_observed_at_survive_a_writer_that_saw_neither() {
+        use crate::usage::alias::IdentityTier;
+        // an old writer's file has no keys at all: they are optional, the file loads (01M8P0E1)
+        let mut v = snap("acct-a", NOW_MS, Some((0.32, NOW_S + 60)), None).to_json();
+        for key in ["identity_tier", "observed_at_ms"] {
+            v.as_object_mut().unwrap().remove(key);
+        }
+        let old = Snapshot::from_json(&v).expect("an older writer's file still loads");
+        assert_eq!((old.identity_tier, old.observed_at_ms), (None, None));
+        // a bad value drops the field, never the snapshot (each field takes its own junk)
+        for (tier_bad, obs_bad) in [
+            (json!("logged-in"), json!("yesterday")),
+            (json!(5), json!(-7)),
+            (json!(""), json!(true)),
+        ] {
+            let mut v = snap("acct-a", NOW_MS, Some((0.32, NOW_S + 60)), None).to_json();
+            v["identity_tier"] = tier_bad;
+            v["observed_at_ms"] = obs_bad;
+            let got = Snapshot::from_json(&v).expect("the quota numbers survive");
+            assert_eq!((got.identity_tier, got.observed_at_ms), (None, None));
+        }
+        // the merge: a writer that observed nothing keeps the old observation and tier
+        let dir = tempfile::tempdir().unwrap();
+        let mut with = snap("acct-a", NOW_MS, Some((0.32, NOW_S + 60)), None);
+        with.identity_tier = Some(IdentityTier::Present);
+        with.observed_at_ms = Some(NOW_MS);
+        merge_snapshot(dir.path(), &with).unwrap();
+        let mut quiet = snap("acct-a", NOW_MS + 60_000, Some((0.5, NOW_S + 60)), None);
+        quiet.identity_tier = None;
+        quiet.observed_at_ms = None;
+        let (m, _) = merge_snapshot(dir.path(), &quiet).unwrap();
+        assert_eq!(m.identity_tier, Some(IdentityTier::Present));
+        assert_eq!(
+            m.observed_at_ms,
+            Some(NOW_MS),
+            "a rewrite without a reading never moves the observation"
+        );
+        // a writer that did observe replaces both, even with a different tier
+        let mut fresh = snap("acct-a", NOW_MS + 120_000, Some((0.6, NOW_S + 60)), None);
+        fresh.identity_tier = Some(IdentityTier::Empty);
+        fresh.observed_at_ms = Some(NOW_MS + 120_000);
+        let (m, _) = merge_snapshot(dir.path(), &fresh).unwrap();
+        assert_eq!(m.identity_tier, Some(IdentityTier::Empty));
+        assert_eq!(m.observed_at_ms, Some(NOW_MS + 120_000));
     }
 
     #[test]
