@@ -9,7 +9,8 @@
 #   - node (to run scripts/contrast-check.js on captured outputs)
 #
 # Usage:
-#   scripts/contrast-golden.sh [--out DIR] [--theme dark|light|both]
+#   scripts/contrast-golden.sh [--out DIR] [--theme dark|light|both] [--determinism]
+#   Use --determinism for manual or delivery captures; it shoots each theme twice.
 #
 # Environment overrides:
 #   AUTOPILOT_CHECKOUT  Path to autopilot checkout for --plugin-dir (default: $HOME/projects/autopilot)
