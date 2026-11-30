@@ -162,6 +162,9 @@ pub fn parse_usages(body: &Value, observed_ms: i64, key_hash: &str) -> Option<qu
         email: None,
         root: None,
         auth_state: Some(quota::AuthState::Ok),
+        // a kimi key has no Claude login; this reading was observed at `observed_ms`
+        identity_tier: None,
+        observed_at_ms: Some(observed_ms),
         written_at_ms: observed_ms,
         five_hour,
         seven_day,
@@ -227,6 +230,9 @@ fn snapshot_from_cache(c: &Cache, key_hash: &str) -> Option<quota::Snapshot> {
         root: None,
         // an old cache has no state written: the row stands as `unknown`
         auth_state: Some(c.auth_state.unwrap_or(quota::AuthState::Unknown)),
+        // the cached reading keeps its own observation time; no Claude login is involved
+        identity_tier: None,
+        observed_at_ms: Some(c.observed_ms),
         written_at_ms: c.observed_ms,
         five_hour,
         seven_day,
@@ -323,6 +329,9 @@ pub fn snapshots(
                     email: None,
                     root: None,
                     auth_state: Some(state),
+                    // a denial carries no quota reading, so there is no observation time either
+                    identity_tier: None,
+                    observed_at_ms: None,
                     written_at_ms: now_ms,
                     five_hour: None,
                     seven_day: None,

@@ -139,6 +139,9 @@ fn weekly_snapshot(
         email: None,
         root: None,
         auth_state: Some(state),
+        // a grok key has no Claude login; this reading was observed at `observed_ms`
+        identity_tier: None,
+        observed_at_ms: Some(observed_ms),
         written_at_ms: observed_ms,
         five_hour: None,
         seven_day: Some(quota::Window {
@@ -356,6 +359,9 @@ pub fn snapshots(
                     email: None,
                     root: None,
                     auth_state: Some(state),
+                    // a denial carries no quota reading: nothing was observed
+                    identity_tier: None,
+                    observed_at_ms: None,
                     written_at_ms: now_ms,
                     five_hour: None,
                     seven_day: None,

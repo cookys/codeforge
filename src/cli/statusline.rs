@@ -41,6 +41,8 @@ pub fn run(ctx: &db::Context) -> Result<()> {
                     org: None,
                     org_id: None,
                     email: None,
+                    // the override is the whole identity: no login was consulted
+                    tier: crate::usage::alias::IdentityTier::None,
                 });
             (lane.config_dir.clone(), acct)
         } else {
@@ -475,6 +477,8 @@ fn record_quota_with(
                 org: None,
                 org_id: None,
                 email: None,
+                // the override is the whole identity: no login fact was used, so no tier
+                tier: crate::usage::alias::IdentityTier::None,
             }
         } else {
             a.clone()
@@ -502,6 +506,9 @@ fn record_quota_with(
             }
         }
     }
+    let five_hour = window(data.five_hour_pct, data.five_hour_resets_at);
+    let seven_day = window(data.seven_day_pct, data.seven_day_resets_at);
+    let has_limits = five_hour.is_some() || seven_day.is_some();
     let snap = Snapshot {
         alias: acct.alias.clone(),
         org: acct.org.clone(),
@@ -515,10 +522,14 @@ fn record_quota_with(
         written_at_ms: now_ms,
         // the session's own login state is not reported in the row: the writer does not know
         auth_state: None,
-        five_hour: window(data.five_hour_pct, data.five_hour_resets_at),
-        seven_day: window(data.seven_day_pct, data.seven_day_resets_at),
+        // what the login file backed this alias with (a pinned override never read one: none)
+        identity_tier: Some(acct.tier),
+        // when THIS process parsed the stdin `rate_limits` (PM ruling 01M8P0C7): only a turn
+        // that actually carried a reading observes; a rewrite without one never sets this
+        observed_at_ms: has_limits.then_some(now_ms),
+        five_hour,
+        seven_day,
     };
-    let has_limits = snap.five_hour.is_some() || snap.seven_day.is_some();
     // fingerprint the stdin values before a merge or a disk render replaces them
     let carried = has_limits
         && dir.parent().is_some_and(|parent| {
@@ -1749,6 +1760,8 @@ mod tests {
             email: None,
             root: None,
             auth_state: None,
+            identity_tier: Some(crate::usage::alias::IdentityTier::Present),
+            observed_at_ms: Some(0),
             written_at_ms: 0,
             five_hour: None,
             seven_day: Some(crate::usage::quota::Window {
@@ -1957,6 +1970,7 @@ mod tests {
             org: None,
             org_id: None,
             email: email.map(str::to_string),
+            tier: crate::usage::alias::IdentityTier::Present,
         }
     }
 
@@ -2143,6 +2157,97 @@ mod tests {
             now_ms
         )
         .is_empty());
+    }
+
+    /// 01M8P0E1 (capacity): the written row carries `identity_tier` (what backed the alias)
+    /// and `observed_at_ms` (only when THIS turn parsed stdin rate_limits).
+    #[test]
+    fn a_written_row_carries_the_tier_and_only_a_reading_turn_observes() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("codeforge/usage/quota");
+        let now_ms = Q_NOW * 1000;
+        let mut data = StatusInput {
+            five_hour_pct: Some(0.42),
+            five_hour_resets_at: Some(Q_NOW + 3600),
+            ..Default::default()
+        };
+        record_quota(
+            &mut data,
+            &dir,
+            Some(&ident("acct-a", None)),
+            "1a2b3c4d",
+            "sess-1",
+            now_ms,
+        );
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("acct-a.json")).unwrap())
+                .unwrap();
+        assert_eq!(v["identity_tier"], "present");
+        assert_eq!(v["observed_at_ms"], now_ms);
+        assert_eq!(v["written_at_ms"], now_ms);
+        // an override lane never read a login file: the tier says so explicitly
+        let mut data = StatusInput {
+            five_hour_pct: Some(0.5),
+            five_hour_resets_at: Some(Q_NOW + 3600),
+            ..Default::default()
+        };
+        record_quota_with(
+            &mut data,
+            &dir,
+            Some(&ident("acct-p", Some("me@example.com"))),
+            "1a2b3c4d",
+            "sess-2",
+            now_ms + 1000,
+            true,
+        );
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("acct-p.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            v["identity_tier"], "none",
+            "an override never claims a login tier"
+        );
+        assert_eq!(v["observed_at_ms"], now_ms + 1000);
+    }
+
+    /// A merge from a writer that observed nothing must not move the observation (the 11-30
+    /// incident: stale rewrites read as fresh). 01M8P0E1.
+    #[test]
+    fn a_stale_rewrite_keeps_the_row_observation_at_the_last_reading() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("codeforge/usage/quota");
+        let now_ms = Q_NOW * 1000;
+        let mut data = StatusInput {
+            five_hour_pct: Some(0.42),
+            five_hour_resets_at: Some(Q_NOW + 3600),
+            ..Default::default()
+        };
+        record_quota(
+            &mut data,
+            &dir,
+            Some(&ident("acct-a", None)),
+            "1a2b3c4d",
+            "sess-1",
+            now_ms,
+        );
+        // another writer holds a newer window but saw no rate_limits this turn
+        let mut stale = quota_snap("acct-a", 0.44, Q_NOW + 7200);
+        stale.written_at_ms = now_ms + 60_000;
+        stale.identity_tier = None;
+        stale.observed_at_ms = None;
+        crate::usage::quota::merge_snapshot_with_warn(&dir, &stale, None).unwrap();
+        let got = crate::usage::quota::read_own(&dir, "acct-a").unwrap();
+        assert_eq!(got.written_at_ms, now_ms + 60_000);
+        assert_eq!(
+            got.observed_at_ms,
+            Some(now_ms),
+            "the rewrite carried no reading: the last real observation stands"
+        );
+        assert_eq!(
+            got.identity_tier,
+            Some(crate::usage::alias::IdentityTier::Present),
+            "a writer with no tier must not erase the known one"
+        );
     }
 
     /// Setup-token lane (PM 01M76F3F): the override alias is filed with `root: null`,

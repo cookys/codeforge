@@ -224,6 +224,8 @@ pub fn snapshots(summary_dir: &Path, now_ms: i64) -> Vec<quota::Snapshot> {
         root: None,
         // the bot self-reports its quota; this writer does not know its login state
         auth_state: None,
+        identity_tier: None,
+        observed_at_ms: Some(q.observed_ms),
         written_at_ms: q.observed_ms,
         five_hour: None,
         seven_day: Some(quota::Window {
