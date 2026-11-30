@@ -1,6 +1,6 @@
 # Harness Patterns — CodeForge
 
-<!-- last-verified: 2026-05-05 -->
+<!-- last-verified: 2026-11-30 -->
 
 Claude Code / Anthropic API 工具層的非顯而易見 gotcha — 跟 codebase 內部邏輯無關，純粹是 harness 行為。
 
@@ -62,5 +62,19 @@ Bash 不觸發此 hook。後續用 Edit 修改也不會觸發（Edit ≠ Write�
 **Problem**: 淺色 palette 每次改了 tmux probe 直測都過（真彩 byte-exact 進得去），實拍畫面卻照舊；golden 捕獲裡完全沒有 `38;2;` 碼。
 **Root cause**: CC 2.1.332 的 statusline 渲染器會把每個 `38;2;r;g;b` 前景色**逐 channel 重寫**再畫：三通道全等 → 灰階 ramp index `round((v-8)/10)`，畫成 `38;5;(8+10·i)`；否則 naive `round(v/51)` → cube level，畫成 xterm cube {0,95,135,175,215,255} 對應值。**不是 nearest-palette**（實測 94 被畫成 136）。
 **Solution**: 前景色只發 51 的倍數（00/33/66/99/CC/FF），畫出＝意圖；灰階坐 ramp 值（6C/76/8A…）或會 round 回來的 cube 值（AF 可、87/5F 不可）。實測鏈：`38;2;135;95;0→38;5;136`、`38;2;0;95;95→38;5;30`、`38;2;118;118;118→38;5;243`、`38;2;138;138;138→38;5;245`。contrast-check 已把此量化器建模（真彩＋量化後取 min ratio），閘門與實畫一致。
-**另外（真主題拍片）**: `--settings '{"theme":"light"}'` **不會**切 CC 主題（測過，畫面不變）。真機制是 `$HOME/.claude.json` 的 `theme` 欄 → 做沙箱 HOME（home-dark／home-light，seeded hasTrustDialogAccepted）用 `HOME=… claude` 拍，**一個 byte 都不碰真 ~/.claude**。判據只用畫面：前景色隨主題翻轉＋golden 內 `38;2;` 歸零；CC 淺色不發背景 SGR，別用「等 48;5;231 出現」當判據（會永遠等不到）。ready loop 要處理 trust 對話框與 bypass 警告（Down+Enter「Yes, I accept」）。
-**Related**: scripts/contrast-check.js、scripts/contrast-fixtures/decide-{dark,light}.ansi、B114（單 01M8KGMVT）、[[cc-theme-rgb-contrast]]（memory）。
+**另外（真主題拍片）**: `--settings '{"theme":"light"}'` **不會**切 CC 主題（測過，畫面不變）。做沙箱 HOME（home-dark／home-light，seeded hasTrustDialogAccepted）用 `HOME=… claude` 拍，**一個 byte 都不碰真 ~/.claude**。判據只用畫面：前景色隨主題翻轉＋golden 內 `38;2;` 歸零；CC 淺色不發背景 SGR，別用「等 48;5;231 出現」當判據（會永遠等不到）。ready loop 要處理 trust 對話框與 bypass 警告（Down+Enter「Yes, I accept」）。
+**【更正 2026-11-30，B120】真主題落檔是 settings.json，不是 .claude.json**：上一條寫「真機制是 `.claude.json` 的 `theme` 欄」已被 binary 覆核推翻——CC 2.1.332 的 `/theme`/`/config` 把作用中主題寫進 `$HOME/.claude/settings.json` 的 top-level `"theme"`（enum 全小寫連字號：dark｜light｜light-daltonized｜dark-daltonized｜light-ansi｜dark-ansi；`/config` 多一個 `auto`，只在 runtime 解析）；`.claude.json` 的 `theme` 只是 **legacy 後備**，首次啟動會被**遷移（copies）**進 settings.json。拍片只 seed `.claude.json` 會輸給這條啟動遷移的**賽跑**：mod 第一次 `config.list` tick 可能早於遷移落地 → 看不到 theme 列 → 淺色拍成暗色（本次即踩到）。**拍片要直接 seed `$HOME/.claude/settings.json`**。（首拍 `--plugin-dir` 的 worktree 若沒帶上修正 commit 會假綠——`WT=<path> bash script` 時 `WT=…;` 不 export 就落回腳本預設值。）
+**Related**: scripts/contrast-check.js、scripts/contrast-fixtures/decide-{dark,light}.ansi、B114（單 01M8KGMVT）、B120（單 01M8MD4T4）、[[cc-theme-rgb-contrast]]（memory）。
+
+## 公開金樣的卡面來源：hub feed 不吃沙箱隔離，用 PATH shim 餵合成卡
+**Date**: 2026-11-30 | **Context**: B120 金樣重拍（decide 頁雙主題，`scripts/contrast-fixtures/`）
+**Problem**: 待決頁金樣要拍到卡片內容，而 pane 的卡面來自 hub feed（`fleet decision list`）——沙箱 HOME、`AUTOPILOT_LIVE_DIR` 都隔離不了它；真拍會把操作員的真實待決事項拍進要 commit 的公開 fixture。
+**Solution**: 拍片腳本把 shim 目錄放 `PATH` 最前：同名 `fleet` 腳本收到 `decision list` 時回傳合成種子卡（兩張 open 卡，讓計數列與 j/k 有意義），其餘 argv 原樣轉發真 binary；種子卡標題寫明金樣合成卡。公開 fixture 的每一行都要能回答「這行是操作員的資料嗎」。
+**Related**: scripts/contrast-fixtures/decide-{dark,light}.ansi、B120（單 01M8MD4T4）。
+
+## 別對 harness 已每 tick 讀過的檔開第二個讀者（mod 資料層）
+**Date**: 2026-11-30 | **Context**: B120 themeLightBg 淺色 fallback（autopilot `mods/live/register.ts`）
+**Problem**: 淺色主題判斷在 `config.list` 沒有 theme 列時自己去讀 `.claude.json` 補判——三個帳號測試立刻紅：「read again only when it changed」Expected 1 Received 2（帳號測試會逐次點名讀檔次數），且第二套路徑邏輯寫死 HOME、不認 `CLAUDE_CONFIG_DIR`，沙箱讀錯檔。
+**Root cause**: 同一份檔本來就有一個 per-tick 讀者（讀 oauthAccount 那次）；第二個讀者＝讀次翻倍＋路徑邏輯要各維護一份。
+**Solution**: 不開第二個讀者——在既有讀取點把需要的欄位一併解析進模組變數，fallback 只消費該變數；沒讀到或沒該欄＝維持暗色現狀。先加節流是治標：讀者還是兩個、路徑還是錯（reviewer 確認單讀者方向比節流對）。
+**Related**: AP d5e2e3c80、review 01M8N9W33W、上面「CC statusline 真彩量化器」節的主題落檔更正。
