@@ -1171,7 +1171,7 @@
 
 ### band 快取：決定寫入後 30 秒內舊快取讓剛處理的候選短暫再冒出
 - **Id**: B121
-- **Status**: open
+- **Status**: done
 - **Problem**: band fleet 快取（fleet 單 01M8RDFZQ，已併 autopilot develop 557513ce1）決定寫入（approve/reject）走 bandRawRunner 旁路拿新資料，但一般輪詢（knowledge-review 列表、open-decision show）走 30s 快取——另一席或同席在 30 秒內的寫入不在快取裡，剛處理的候選會短暫再冒出來，最長 30 秒自癒。AP 機制審查（fleet 單 01M8RS283J）的後續小項一，明確不擋換版。
 - **Impact**: 決定後 30 秒內待決頁可能重複顯示剛處理完的候選，操作員可能重複開同一張卡；資料無損。
 - **Trigger**: ready
@@ -1183,7 +1183,7 @@
 
 ### band 快取：/tmp 後備目錄未驗屬主，他人預建目錄可餵假快取
 - **Id**: B122
-- **Status**: open
+- **Status**: done
 - **Problem**: band fleet 快取的 XDG_RUNTIME_DIR 後備路徑 /tmp/autopilot-band-fleet-<uid>：mkdir -p -m 700 對已存在的目錄不會改權限或確認屬主，他人預先建立的目錄會被接受，能餵假快取給 band 顯示。AP 機制審查（fleet 單 01M8RS283J）的後續小項二，明確不擋換版。
 - **Impact**: 只影響 band 顯示、且只在沒有 XDG_RUNTIME_DIR 的主機；目前機隊主機都有 XDG，實際暴露面趨近零。
 - **Trigger**: ready
