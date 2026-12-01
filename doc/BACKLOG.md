@@ -2,7 +2,7 @@
 
 格式依 autopilot `references/backlog-entry.md`；一列一件，細節放在 Pointer 指的地方。自動派工從 Status=open 且 Trigger-Type=ready 的列取下一件。本檔由 `scripts/backlog-view.sh` 從 hippo 紀錄庫產生，不要手改。
 
-<!-- next-id: B121 -->
+<!-- next-id: B123 -->
 
 ### 兩個 dream 同時跑時 signal cursor 競態
 - **Id**: B1
@@ -1168,3 +1168,27 @@
 - **Source**: 操作員裁定經 PM 轉呈（fleet 訊息 01M8M8EVGR91VYNPHJD307AZNJ）；PM 收斂裁定 01M8M95K1FTH7A1WHB0CDYYMFR 指定本列排 READY 最前（view 行序為 id canonical，無法物理前置——派工優先序由本 lane 執行：先 dispatch 本列）
 - **Pointer**: 實作在 autopilot repo mods/live（decide/pane）；對比量測沿用 scripts/contrast-check.js 同尺度（文字 ≥4.5）；規格與驗收在本 repo
 - **Context**: 兩段式：先交一頁設計（自繪 keyhint：文字＋零尺寸 Button 收鍵，雙主題對比腳本實測 ≥4.5）過 PM，再動工。待決頁形式連動：雙欄 209x49 gap 修正已按操作員 11-30 新裁定轉 autopilot（subtask 掛 01M8KBE30，不另開單）。畫面改動以 ux-v7／v7.4 為底，先讀 doc/design/pane-design-language.md 操作員固定準則 R1–R7；交件逐頁與設計稿並排（PM 01M7WKQJ）。develop 現況已有 prompt.help 與操作員手改的 pane 按鍵提示（PM 訊息同前）。相關：B116（hotkey 著色機制結論、豁免去留案，已以改正豁免結案）。
+
+### band 快取：決定寫入後 30 秒內舊快取讓剛處理的候選短暫再冒出
+- **Id**: B121
+- **Status**: open
+- **Problem**: band fleet 快取（fleet 單 01M8RDFZQ，已併 autopilot develop 557513ce1）決定寫入（approve/reject）走 bandRawRunner 旁路拿新資料，但一般輪詢（knowledge-review 列表、open-decision show）走 30s 快取——另一席或同席在 30 秒內的寫入不在快取裡，剛處理的候選會短暫再冒出來，最長 30 秒自癒。AP 機制審查（fleet 單 01M8RS283J）的後續小項一，明確不擋換版。
+- **Impact**: 決定後 30 秒內待決頁可能重複顯示剛處理完的候選，操作員可能重複開同一張卡；資料無損。
+- **Trigger**: ready
+- **Trigger-Type**: ready
+- **Effort**: S
+- **Source**: AP 機制審查回報（fleet 訊息 01M8RS3X20N3KCFFFXA3QD4NG7）
+- **Pointer**: mods/live/fleetcache.ts（快取寫回點）；決定寫入的旁路在 register.ts bandRawRunner
+- **Context**: 修法二選一：決定寫入成功後把新列表寫回快取；或對 knowledge-review 列表、open-decision show 兩個 argv 用較短 TTL。
+
+### band 快取：/tmp 後備目錄未驗屬主，他人預建目錄可餵假快取
+- **Id**: B122
+- **Status**: open
+- **Problem**: band fleet 快取的 XDG_RUNTIME_DIR 後備路徑 /tmp/autopilot-band-fleet-<uid>：mkdir -p -m 700 對已存在的目錄不會改權限或確認屬主，他人預先建立的目錄會被接受，能餵假快取給 band 顯示。AP 機制審查（fleet 單 01M8RS283J）的後續小項二，明確不擋換版。
+- **Impact**: 只影響 band 顯示、且只在沒有 XDG_RUNTIME_DIR 的主機；目前機隊主機都有 XDG，實際暴露面趨近零。
+- **Trigger**: ready
+- **Trigger-Type**: ready
+- **Effort**: S
+- **Source**: AP 機制審查回報（fleet 訊息 01M8RS3X20N3KCFFFXA3QD4NG7）
+- **Pointer**: mods/live/fleetcache.ts（後備目錄建立處）
+- **Context**: 修法二選一：mkdir 後加屬主檢查（uid 對上才用）；或移除 /tmp 後備（無 XDG 就直跑不快取）。
