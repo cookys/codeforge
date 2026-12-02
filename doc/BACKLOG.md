@@ -2,7 +2,7 @@
 
 格式依 autopilot `references/backlog-entry.md`；一列一件，細節放在 Pointer 指的地方。自動派工從 Status=open 且 Trigger-Type=ready 的列取下一件。本檔由 `scripts/backlog-view.sh` 從 hippo 紀錄庫產生，不要手改。
 
-<!-- next-id: B123 -->
+<!-- next-id: B124 -->
 
 ### 兩個 dream 同時跑時 signal cursor 競態
 - **Id**: B1
@@ -1192,3 +1192,14 @@
 - **Source**: AP 機制審查回報（fleet 訊息 01M8RS3X20N3KCFFFXA3QD4NG7）
 - **Pointer**: mods/live/fleetcache.ts（後備目錄建立處）
 - **Context**: 修法二選一：mkdir 後加屬主檢查（uid 對上才用）；或移除 /tmp 後備（無 XDG 就直跑不快取）。
+
+### ctl ship cron 走 rule-based passthrough(無 claude/agy/codex),L2 digest 品質較 LLM 版低
+- **Id**: B123
+- **Status**: open
+- **Impact**: ctl 上 09:00 的 ship cron（mnemos 12-02 通知 01M8TE5EAZK0KR9BQ9M99F9D01）因主機無 claude/agy/codex，digest 走 rule-based passthrough——L2 daily ledger 品質低於 LLM 版，影響腦的 daily ledger 可讀性。
+- **Trigger**: ready
+- **Trigger-Type**: ready
+- **Effort**: S
+- **Source**: mnemos--claude 12-02 通知（01M8TE5EAZK0KR9BQ9M99F9D01）；B13 驗收時發現
+- **Pointer**: scripts/e2e-mnemos-chain.sh（passthrough shim 段）；ctl 主機 ~/.config/mnemos.env
+- **Context**: 二選一：(1) ctl 裝輕量 LLM 引擎（agy 或 ANTHROPIC_API_KEY 直連 Haiku，key 屬操作員卡）；(2) 腦側 digest 改在有的主機代跑再回填。先跟 PM 對齊要不要升級 digest 品質再動工。
