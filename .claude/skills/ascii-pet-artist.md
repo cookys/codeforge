@@ -4,6 +4,10 @@
 
 ## 硬性約束
 
+**行數的權威是 code**：`src/pet/village.rs` 的測試 `every_village_small_art_is_six_rows`
+（每個村落的小圖恰 6 行）與 `src/pet/view.rs` 的 pet.json 契約測試（`art_small` 長度 6）。
+本指南與 code 不一致時，以 code 為準（本檔 2026-11-29 曾把「最多 4 行」統一為 6 行，B29）。
+
 ```
 ascii_small (pet.json／adopt 選單用)：
   - 固定 6 行（五個現有村落皆 6 行；pet.json 契約釘住 6）
@@ -54,7 +58,7 @@ ascii_small: concat!(
 垂直方向（頭重腳輕或相反）製造視覺重量感。
 
 ### 5. 腳是選配
-4 行限制下，腳通常讓 sprite 變醜。
+6 行限制下，腳通常讓 sprite 變醜。
 底部用 `\___/` 或 `~~~~~` 作乾淨收尾比腳好看。
 
 ### 6. 對角消鋸齒
@@ -79,12 +83,12 @@ Box drawing（結構線）：
 ## 工作流程
 
 1. 先確認 anchor points（2-3 個）
-2. 在下面的格紙草稿（10×4 grid）手繪輪廓
+2. 在下面的格紙草稿（10×6 grid）手繪輪廓
 3. 用 `_~^` 磨外緣
 4. 放到 `village.rs` 的 `ascii_small` 測試（`codeforge statusline` 觀察）
 5. 更寬的 `ascii_full` 可以加更多細節
 
-## 10×4 格紙模板
+## 10×6 格紙模板
 
 ```
 0123456789
@@ -93,9 +97,13 @@ Box drawing（結構線）：
           row 1
           row 2
           row 3
+          row 4
+          row 5
 ```
 
 ## 現有角色參考
+
+以下五張與 `src/pet/village.rs` 的 `ascii_small` 同源（皆 6 行）；重畫時兩邊一起改。
 
 ### Ferris（Rust / 橘色）—— 螃蟹
 canonical 來源：rust-lang/ferris-says（@Diggsey）
@@ -108,12 +116,14 @@ original canonical（太寬，需壓縮）：
   / '-----' \
 ```
 
-適配版（≤10 wide）：
+現行版（＝ village.rs 的 `ascii_small`）：
 ```
  _~^~^~_
 \/  oo  \/
- '_ -- _'
-  /----\
+  '_ - _'
+   /---\
+   |   |
+   ~   ~
 ```
 
 ### Spam（Python / 金黃）—— 貓頭鷹
@@ -122,22 +132,28 @@ original canonical（太寬，需壓縮）：
  ((o,o))
   ):::(
   " | "
+  | V |
+  V   V
 ```
 
 ### Blueprint（TypeScript / 藍色）—— 貓
 ```
- /\___/\
-( =^.^= )
- )     (
-  \___/
+/\___/\
+(=^.^=)
+ )   (
+(     )
+ \___/
+  u u
 ```
 
 ### Gopher（Go / 青色）—— 地鼠
 ```
-  ,___,
- (o   o)
- (  >  )
-  '---'
+  (` `)
+ >(. .)<
+  |   |
+  |___|
+  || ||
+  ~~ ~~
 ```
 
 ### Wat（JavaScript / 琥珀）—— 混沌生物
@@ -145,7 +161,9 @@ original canonical（太寬，需壓縮）：
   ??!??
  (#o_o#)
   )   (
+  |   |
   |___|
+  ~~~~~
 ```
 
 ## Phase 2：ANSI art 升級計畫
@@ -174,7 +192,7 @@ Phase 2 daemon TUI pane 寬 24-30 chars、高 16-20 rows，升級為真正的 AN
 加新村莊時，在 `village.rs` 新增一個 `Village { ... }` 項目，確認：
 
 - [ ] `id` 小寫，對應偵測語言的識別符
-- [ ] `ascii_small` ≤ 4 行，每行 ≤ 10 字元
+- [ ] `ascii_small` 恰 6 行（`village.rs` 的測試釘死），每行 ≤ 10 字元
 - [ ] `ascii_full` ≤ 8 行，每行 ≤ 20 字元
 - [ ] `Village::rgb()` match 新增對應的 truecolor 值（參考 ANSI256 palette）
 - [ ] `color: Color::xxx` 用 termcolor 最接近的顏色（向下相容）
