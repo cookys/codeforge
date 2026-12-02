@@ -1,11 +1,12 @@
 //! Account aliases (G36 plan §1). The alias is the only account identifier
 //! G36 ever writes: `AUTOPILOT_ACCOUNT` when it is a valid opaque alias (set by
 //! autopilot's account-pinned dispatch, G37), else a hash of the logged-in account
-//! (organizationUuid + emailAddress from the Claude config JSON), else none: a session with no
+//! (a uuid + emailAddress from the Claude config JSON), else none: a session with no
 //! login is unattributed, never a hash of its config dir (PM 01M7052H79: such a key showed as a
 //! ghost account on every host). The config dir hash is kept only as the collector's root key.
 //! Never an email, account uuid, token or path. Of the login file only three fields are read
-//! (`oauthAccount.{organizationUuid, organizationName, emailAddress}`) and none is kept: the
+//! (`oauthAccount.{organizationUuid|accountUuid, organizationName, emailAddress}`) and none is
+//! kept: the
 //! alias is a hash and the org is a short display name.
 
 use serde::{Deserialize, Serialize};
@@ -123,8 +124,8 @@ pub fn valid_email(s: &str) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum IdentityTier {
-    /// `oauthAccount` is an object with a usable `organizationUuid` + `emailAddress`: an alias
-    /// was derived from it.
+    /// `oauthAccount` is an object with a usable uuid (`organizationUuid`, else
+    /// `accountUuid` for personal logins) + `emailAddress`: an alias was derived from it.
     Present,
     /// An `oauthAccount` object exists but yields no account (missing or empty uuid/email).
     Empty,
@@ -159,7 +160,8 @@ impl IdentityTier {
 pub struct Identity {
     pub alias: String,
     pub org: Option<String>,
-    /// `organizationUuid` verbatim (never shown; written to the quota snapshot as `org_id`).
+    /// The uuid that fed the hash — `organizationUuid`, or `accountUuid` for personal
+    /// logins (B124) — verbatim (never shown; written to the quota snapshot as `org_id`).
     pub org_id: Option<String>,
     pub email: Option<String>,
     /// How the login backed this identity ([`IdentityTier`]): derived identities are `Present`;
@@ -190,6 +192,8 @@ struct Login {
 struct Acct {
     #[serde(rename = "organizationUuid")]
     org_uuid: Option<String>,
+    #[serde(rename = "accountUuid")]
+    account_uuid: Option<String>,
     #[serde(rename = "organizationName")]
     org_name: Option<String>,
     #[serde(rename = "emailAddress")]
@@ -212,11 +216,21 @@ pub fn org_display(name: &str) -> Option<String> {
     (!clean.is_empty()).then_some(clean)
 }
 
-/// The identity in a login file's bytes: needs organizationUuid and emailAddress.
+/// The identity in a login file's bytes: needs a uuid and an emailAddress. The uuid is
+/// `organizationUuid`, falling back to `accountUuid` for personal logins, which have no
+/// organization uuid (B124: without the fallback those seats never get a quota alias).
 fn derive(bytes: &[u8]) -> Option<Identity> {
-    let acct = serde_json::from_slice::<Login>(bytes).ok()?.oauth?;
-    let (uuid, email) = (acct.org_uuid?, acct.email?);
-    if uuid.is_empty() || email.is_empty() {
+    let Acct {
+        org_uuid,
+        account_uuid,
+        org_name,
+        email,
+    } = serde_json::from_slice::<Login>(bytes).ok()?.oauth?;
+    let uuid = org_uuid
+        .filter(|u| !u.is_empty())
+        .or_else(|| account_uuid.filter(|u| !u.is_empty()))?;
+    let email = email?;
+    if email.is_empty() {
         return None;
     }
     let d = Sha256::digest(format!("{uuid}\n{email}").as_bytes());
@@ -224,7 +238,7 @@ fn derive(bytes: &[u8]) -> Option<Identity> {
     let email_shown = Some(email.trim().to_string()).filter(|e| valid_email(e));
     Some(Identity {
         alias: format!("acct-{hex}"),
-        org: acct.org_name.as_deref().and_then(org_display),
+        org: org_name.as_deref().and_then(org_display),
         org_id: Some(uuid),
         email: email_shown,
         tier: IdentityTier::Present,
@@ -695,8 +709,9 @@ mod tests {
         // login is there, it just names nothing; this is NOT the no-login state)
         let no_uuid = r#"{"oauthAccount":{"emailAddress":"me@example.com"}}"#;
         let no_email = r#"{"oauthAccount":{"organizationUuid":"org-1"}}"#;
-        let empty_uuid = login("", "me@example.com", "Acme");
-        for bad in [no_uuid, no_email, empty_uuid.as_str()] {
+        let empty_uuid =
+            r#"{"oauthAccount":{"organizationUuid":"","emailAddress":"me@example.com"}}"#;
+        for bad in [no_uuid, no_email, empty_uuid] {
             assert_eq!(classify_login(bad.as_bytes()), IdentityTier::Empty, "{bad}");
         }
         // none: no object, a null, unparseable bytes, or a valid-JSON file without the key
@@ -712,6 +727,43 @@ mod tests {
         // the env override never read a login: an override lane is none, not empty
         let acct = account_from(Some("acct-1a2b3c4d"), None).unwrap();
         assert_eq!(acct.tier, IdentityTier::None);
+    }
+
+    #[test]
+    fn personal_login_falls_back_to_account_uuid() {
+        // B124: a personal login has no organizationUuid, only accountUuid; without the
+        // fallback those seats never get an alias and the statusline writes no quota file.
+        let personal =
+            r#"{"oauthAccount":{"accountUuid":"acct-uuid-9","emailAddress":"me@example.com"}}"#;
+        let a = derive(personal.as_bytes()).unwrap();
+        let want = {
+            let d = Sha256::digest("acct-uuid-9\nme@example.com");
+            format!(
+                "acct-{}",
+                d.iter()
+                    .take(4)
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>()
+            )
+        };
+        assert_eq!(a.alias, want);
+        assert!(valid_alias(&a.alias) && a.alias.len() == 13);
+        assert_eq!(a.org_id.as_deref(), Some("acct-uuid-9"));
+        assert_eq!(a.email.as_deref(), Some("me@example.com"));
+        assert_eq!(classify_login(personal.as_bytes()), IdentityTier::Present);
+        // an org login keeps feeding organizationUuid into the hash; a personal account
+        // that later gains an organizationUuid changes alias once (accepted trade-off:
+        // quota history splits into a new column).
+        let org = derive(login("org-1", "me@example.com", "Acme").as_bytes()).unwrap();
+        assert_ne!(org.alias, a.alias);
+        // neither uuid (or an empty accountUuid): still nothing
+        for neither in [
+            r#"{"oauthAccount":{"emailAddress":"me@example.com"}}"#,
+            r#"{"oauthAccount":{"accountUuid":"","emailAddress":"me@example.com"}}"#,
+        ] {
+            assert!(derive(neither.as_bytes()).is_none(), "{neither}");
+            assert_eq!(classify_login(neither.as_bytes()), IdentityTier::Empty);
+        }
     }
 
     #[test]
