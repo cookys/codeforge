@@ -7,7 +7,7 @@ pub struct Village {
     pub pet_name: &'static str,
     pub color: Color,
     pub tagline: &'static str,
-    pub ascii_small: &'static str, // 6 行 × ≤10 字（pet.json／adopt 選單用）
+    pub ascii_small: &'static str, // 6 行 × ≤10 字（pet.json／adopt 選單用；行數由下方 every_village_small_art_is_six_rows 釘住，繪圖指南 .claude/skills/ascii-pet-artist.md 以本檔為準）
     pub ascii_full: &'static str,  // 完整版（pet card / TUI 用）
 }
 

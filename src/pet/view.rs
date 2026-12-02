@@ -28,6 +28,11 @@
 //! }
 //! ```
 //! `pet` and `village` are both `null` when no pet has been adopted yet.
+//!
+//! Contract: `village.art_small` is always exactly 6 lines. The row-count
+//! spec is owned by `village.rs` (test `every_village_small_art_is_six_rows`);
+//! the test below pins `art_small` length 6 so a village redraw cannot break
+//! the contract silently.
 
 use crate::pet::state::PetState;
 use crate::pet::village::Village;
