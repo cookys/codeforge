@@ -74,7 +74,12 @@ pub fn run(ctx: &db::Context) -> Result<()> {
         data.others = others;
         data.names = crate::usage::names::load_default();
         // G40: once `<live_dir>/quota/` exists the mirror is the only source on this row (design 7 rule 7).
-        data.mirror = crate::usage::quota_mirror_read::load_for_statusline(now_ms / 1000);
+        // The session's own account is already on the bars from stdin `rate_limits`; its mirror
+        // entry would duplicate the 7d row (operator via PM 01M8VVB0A9), so it is dropped here —
+        // the same own-alias exclusion `read_others` applies on the G36 path.
+        let own_alias = acct.as_ref().map(|a| a.alias.as_str()).unwrap_or("");
+        data.mirror = crate::usage::quota_mirror_read::load_for_statusline(now_ms / 1000)
+            .map(|entries| drop_own_mirror_entry(entries, own_alias));
         // G36: a background `usage collect` at most every 15 min (no SessionEnd hook needed).
         // Never from a test build: current_exe() would be the test harness.
         #[cfg(not(test))]
@@ -637,6 +642,19 @@ fn mirror_segment(
         return out;
     }
     String::new()
+}
+
+/// Drop the session's own account from the mirror band: its 7d is already on the bars from
+/// stdin `rate_limits`, and the hint row is for the others — the same own-alias exclusion
+/// `read_others` applies on the G36 path (operator via PM 01M8VVB0A9).
+fn drop_own_mirror_entry(
+    entries: Vec<crate::usage::quota_mirror_read::QEntry>,
+    own_alias: &str,
+) -> Vec<crate::usage::quota_mirror_read::QEntry> {
+    entries
+        .into_iter()
+        .filter(|e| e.alias != own_alias)
+        .collect()
 }
 
 /// The other accounts on the usage row, only those with a weekly warning: ` · ⏶ name 7d 97% 3d1h
@@ -1415,11 +1433,11 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
         .map(band_facts_pieces)
         .unwrap_or_default();
 
-    // One line: identity left (model ── cwd ⇡⇣ branch [band-facts]), then the band facts and the
-    // version, and the usage bars pinned flush right (operator via PM 01M8VJZ8Q). Width budget,
-    // in the order things give way: the version (dropped whole), the quota hints (a narrower
-    // form), the band facts; cwd and branch shrink so the bars keep their room; the line is cut
-    // only as the last resort.
+    // One line: identity left (model ── cwd ⇡⇣ branch [band-facts]), then the band facts, the
+    // usage bars pinned flush right, and the version last (operator via PM 01M8VVB0A9). Width
+    // budget, in the order things give way: the version (dropped whole), the quota hints (a
+    // narrower form), the band facts; cwd and branch shrink so the bars keep their room; the
+    // line is cut only as the last resort.
     let dimmed = data.context_pct.is_some_and(|p| p > 0.8);
     let delim_c = if dimmed { DELIM_DIM } else { DELIM };
 
@@ -1497,8 +1515,9 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
     );
     let left_vis = 1 + model_vis + 4 + cwd_vis + ab_vis + 1 + branch_vis;
 
-    // The usage bars stay pinned at the right edge (operator via PM 01M8VJZ8Q): the version and
-    // the quota hints sit LEFT of them, and a tight width truncates the hints, never the bars.
+    // The usage bars stay pinned at the right edge (operator via PM 01M8VJZ8Q): the quota hints
+    // sit LEFT of them and the version TRAILS them (operator via PM 01M8VVB0A9); a tight width
+    // truncates the hints, never the bars.
     let facts_avail = width.saturating_sub(left_vis + 2 + usage_bars_vis + 1);
     let (facts, facts_vis) = fit_band_facts(&facts_pieces, facts_avail);
     let now_s = chrono::Utc::now().timestamp();
@@ -1517,14 +1536,15 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
     } else {
         (format!("{hints} "), hints_vis + 1)
     };
-    // Version leads the right block; dropped whole before anything is cut.
+    // Version trails the right block (operator via PM 01M8VVB0A9); dropped whole before
+    // anything is cut, so a tight width loses the version first and the bars last.
     let with_ver = ver_vis > 0
         && left_vis + facts_vis + 3 + ver_vis + hint_block_vis + usage_bars_vis
             <= width.saturating_sub(2);
     let (right, right_vis) = if with_ver {
         (
-            format!("{ver_str}   {hint_block}{usage_bars}"),
-            3 + ver_vis + hint_block_vis + usage_bars_vis,
+            format!("{hint_block}{usage_bars}   {ver_str}"),
+            hint_block_vis + usage_bars_vis + 3 + ver_vis,
         )
     } else {
         (
@@ -1662,9 +1682,9 @@ mod tests {
             assert!(line.contains(part), "{part} missing: {line:?}");
         }
         assert!(line.find("範例專案") < line.find("5h"));
-        // the usage bars are pinned flush right; the version leads the right block, left of them
-        assert!(line.find("v2.1.318") < line.find("ctx"), "{line:?}");
-        assert!(line.ends_with("31%"), "{line:?}");
+        // the usage bars are pinned flush right; the version trails them (PM 01M8VVB0A9)
+        assert!(line.find("v2.1.318") > line.find("ctx"), "{line:?}");
+        assert!(line.ends_with("v2.1.318"), "{line:?}");
         // the threshold is the content: identity + 2 spaces + version and usage
         let pad = {
             let mut best = 0;
@@ -1711,21 +1731,62 @@ mod tests {
             )],
             ..Default::default()
         };
-        // operator-visible pane widths: the line is exactly `width` columns and the ctx bar is
-        // its tail (PM 01M8VJZ8Q — the bars never move, hints truncate first); CJK cwd included
+        // operator-visible pane widths: the line is exactly `width` columns and its tail is the
+        // version when it fits, else the ctx bar (PM 01M8VJZ8Q — bars never move, hints and the
+        // version give way first; PM 01M8VVB0A9 — version trails everything); CJK cwd included
         for w in [160, 120, 100] {
             let line = &compact_lines(&data, w)[0];
             assert_eq!(vis(line), w, "width {w}: {line:?}");
-            assert!(line.ends_with("16%"), "width {w}: {line:?}");
-            // version and the other-account hint both sit LEFT of the bars
             let ctx_at = line.rfind("ctx").expect("ctx bar present");
+            match line.find("v2.1.318") {
+                Some(ver_at) => {
+                    assert!(ver_at > ctx_at, "width {w}: {line:?}");
+                    assert!(line.ends_with("v2.1.318"), "width {w}: {line:?}");
+                }
+                None => assert!(line.ends_with("16%"), "width {w}: {line:?}"),
+            }
+            // the other-account hint sits LEFT of the bars
             if let Some(hint_at) = line.find("personal") {
                 assert!(hint_at < ctx_at, "width {w}: {line:?}");
             }
-            if let Some(ver_at) = line.find("v2.1.318") {
-                assert!(ver_at < ctx_at, "width {w}: {line:?}");
+        }
+    }
+
+    #[test]
+    fn version_is_the_last_segment_when_it_fits() {
+        // operator via PM 01M8VVB0A9: the version chip is the rightmost segment — bars and
+        // hints stay left of it; when it no longer fits it is dropped whole and the ctx bar
+        // is the tail again.
+        let data = StatusInput {
+            model: Some("Opus 5.5".into()),
+            cwd: Some("/tmp/範例專案".into()),
+            version: Some("2.1.332".into()),
+            context_pct: Some(0.12),
+            five_hour_pct: Some(0.79),
+            five_hour_resets_at: Some(chrono::Utc::now().timestamp() + 1800),
+            seven_day_pct: Some(0.79),
+            seven_day_resets_at: Some(chrono::Utc::now().timestamp() + 10 * 3600 + 57 * 60),
+            ..Default::default()
+        };
+        // at the operator's own width the version is present and last (the lock, not just
+        // the conditional)
+        let wide = &compact_lines(&data, 209)[0];
+        assert!(wide.ends_with("v2.1.332"), "{wide:?}");
+        for w in [209, 160, 120, 100] {
+            let line = &compact_lines(&data, w)[0];
+            assert!(vis(line) <= w, "width {w}: {line:?}");
+            let ctx_at = line.rfind("ctx").expect("ctx bar present");
+            // when the version fits it is the tail, right of the bars; when it does not, the
+            // ctx bar (or the width cut) is
+            let ver_at = line.find("v2.1.332");
+            if let Some(ver_at) = ver_at {
+                assert!(ver_at > ctx_at, "width {w}: {line:?}");
+                assert!(line.ends_with("v2.1.332"), "width {w}: {line:?}");
             }
         }
+        // at a tight width the version is dropped whole and the line is still one row
+        let tight = &compact_lines(&data, 80)[0];
+        assert_eq!(tight.find("v2.1.332"), None, "{tight:?}");
     }
 
     /// (g) statusline fixture from p0/statusline.json ⇒ main file matches
@@ -1967,6 +2028,40 @@ mod tests {
         // narrowest form: alias and value only
         let tight = strip_ansi(&quota_segment(&data, Q_NOW, 3 + vis("work 62%"), false, &c));
         assert_eq!(tight, " · work 62%");
+    }
+
+    #[test]
+    fn mirror_band_drops_the_own_account_entry() {
+        // operator via PM 01M8VVB0A9: the own 7d is already on the bars from stdin
+        // `rate_limits`; the mirror hint must not repeat it. Same own-alias rule as
+        // `read_others` on the G36 path.
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path().join("quota/claude");
+        std::fs::create_dir_all(&d).unwrap();
+        let now = Q_NOW;
+        for alias in ["personal", "work"] {
+            let rec = serde_json::json!({"schema": "fleet.quota/1", "provider": "claude", "alias": alias,
+                "visibility": "L3", "host_role": "agent", "refusal": null, "token_state": "unknown",
+                "token_state_at": null, "token_issued_at": null, "token_expires_at": null,
+                "windows": [{"kind": "weekly", "utilization": 0.77, "used": null, "limit": null, "unit": null,
+                    "resets_at": now + 18000, "source": "passive", "observed_at": now - 60}]});
+            let row = serde_json::json!({"writer_courier": "local", "host_role": "agent",
+                "observed_at_hub": null, "skewed": false, "record": rec});
+            let view = serde_json::json!({"schema": "fleet.quota-view/1", "namespace": null,
+                "hub_offset": 0, "rows": [row]});
+            std::fs::write(d.join(format!("{alias}.json")), view.to_string()).unwrap();
+        }
+        let entries =
+            crate::usage::quota_mirror_read::load_from(t.path(), now).expect("quota dir exists");
+        assert_eq!(entries.len(), 2, "{entries:?}");
+
+        // no login (empty own alias): nothing is dropped
+        let all = drop_own_mirror_entry(entries, "");
+        assert_eq!(all.len(), 2, "{all:?}");
+
+        let kept = drop_own_mirror_entry(all, "personal");
+        assert!(!kept.iter().any(|e| e.alias == "personal"), "{kept:?}");
+        assert!(kept.iter().any(|e| e.alias == "work"), "{kept:?}");
     }
 
     #[test]
