@@ -236,6 +236,18 @@ fn ingest_from_dir(
     );
 }
 
+/// 刪檔前的競態防護:自讀取後 mtime 變了 = 被並行 hook 原子替換成新 digest(路徑已
+/// 指向未讀新檔),不刪、留待下次 ingest 重讀。取不到 mtime → 當作沒變,維持舊行為。
+fn rewritten_since_read(mtime_at_read: Option<std::time::SystemTime>, path: &Path) -> bool {
+    match (
+        mtime_at_read,
+        std::fs::metadata(path).and_then(|m| m.modified()).ok(),
+    ) {
+        (Some(a), Some(b)) => a != b,
+        _ => false,
+    }
+}
+
 fn ingest_from_dir_with_verifier<F>(
     dir: &Path,
     cwd_filter: Option<&CwdFilter>,
@@ -271,11 +283,20 @@ fn ingest_from_dir_with_verifier<F>(
 
         // 既有殘留 `processed:true`(收嚴前舊行為標記後留檔的)→ 已吸過,直接刪掉收尾,不重收。
         // 與 cwd 無關(旗標只在成功吸入後設),故先於 cwd filter。
+        // 競態防護同下方成功路徑:殘留檔若在讀取後被並行 hook 原子替換成新 digest
+        // (mtime 變),路徑已指向未讀新檔——不刪,留待下次 ingest 重讀。
         if v.get("processed")
             .and_then(|p| p.as_bool())
             .unwrap_or(false)
         {
-            let _ = std::fs::remove_file(&path);
+            if rewritten_since_read(mtime_at_read, &path) {
+                eprintln!(
+                    "ℹ ingest-digests: processed 殘留 {} 讀取後被改寫,本輪不刪,留待下次重讀",
+                    path.display()
+                );
+            } else {
+                let _ = std::fs::remove_file(&path);
+            }
             continue;
         }
 
@@ -357,13 +378,7 @@ fn ingest_from_dir_with_verifier<F>(
         // 一律刪,不保留(別採「ingested>0 才刪」)。
         // 競態防護:只在「自讀取後 mtime 未變」時刪。若被並行 hook 重寫(新 mtime),不刪、
         // 留待下次 ingest 重讀新內容——寧靠 Mnemos dedup --scan 重收,也不靜默丟未讀 signal。
-        let rewritten = match (
-            mtime_at_read,
-            std::fs::metadata(&path).and_then(|m| m.modified()).ok(),
-        ) {
-            (Some(a), Some(b)) => a != b,
-            _ => false, // 取不到 mtime → 當作沒變,維持「吸完即刪」舊行為。
-        };
+        let rewritten = rewritten_since_read(mtime_at_read, &path);
         if rewritten {
             eprintln!(
                 "ℹ ingest-digests: {} 讀取後被改寫,本輪不刪,留待下次重讀(dedup 收斂)",
@@ -592,6 +607,30 @@ mod tests {
 
         assert_eq!(ingested, 0, "processed:true 不該重收");
         assert!(!digest.exists(), "processed:true 殘留檔應被刪除收尾");
+    }
+
+    #[test]
+    fn rewritten_since_read_detects_concurrent_rewrite() {
+        let temp = TempDir::new().unwrap();
+        let p = temp.path().join("d.json");
+        std::fs::write(&p, b"{}").unwrap();
+        let at_read = std::fs::metadata(&p)
+            .and_then(|m| m.modified())
+            .ok()
+            .unwrap();
+
+        // 讀後未被改寫(mtime 相同) → 不算 rewritten,可刪
+        assert!(!rewritten_since_read(Some(at_read), &p));
+        // 讀後被並行 hook 原子替換(路徑 mtime 較新) → rewritten,不刪
+        assert!(rewritten_since_read(
+            Some(at_read - std::time::Duration::from_secs(1)),
+            &p
+        ));
+        // 取不到當前 mtime(檔已不在) → 當作沒變,維持「可刪」舊行為
+        assert!(!rewritten_since_read(
+            Some(at_read),
+            &temp.path().join("gone.json")
+        ));
     }
 
     #[test]

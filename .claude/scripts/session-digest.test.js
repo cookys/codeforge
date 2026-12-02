@@ -8,6 +8,8 @@ const {
   resolveSeat,
   extractSessionMetadata,
   findCodeforgeRoot,
+  hasCodeforgeDir,
+  writeQueue,
 } = require('./session-digest.js');
 const fs = require('fs');
 const os = require('os');
@@ -456,6 +458,27 @@ test('digest root: a worktree uses its main clone .codeforge', () => {
   assert.strictEqual(findCodeforgeRoot(wt, { home }), null, 'main clone has no .codeforge yet');
   fs.mkdirSync(path.join(main, '.codeforge'));
   assert.strictEqual(findCodeforgeRoot(wt, { home }), main);
+});
+
+// B17: writeQueue 改原子寫(temp + rename)後,寫入讀回一致且不留 .tmp 殘留。
+test('Case 16: writeQueue atomic write - content lands, no tmp leftover', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'b17-queue-'));
+  const queuePath = path.join(tmp, 'improvement-queue.json');
+  writeQueue({ version: 1, items: [{ id: 'a' }] }, queuePath);
+  const onDisk = JSON.parse(fs.readFileSync(queuePath, 'utf8'));
+  assert.strictEqual(onDisk.version, 1);
+  assert.strictEqual(onDisk.items.length, 1);
+  assert.strictEqual(onDisk.items[0].id, 'a');
+  const leftovers = fs.readdirSync(tmp).filter(f => f.endsWith('.tmp'));
+  assert.deepStrictEqual(leftovers, [], 'no .tmp residue after successful write');
+});
+
+// B17: hasCodeforgeDir 對 ENOENT(非 repo 目錄)回 false;真實存在且為目錄才回 true。
+test('Case 17: hasCodeforgeDir ENOENT vs present', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'b17-cfd-'));
+  assert.strictEqual(hasCodeforgeDir(tmp), false, 'no .codeforge dir = false (ENOENT, silent)');
+  fs.mkdirSync(path.join(tmp, '.codeforge'));
+  assert.strictEqual(hasCodeforgeDir(tmp), true, 'real .codeforge dir = true');
 });
 
 console.log(`\nTests completed: ${passedTests}/${totalTests} passed.`);
