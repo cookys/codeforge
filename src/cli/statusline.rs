@@ -72,6 +72,7 @@ pub fn run(ctx: &db::Context) -> Result<()> {
             )
         };
         data.others = others;
+        data.own_org = acct.as_ref().and_then(|a| a.org.clone());
         data.names = crate::usage::names::load_default();
         // G40: once `<live_dir>/quota/` exists the mirror is the only source on this row (design 7 rule 7).
         // The session's own account is already on the bars from stdin `rate_limits`; its mirror
@@ -403,6 +404,10 @@ struct StatusInput {
     mirror: Option<Vec<crate::usage::quota_mirror_read::QEntry>>,
     /// Autopilot band-facts for the compact top row and unified quota styling.
     band_facts: Option<BandFacts>,
+    /// The session's own account's display org (e.g. "cookys"), from the login
+    /// identity; `None` for no-login and override lanes. Names the bars when another
+    /// pool is on the same row.
+    own_org: Option<String>,
 }
 
 // ─── G36 per-account quota (doc/plans/2026-11-03-usage-collector.md §2–3) ─────
@@ -796,6 +801,7 @@ fn read_status_input() -> (StatusInput, serde_json::Value) {
 
             let input = StatusInput {
                 model,
+                own_org: None,
                 cwd: v["cwd"]
                     .as_str()
                     .or_else(|| v["workspace"]["current_dir"].as_str())
@@ -1421,6 +1427,21 @@ fn fit_band_facts(pieces: &[(String, usize)], avail: usize) -> (String, usize) {
 /// Identity left (model ── cwd ⇡⇣ branch [band-facts]), usage then version right. When it
 /// does not fit, band-facts shrink first, then the version goes, then the line is cut at
 /// `width` columns; it never wraps into a second row.
+/// The own bars carry the pool name only when another pool is on the same row: the
+/// hint chips name their account ("personal 7d 77% …") but the bars did not, so one
+/// row read as one account (operator via PM, fleet 01M8VXD1…). The name is the login
+/// identity's display org — the same rendering the snapshot chips use. An override
+/// lane (org None) stays unlabeled, and so do bars with no segments (`─`).
+fn own_pool_label(data: &StatusInput) -> Option<&str> {
+    let other_on_row =
+        !data.others.is_empty() || data.mirror.as_ref().is_some_and(|m| !m.is_empty());
+    if other_on_row {
+        data.own_org.as_deref()
+    } else {
+        None
+    }
+}
+
 fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Result<()> {
     let default_contract = Contract::default();
     let contract = data
@@ -1490,6 +1511,10 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
     }
     let usage_bars = if usage_parts.is_empty() {
         tc("─", delim_c)
+    } else if let Some(pool) = own_pool_label(data) {
+        // another pool's chip names itself on this row; the bars name theirs
+        // (operator via PM, fleet 01M8VXD1…)
+        format!("{} {}", tc(pool, REMAIN), usage_parts.join("   "))
     } else {
         usage_parts.join("   ")
     };
@@ -1750,6 +1775,117 @@ mod tests {
                 assert!(hint_at < ctx_at, "width {w}: {line:?}");
             }
         }
+    }
+
+    #[test]
+    fn no_five_hour_window_draws_no_5h_segment() {
+        // operator via PM 01M8VXD1: an account without a live 5h window shows no 5h
+        // bar — stdin without `five_hour` draws none, whatever the other pools do.
+        let data = StatusInput {
+            model: Some("Opus 5.5".into()),
+            cwd: Some("/tmp/p".into()),
+            five_hour_pct: None,
+            five_hour_resets_at: None,
+            seven_day_pct: Some(0.81),
+            seven_day_resets_at: Some(chrono::Utc::now().timestamp() + 10 * 3600),
+            own_org: Some("cookys".into()),
+            others: vec![quota_snap(
+                "acct-personal",
+                0.97,
+                chrono::Utc::now().timestamp() + 7 * 3600 + 24 * 60,
+            )],
+            ..Default::default()
+        };
+        let line = &compact_lines(&data, 200)[0];
+        assert!(!line.contains("5h"), "{line:?}");
+        assert!(line.contains("7d") && line.contains("81%"), "{line:?}");
+        assert!(line.contains("personal 7d 97%"), "{line:?}");
+    }
+
+    #[test]
+    fn own_bars_carry_the_pool_name_when_another_pool_is_on_the_row() {
+        // operator via PM 01M8VXD1: with a foreign chip ("personal 7d …") on the row,
+        // the own bars name their pool too — one row must not read as one account.
+        let data = StatusInput {
+            model: Some("Opus 5.5".into()),
+            cwd: Some("/tmp/p".into()),
+            five_hour_pct: Some(0.40),
+            five_hour_resets_at: Some(chrono::Utc::now().timestamp() + 3600),
+            seven_day_pct: Some(0.81),
+            seven_day_resets_at: Some(chrono::Utc::now().timestamp() + 10 * 3600),
+            own_org: Some("cookys".into()),
+            others: vec![quota_snap(
+                "acct-personal",
+                0.97,
+                chrono::Utc::now().timestamp() + 7 * 3600 + 24 * 60,
+            )],
+            ..Default::default()
+        };
+        let line = &compact_lines(&data, 200)[0];
+        assert!(line.contains("cookys 5h"), "{line:?}");
+        assert!(line.contains("personal"), "{line:?}");
+        assert!(
+            line.find("personal").unwrap() < line.find("cookys 5h").unwrap(),
+            "{line:?}"
+        );
+    }
+
+    #[test]
+    fn own_bars_stay_unlabeled_when_the_row_has_one_pool() {
+        let data = StatusInput {
+            model: Some("Opus 5.5".into()),
+            cwd: Some("/tmp/p".into()),
+            five_hour_pct: Some(0.40),
+            five_hour_resets_at: Some(chrono::Utc::now().timestamp() + 3600),
+            seven_day_pct: Some(0.81),
+            seven_day_resets_at: Some(chrono::Utc::now().timestamp() + 10 * 3600),
+            own_org: Some("cookys".into()),
+            ..Default::default()
+        };
+        let line = &compact_lines(&data, 200)[0];
+        assert!(!line.contains("cookys"), "{line:?}");
+    }
+
+    #[test]
+    fn the_own_account_is_never_drawn_twice_on_one_row() {
+        // operator via PM 01M8VXD1,「同一池只留一個」: the seat's own snapshot on
+        // disk must not come back as an other-account chip next to the own stdin bars.
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("codeforge/usage/quota");
+        let now_ms = Q_NOW * 1000;
+        let mut data = StatusInput {
+            five_hour_pct: Some(0.40),
+            five_hour_resets_at: Some(Q_NOW + 3600),
+            seven_day_pct: Some(0.81),
+            seven_day_resets_at: Some(Q_NOW + 10 * 3600),
+            ..Default::default()
+        };
+        let own = ident("acct-337c", Some("me@example.com"));
+        let others = record_quota_with(
+            &mut data,
+            &dir,
+            Some(&own),
+            "1a2b3c4d",
+            "sess-1",
+            now_ms,
+            false,
+        );
+        assert!(others.iter().all(|s| s.alias != own.alias), "{others:?}");
+        let mut foreign = quota_snap("acct-9832", 0.77, Q_NOW + 4 * 3600);
+        foreign.written_at_ms = now_ms;
+        foreign.observed_at_ms = Some(now_ms);
+        crate::usage::quota::merge_snapshot_with_warn(&dir, &foreign, None).unwrap();
+        let others = record_quota_with(
+            &mut data,
+            &dir,
+            Some(&own),
+            "1a2b3c4d",
+            "sess-1",
+            now_ms + 1000,
+            false,
+        );
+        assert_eq!(others.len(), 1, "{others:?}");
+        assert_eq!(others[0].alias, "acct-9832");
     }
 
     #[test]
