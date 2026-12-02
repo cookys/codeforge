@@ -1415,10 +1415,11 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
         .map(band_facts_pieces)
         .unwrap_or_default();
 
-    // One line: identity left (model ── cwd ⇡⇣ branch [band-facts]), usage bars, quota chips and
-    // the version right. Width budget, in the order things give way: version first, then the
-    // quota chips (they take the narrower form their drop order defines), then cwd and branch
-    // shrink so the usage bars keep their room; the line is cut only as the last resort.
+    // One line: identity left (model ── cwd ⇡⇣ branch [band-facts]), then the band facts and the
+    // version, and the usage bars pinned flush right (operator via PM 01M8VJZ8Q). Width budget,
+    // in the order things give way: the version (dropped whole), the quota hints (a narrower
+    // form), the band facts; cwd and branch shrink so the bars keep their room; the line is cut
+    // only as the last resort.
     let dimmed = data.context_pct.is_some_and(|p| p > 0.8);
     let delim_c = if dimmed { DELIM_DIM } else { DELIM };
 
@@ -1496,29 +1497,41 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
     );
     let left_vis = 1 + model_vis + 4 + cwd_vis + ab_vis + 1 + branch_vis;
 
-    // Quota chips get what the identity block and the bars leave (the segment counts its own
-    // ` · `), so quota_segment picks a form that fits instead of being cut mid-chip.
-    let usage_left = {
-        let room = width.saturating_sub(left_vis + 2 + usage_bars_vis);
-        let now_s = chrono::Utc::now().timestamp();
-        format!(
-            "{usage_bars}{}",
-            quota_segment(data, now_s, room, own_bars_yellow(data, contract), contract)
-        )
+    // The usage bars stay pinned at the right edge (operator via PM 01M8VJZ8Q): the version and
+    // the quota hints sit LEFT of them, and a tight width truncates the hints, never the bars.
+    let facts_avail = width.saturating_sub(left_vis + 2 + usage_bars_vis + 1);
+    let (facts, facts_vis) = fit_band_facts(&facts_pieces, facts_avail);
+    let now_s = chrono::Utc::now().timestamp();
+    // The hint segment counts its own ` · ` prefix; one cell separates it from the bars.
+    let hint_room = width.saturating_sub(left_vis + facts_vis + 2 + usage_bars_vis + 1);
+    let hints = quota_segment(
+        data,
+        now_s,
+        hint_room,
+        own_bars_yellow(data, contract),
+        contract,
+    );
+    let hints_vis = ansi_vis(&hints);
+    let (hint_block, hint_block_vis) = if hints.is_empty() {
+        (String::new(), 0)
+    } else {
+        (format!("{hints} "), hints_vis + 1)
     };
-    let usage_left_vis = ansi_vis(&usage_left);
-    // Version rightmost; dropped before anything is cut.
-    let with_ver = left_vis + 2 + usage_left_vis + 3 + ver_vis <= width && ver_vis > 0;
+    // Version leads the right block; dropped whole before anything is cut.
+    let with_ver = ver_vis > 0
+        && left_vis + facts_vis + 3 + ver_vis + hint_block_vis + usage_bars_vis
+            <= width.saturating_sub(2);
     let (right, right_vis) = if with_ver {
         (
-            format!("{usage_left}   {ver_str}"),
-            usage_left_vis + 3 + ver_vis,
+            format!("{ver_str}   {hint_block}{usage_bars}"),
+            3 + ver_vis + hint_block_vis + usage_bars_vis,
         )
     } else {
-        (usage_left, usage_left_vis)
+        (
+            format!("{hint_block}{usage_bars}"),
+            hint_block_vis + usage_bars_vis,
+        )
     };
-    let facts_avail = width.saturating_sub(left_vis + 2 + right_vis);
-    let (facts, facts_vis) = fit_band_facts(&facts_pieces, facts_avail);
     let used = left_vis + facts_vis + right_vis;
     let pad = width.saturating_sub(used).max(2);
     let line = format!("{left}{facts}{}{right}", " ".repeat(pad));
@@ -1649,9 +1662,9 @@ mod tests {
             assert!(line.contains(part), "{part} missing: {line:?}");
         }
         assert!(line.find("範例專案") < line.find("5h"));
-        // the version is the last field, flush right; the two-line form's first row too
-        assert!(line.ends_with("v2.1.318"), "{line:?}");
-        assert!(line.find("ctx") < line.find("v2.1.318"));
+        // the usage bars are pinned flush right; the version leads the right block, left of them
+        assert!(line.find("v2.1.318") < line.find("ctx"), "{line:?}");
+        assert!(line.ends_with("31%"), "{line:?}");
         // the threshold is the content: identity + 2 spaces + version and usage
         let pad = {
             let mut best = 0;
@@ -1677,6 +1690,41 @@ mod tests {
             let l = compact_lines(&data, w);
             assert_eq!(l.len(), 1, "width {w}: {l:?}");
             assert!(vis(&l[0]) <= w, "width {w}: {l:?}");
+        }
+    }
+
+    #[test]
+    fn bars_stay_flush_right_when_other_account_hints_present() {
+        let data = StatusInput {
+            model: Some("Opus 5.5".into()),
+            cwd: Some("/tmp/範例專案".into()),
+            version: Some("2.1.318".into()),
+            context_pct: Some(0.16),
+            five_hour_pct: Some(0.08),
+            five_hour_resets_at: Some(chrono::Utc::now().timestamp() + 1800),
+            seven_day_pct: Some(0.74),
+            seven_day_resets_at: Some(chrono::Utc::now().timestamp() + 13 * 3600 + 24 * 60),
+            others: vec![quota_snap(
+                "personal",
+                0.97,
+                chrono::Utc::now().timestamp() + 7 * 3600 + 24 * 60,
+            )],
+            ..Default::default()
+        };
+        // operator-visible pane widths: the line is exactly `width` columns and the ctx bar is
+        // its tail (PM 01M8VJZ8Q — the bars never move, hints truncate first); CJK cwd included
+        for w in [160, 120, 100] {
+            let line = &compact_lines(&data, w)[0];
+            assert_eq!(vis(line), w, "width {w}: {line:?}");
+            assert!(line.ends_with("16%"), "width {w}: {line:?}");
+            // version and the other-account hint both sit LEFT of the bars
+            let ctx_at = line.rfind("ctx").expect("ctx bar present");
+            if let Some(hint_at) = line.find("personal") {
+                assert!(hint_at < ctx_at, "width {w}: {line:?}");
+            }
+            if let Some(ver_at) = line.find("v2.1.318") {
+                assert!(ver_at < ctx_at, "width {w}: {line:?}");
+            }
         }
     }
 
@@ -2581,15 +2629,16 @@ mod tests {
                 .unwrap_or_default()
                 .to_string()
         };
-        // from the separator before the other account (its colour escape precedes the ⏶)
+        // from the separator before the other account (its colour escape precedes the ⏶);
+        // the hint sits LEFT of the own bars now, so it ends where the own 7d label begins
         let other_part = |r: &str| {
             let at = r.find("⏶ b").unwrap();
-            r[r[..at].rfind('·').unwrap()..].to_string()
+            r[r[..at].rfind('·').unwrap()..r.rfind("7d").unwrap()].to_string()
         };
         // own 7d in the yellow band (80-100 %): the 85 % account is bold, not a second yellow
         let r = row1(0.85);
         assert!(
-            r[..r.find('·').unwrap()].contains(&esc),
+            r[r.rfind("7d").unwrap()..].contains(&esc),
             "own bar is yellow: {r:?}"
         );
         assert!(!other_part(&r).contains(&esc), "{r:?}");
