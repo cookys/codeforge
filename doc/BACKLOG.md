@@ -2,7 +2,7 @@
 
 格式依 autopilot `references/backlog-entry.md`；一列一件，細節放在 Pointer 指的地方。自動派工從 Status=open 且 Trigger-Type=ready 的列取下一件。本檔由 `scripts/backlog-view.sh` 從 hippo 紀錄庫產生，不要手改。
 
-<!-- next-id: B124 -->
+<!-- next-id: B125 -->
 
 ### 兩個 dream 同時跑時 signal cursor 競態
 - **Id**: B1
@@ -1203,3 +1203,7 @@
 - **Source**: mnemos--claude 12-02 通知（01M8TE5EAZK0KR9BQ9M99F9D01）；B13 驗收時發現
 - **Pointer**: scripts/e2e-mnemos-chain.sh（passthrough shim 段）；ctl 主機 ~/.config/mnemos.env
 - **Context**: 二選一：(1) ctl 裝輕量 LLM 引擎（agy 或 ANTHROPIC_API_KEY 直連 Haiku，key 屬操作員卡）；(2) 腦側 digest 改在有的主機代跑再回填。先跟 PM 對齊要不要升級 digest 品質再動工。
+
+### statusline 個人帳號登入（oauthAccount 無 organizationUuid）歸名失敗，整席無 quota 檔
+- **Id**: B124
+- **Status**: open
