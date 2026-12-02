@@ -530,11 +530,18 @@ function canonical(p) {
 }
 
 function hasCodeforgeDir(dir) {
+  let st;
   try {
-    return fs.statSync(path.join(dir, '.codeforge')).isDirectory();
-  } catch (_) {
+    st = fs.statSync(path.join(dir, '.codeforge'));
+  } catch (err) {
+    // ENOENT = 不在 codeforge repo,正常路徑回 false;其他(EACCES 等)是可診斷的
+    // 環境問題,靜默吞掉會讓「digest 為什麼沒寫」變成無解謎題。
+    if (err.code !== 'ENOENT') {
+      log('WARN', `hasCodeforgeDir(${dir}) stat failed (code=${err.code || 'unknown'}): ${err.message}`);
+    }
     return false;
   }
+  return st.isDirectory();
 }
 
 /** True when dir is home or an ancestor of it (home sits inside dir). */
@@ -659,11 +666,21 @@ function readQueue() {
 /**
  * Write the improvement queue atomically.
  */
-function writeQueue(queue) {
+function writeQueue(queue, queuePath) {
+  const target = queuePath || IMPROVEMENT_QUEUE_PATH;
   queue.last_updated = new Date().toISOString();
-  const dir = path.dirname(IMPROVEMENT_QUEUE_PATH);
+  const dir = path.dirname(target);
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(IMPROVEMENT_QUEUE_PATH, JSON.stringify(queue, null, 2), 'utf8');
+  // Atomic write: temp + rename(2),同 digest 主寫入(見 writeDigest)——並行 reader
+  // (check-improvements.js、learn skill)永不看到半寫的 queue JSON。
+  const tmpPath = `${target}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, JSON.stringify(queue, null, 2), 'utf8');
+    fs.renameSync(tmpPath, target);
+  } catch (err) {
+    try { fs.unlinkSync(tmpPath); } catch (_) { /* tmp 檔名含 pid,殘留無害 */ }
+    throw err;
+  }
 }
 
 /**
@@ -1260,5 +1277,7 @@ if (require.main === module) {
     resolveSeat,
     extractSessionMetadata,
     findCodeforgeRoot,
+    hasCodeforgeDir,
+    writeQueue,
   };
 }
