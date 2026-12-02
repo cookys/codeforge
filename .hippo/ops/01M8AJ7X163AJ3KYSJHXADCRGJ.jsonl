@@ -8,3 +8,4 @@
 {"op_id":"01M8AJ7X163AJ3KYSJHXADCRGT","actor":"import/autopilot-backlog","at":"2026-11-18T02:20:09.000Z","kind":"set","field":"tags/trigger:event","value":true,"supersedes":[],"create_nonce":"e78f4453dd221a9245bc2c72fae96cee"}
 {"op_id":"01M8AJ7X163AJ3KYSJHXADCRGV","actor":"import/autopilot-backlog","at":"2026-11-18T02:20:09.000Z","kind":"set","field":"visibility","value":"internal","supersedes":[],"create_nonce":"e78f4453dd221a9245bc2c72fae96cee"}
 {"op_id":"01M8AJ7X163AJ3KYSJHXADCRGW","actor":"import/autopilot-backlog","at":"2026-11-18T02:20:09.000Z","kind":"body","body_sha":"sha256:d4dc90f6b03488f07bbc0286fee238141ecbc68ae34149b1e27ec091a90fc6ba","supersedes":[],"create_nonce":"e78f4453dd221a9245bc2c72fae96cee"}
+{"op_id":"01M8TE5WCVHTBJ2EAW7NTHHBRA","actor":"local/cookys-team","at":"2026-12-02T03:53:37.947Z","kind":"close","field":"status","value":"done","supersedes":["01M8AJ7X163AJ3KYSJHXADCRGN"],"create_nonce":"e78f4453dd221a9245bc2c72fae96cee"}

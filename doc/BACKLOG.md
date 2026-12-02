@@ -62,7 +62,7 @@
 
 ### 真實 production ship 對 live Mnemos 端到端驗證
 - **Id**: B13
-- **Status**: open
+- **Status**: done
 - **Since**: 2026-06-15
 - **Origin**: self
 - **Problem**: ship 的端到端只在隔離測試庫驗過；真實 session 結束後對正式 Mnemos 的整條鏈還沒跑過一次。
