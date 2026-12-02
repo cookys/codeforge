@@ -73,8 +73,8 @@ pub fn run(ctx: &db::Context, opts: ShipOpts) -> Result<()> {
 
     // Build the envelope from today's L1 + git.
     let repo = repo_name(&ctx.project_dir);
-    let lessons = build_lessons(ctx, &ledger_date, &rt)?;
-    let provenance = build_provenance(ctx, &lessons);
+    let (lessons, digest_backend) = build_lessons(ctx, &ledger_date, &rt)?;
+    let provenance = build_provenance(ctx, &lessons, digest_backend);
     let ship_id = new_ulid();
     let envelope = LedgerEnvelope {
         ship_id: ship_id.clone(),
@@ -174,18 +174,21 @@ pub fn run(ctx: &db::Context, opts: ShipOpts) -> Result<()> {
     }
 }
 
-/// Build lessons via Haiku digest or rule-based passthrough (§6).
+/// Build lessons via LLM digest (headless chain or Haiku API) or rule-based
+/// passthrough (§6). Returns the lessons plus a `digest_backend` label
+/// ("claude"/"agy"/"codex"/"haiku_api"/"passthrough") for the ledger header
+/// (PM 01M8TEABVW4X: passthrough ledgers must be identifiable at the brain).
 fn build_lessons(
     ctx: &db::Context,
     ledger_date: &str,
     rt: &tokio::runtime::Runtime,
-) -> Result<Vec<LedgerLesson>> {
+) -> Result<(Vec<LedgerLesson>, &'static str)> {
     let store_dir = ctx.project_dir.join("store");
     let project_parent = ctx.project_dir.parent().unwrap_or(Path::new(""));
     let all = digest::scan_l1(&store_dir).unwrap_or_default();
     let selected = digest::select_l1_for_date(&all, ledger_date);
     if selected.is_empty() {
-        return Ok(vec![]);
+        return Ok((vec![], "passthrough"));
     }
 
     // digest prompt(各 backend 共用)。
@@ -198,34 +201,42 @@ fn build_lessons(
 
     // backend fallback 鏈:headless 三引擎(claude -p → agy → codex,見 llm::headless_digest)
     //   → ANTHROPIC_API_KEY(Haiku)→ passthrough。
-    let lessons = match crate::llm::headless_digest(&prompt, &crate::llm::digest_model()) {
-        Ok(json) => digest::parse_digest_json(&json).unwrap_or_else(|e| {
-            eprintln!("⚠ headless digest parse 失敗（{e}）— fallback passthrough");
-            pass()
-        }),
-        Err(e) => {
-            eprintln!("ℹ headless 三引擎不可用（{e}）— 試 ANTHROPIC_API_KEY / passthrough");
-            match std::env::var("ANTHROPIC_API_KEY")
-                .ok()
-                .filter(|k| !k.is_empty())
-            {
-                Some(key) => match rt.block_on(call_haiku(&key, &prompt)) {
-                    Ok(json) => digest::parse_digest_json(&json).unwrap_or_else(|e| {
-                        eprintln!("⚠ Haiku digest parse 失敗（{e}）— passthrough");
-                        pass()
-                    }),
-                    Err(e) => {
-                        eprintln!("⚠ Haiku digest 失敗（{e}）— passthrough");
-                        pass()
+    // 每條出路人馬都記進 backend,隨 provenance 上 ledger 標頭(PM 01M8TEABVW4X)。
+    let (lessons, backend) =
+        match crate::llm::headless_digest_with_usage(&prompt, &crate::llm::digest_model()) {
+            Ok(out) => match digest::parse_digest_json(&out.text) {
+                Ok(json) => (json, out.engine),
+                Err(e) => {
+                    eprintln!("⚠ headless digest parse 失敗（{e}）— fallback passthrough");
+                    (pass(), "passthrough")
+                }
+            },
+            Err(e) => {
+                eprintln!("ℹ headless 三引擎不可用（{e}）— 試 ANTHROPIC_API_KEY / passthrough");
+                match std::env::var("ANTHROPIC_API_KEY")
+                    .ok()
+                    .filter(|k| !k.is_empty())
+                {
+                    Some(key) => match rt.block_on(call_haiku(&key, &prompt)) {
+                        Ok(json) => match digest::parse_digest_json(&json) {
+                            Ok(v) => (v, "haiku_api"),
+                            Err(e) => {
+                                eprintln!("⚠ Haiku digest parse 失敗（{e}）— passthrough");
+                                (pass(), "passthrough")
+                            }
+                        },
+                        Err(e) => {
+                            eprintln!("⚠ Haiku digest 失敗（{e}）— passthrough");
+                            (pass(), "passthrough")
+                        }
+                    },
+                    None => {
+                        eprintln!("ℹ {}", rust_i18n::t!("ship.no_api_key"));
+                        (pass(), "passthrough")
                     }
-                },
-                None => {
-                    eprintln!("ℹ {}", rust_i18n::t!("ship.no_api_key"));
-                    pass()
                 }
             }
-        }
-    };
+        };
 
     // Enrich evidence with today's commits (§5.1 rule 4) + merge same-title (rule 5).
     let mut lessons = digest::merge_lessons(lessons);
@@ -243,7 +254,7 @@ fn build_lessons(
             }
         }
     }
-    Ok(lessons)
+    Ok((lessons, backend))
 }
 
 /// B18 auto-cite-on-ship (spec §9): after a ship, scan today's session transcripts
@@ -274,7 +285,11 @@ fn maybe_auto_cite(
     }
 }
 
-fn build_provenance(ctx: &db::Context, lessons: &[LedgerLesson]) -> serde_json::Value {
+fn build_provenance(
+    ctx: &db::Context,
+    lessons: &[LedgerLesson],
+    digest_backend: &str,
+) -> serde_json::Value {
     let (head, branch) = git_head_branch(&ctx.project_dir);
     let l1_files: Vec<String> = lessons
         .iter()
@@ -288,6 +303,7 @@ fn build_provenance(ctx: &db::Context, lessons: &[LedgerLesson]) -> serde_json::
         "git_head_sha": head,
         "git_branch": branch,
         "haiku_model": HAIKU_MODEL,
+        "digest_backend": digest_backend,
     })
 }
 
