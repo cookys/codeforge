@@ -104,7 +104,7 @@
 
 ### session-digest 落地審查的低優先殘留
 - **Id**: B17
-- **Status**: open
+- **Status**: done
 - **Since**: 2026-06-17
 - **Origin**: self
 - **Problem**: digest 落地審查留下三個已接受的小問題：ingest 刪檔前有極小的時間競態、權限錯誤被靜默吞掉、改善佇列不是原子寫入。
