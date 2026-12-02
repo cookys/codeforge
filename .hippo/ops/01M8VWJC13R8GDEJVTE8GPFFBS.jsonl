@@ -1,0 +1,6 @@
+{"op_id":"01M8VWJC13R8GDEJVTE8GPFFBT","actor":"local/cookys-team","at":"2026-12-02T17:24:21.667Z","kind":"create","field":"kind","value":"issue","create_nonce":"8aa5c70062a75940cf23eae1950f917c"}
+{"op_id":"01M8VWJC13R8GDEJVTE8GPFFBV","actor":"local/cookys-team","at":"2026-12-02T17:24:21.667Z","kind":"set","field":"title","value":"x","supersedes":[],"create_nonce":"8aa5c70062a75940cf23eae1950f917c"}
+{"op_id":"01M8VWJC13R8GDEJVTE8GPFFBW","actor":"local/cookys-team","at":"2026-12-02T17:24:21.667Z","kind":"set","field":"status","value":"open","supersedes":[],"create_nonce":"8aa5c70062a75940cf23eae1950f917c"}
+{"op_id":"01M8VWJC13R8GDEJVTE8GPFFBX","actor":"local/cookys-team","at":"2026-12-02T17:24:21.667Z","kind":"set","field":"visibility","value":"internal","supersedes":[],"create_nonce":"8aa5c70062a75940cf23eae1950f917c"}
+{"op_id":"01M8VWJC13R8GDEJVTE8GPFFBY","actor":"local/cookys-team","at":"2026-12-02T17:24:21.667Z","kind":"body","body_sha":"sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","supersedes":[],"create_nonce":"8aa5c70062a75940cf23eae1950f917c"}
+{"op_id":"01M8VWJHCHV5X8VCTM32HF4F4C","actor":"local/cookys-team","at":"2026-12-02T17:24:27.153Z","kind":"close","field":"status","value":"done","supersedes":["01M8VWJC13R8GDEJVTE8GPFFBW"],"create_nonce":"8aa5c70062a75940cf23eae1950f917c"}
