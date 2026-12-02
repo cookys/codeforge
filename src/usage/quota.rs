@@ -170,10 +170,13 @@ fn window_json(w: &Option<Window>) -> Value {
             resets_at,
             seen: Some(seen),
         }) => {
-            json!({ "pct": pct, "resets_at": resets_at, "seen_at_ms": seen.at_ms, "seen_by": seen.session })
+            json!({ "pct": pct, "resets_at": resets_at, "window_open": true, "seen_at_ms": seen.at_ms, "seen_by": seen.session })
         }
-        Some(w) => json!({ "pct": w.pct, "resets_at": w.resets_at }),
-        None => Value::Null,
+        Some(w) => json!({ "pct": w.pct, "resets_at": w.resets_at, "window_open": true }),
+        // 視窗未開(無觀測)也要寫出欄位:fleet 的 seat_quota.rs 與 autopilot 的
+        // quota-reporter.js 讀 None 時只能當「未知」(PM 單 01M8TAJK3F, A 表 A8)。
+        // pct 0 + window_open:false + resets_at 留空 = 明確的「未開窗」,不是缺資料。
+        None => json!({ "pct": 0, "window_open": false }),
     }
 }
 
@@ -185,6 +188,12 @@ fn valid_session(s: &str) -> bool {
 }
 
 fn window_from(v: &Value) -> Option<Window> {
+    // 新格式(本寫入端)的「未開窗」:pct 0 + window_open:false。讀回 None 保持
+    // Rust 側 Option 語義(merge/live/same_value 全照舊);Null/缺欄(舊檔)照舊
+    // 走到底下解析後回 None。
+    if v["window_open"].as_bool() == Some(false) {
+        return None;
+    }
     let pct = v["pct"].as_f64()?;
     let resets_at = v["resets_at"].as_i64()?;
     let seen = match (v["seen_at_ms"].as_i64(), v["seen_by"].as_str()) {
@@ -545,6 +554,48 @@ mod tests {
     /// Tests merge without a warn channel; the refusal path itself is asserted with one.
     fn merge_snapshot(dir: &Path, snap: &Snapshot) -> std::io::Result<(Snapshot, bool)> {
         merge_snapshot_with_warn(dir, snap, None)
+    }
+
+    // PM 單 01M8TAJK3F(A 表 A8):視窗未開也要寫出 five_hour/seven_day 物件
+    // (pct 0 + window_open:false + resets_at 留空),讀方(fleet seat_quota.rs、
+    // autopilot quota-reporter.js)才拿得到明確的「未開」而不是「未知」。
+    #[test]
+    fn closed_windows_are_written_not_omitted_and_round_trip() {
+        let s = snap("acct-a", NOW_MS, None, None);
+        let v = s.to_json();
+        for key in ["five_hour", "seven_day"] {
+            let w = &v[key];
+            assert!(w.is_object(), "{key} 未開窗也必須是物件(修前是 null)");
+            assert_eq!(w["pct"].as_f64(), Some(0.0));
+            assert_eq!(w["window_open"].as_bool(), Some(false));
+            assert!(
+                w.get("resets_at").is_none(),
+                "{key} 未開窗 resets_at 留空(key 不存在)"
+            );
+        }
+        // round-trip:window_open:false 讀回 None,Option 語義不變
+        let back = Snapshot::from_json(&v).unwrap();
+        assert_eq!(back.five_hour, None);
+        assert_eq!(back.seven_day, None);
+        // 開著的窗:window_open:true,round-trip 數值不變
+        let open = snap(
+            "acct-a",
+            NOW_MS,
+            Some((0.32, NOW_S + 60)),
+            Some((0.8, NOW_S + 3600)),
+        );
+        let ov = open.to_json();
+        assert_eq!(ov["five_hour"]["window_open"].as_bool(), Some(true));
+        assert_eq!(ov["seven_day"]["window_open"].as_bool(), Some(true));
+        let ob = Snapshot::from_json(&ov).unwrap();
+        assert_eq!(ob.five_hour.as_ref().map(|w| w.pct), Some(0.32));
+        assert_eq!(ob.seven_day.as_ref().map(|w| w.pct), Some(0.8));
+        // 舊檔兼容:null/缺欄照舊讀成 None
+        let mut old = open.to_json();
+        old["five_hour"] = Value::Null;
+        let oldback = Snapshot::from_json(&old).unwrap();
+        assert_eq!(oldback.five_hour, None);
+        assert_eq!(oldback.seven_day.as_ref().map(|w| w.pct), Some(0.8));
     }
 
     fn snap(

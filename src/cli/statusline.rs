@@ -2080,7 +2080,8 @@ mod tests {
         assert_eq!(v["seven_day"]["pct"], 0.75);
         assert_eq!(v["seven_day"]["seen_by"], "sess-1");
         assert_eq!(v["seven_day"]["seen_at_ms"], now_ms);
-        assert_eq!(v["five_hour"], serde_json::Value::Null);
+        assert_eq!(v["five_hour"]["pct"], 0);
+        assert_eq!(v["five_hour"]["window_open"], false);
         // an idle session of the same account, still holding a lower value of the same
         // window: the file keeps 0.75 and this session's own bar shows 0.75 too
         let mut idle = StatusInput {
