@@ -1145,7 +1145,7 @@
 
 ### grok-cli 與 trinity (Grok Bot) 的用量來源
 - **Id**: B119
-- **Status**: open
+- **Status**: done
 - **Origin**: peer
 - **Problem**: capacity 的 pool-view 有兩池 source=no_source：grok-cli（alias 2）與 trinity (Grok Bot) 的用量與燒率為未知，hourly-check 旗標 patrol:grok-cli(alias 2)|undeclared_no_source。PM 11-30 裁定 B：capacity 已把 registry 兩列標 excluded 靜音（不當 0 也不當 100），等本 repo 補上用量來源後改回 collecting。
 - **Impact**: 機隊配額盤點（pool-view、rebalance 判斷）看不到這兩個池。
