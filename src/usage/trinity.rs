@@ -195,12 +195,9 @@ pub fn import(reports: &[Report], summary_dir: &Path) -> Result<bool> {
     Ok(true)
 }
 
-fn fresh(observed_ms: i64, now_ms: i64) -> bool {
-    (0..quota::MAX_AGE_MS).contains(&now_ms.checked_sub(observed_ms).unwrap_or(quota::MAX_AGE_MS))
-}
-
 /// The quota snapshot in `summary_dir`/`trinity-quota.json`, or nothing when the file is
-/// missing, older than [`quota::MAX_AGE_MS`], or already past `resets_at`.
+/// missing or already past `resets_at`. An old reading is kept: the bot reports only when woken,
+/// and the reader judges age from `seen_at_ms` (capacity, B119).
 pub fn snapshots(summary_dir: &Path, now_ms: i64) -> Vec<quota::Snapshot> {
     let Some(q) =
         super::fetch::read_capped_json::<QuotaFile>(&summary_dir.join(QUOTA_FILE), QUOTA_MAX)
@@ -208,9 +205,6 @@ pub fn snapshots(summary_dir: &Path, now_ms: i64) -> Vec<quota::Snapshot> {
         return Vec::new();
     };
     if !q.pct.is_finite() || !(0.0..=1.5).contains(&q.pct) {
-        return Vec::new();
-    }
-    if !fresh(q.observed_ms, now_ms) {
         return Vec::new();
     }
     if q.resets_at <= now_ms.div_euclid(1000) {
@@ -356,8 +350,10 @@ mod tests {
         assert_eq!(snap[0].alias, account_key());
         assert!(snap[0].five_hour.is_none());
         assert_eq!(snap[0].seven_day.as_ref().unwrap().pct, 0.41);
-        // older than MAX_AGE_MS
-        assert!(snapshots(dir.path(), ms("2026-11-12T03:00:00Z") + quota::MAX_AGE_MS).is_empty());
+        // days old but before resets_at: kept, with its own observation time
+        let old = snapshots(dir.path(), ms("2026-11-17T00:00:00Z"));
+        let seen = old[0].seven_day.as_ref().unwrap().seen.as_ref().unwrap();
+        assert_eq!(seen.at_ms, ms("2026-11-12T03:00:00Z"));
 
         let newer = parse(
             &line(
