@@ -11,3 +11,4 @@ created: 2026-11-29T08:29:44.911Z
 - **Source**: B110 Result（全綠日 2026-11-29，最早移除日 2026-12-07）
 - **Pointer**: scripts/sentinel-removal-check.sh；doc/specs/codeforge-usage.md「退場條件」；B110 紀錄
 - **Context**: 驗收＝兩側防線與對應 golden 一併移除、check-all 綠、退場 commit 引用本單；移除前重跑檢查確認無新 unknown／FAIL；任一讀回轉紅當日不算，顺延。
+- **併案（PM 裁定 01M913AK5W）**: 本列開工時一併評估已關閉的 B123 方案 C：L2 digest（ctl 走 rule-based）品質是否真的有人在讀；有，才寫「在有引擎的主機代跑回填」的計畫。
