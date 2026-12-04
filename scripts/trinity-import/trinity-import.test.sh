@@ -8,7 +8,7 @@ T=$(mktemp -d)
 L=$(mktemp -d -p /dev/shm)
 trap 'rm -rf "$T" "$L"' EXIT
 export T
-bin="$root/target/debug/codeforge"
+bin="$(cd "$root" && cargo metadata --no-deps --format-version 1 | jq -r .target_directory)/debug/codeforge"
 (cd "$root" && cargo build --quiet)
 mkdir -p "$T/bin"
 cat > "$T/bin/fleet" <<'F'
