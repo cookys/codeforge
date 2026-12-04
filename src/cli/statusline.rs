@@ -13,6 +13,8 @@ use unicode_width::UnicodeWidthStr;
 pub fn run(ctx: &db::Context) -> Result<()> {
     let (mut data, raw) = read_status_input();
     write_live_context(&raw);
+    // why this run wrote no quota file (see `SKIP_*`); `None` = the reading went to the merge
+    let quota_skip: Option<&'static str>;
     let raw_sid = raw["session_id"].as_str().unwrap_or("");
     // The statusline is always one line and never draws the pet: the pet lives in its own tab
     // (operator via PM 01M7MEY1, 2026-11-17). It used to draw a full RPG box unless a fresh
@@ -51,8 +53,8 @@ pub fn run(ctx: &db::Context) -> Result<()> {
         let quota_dir = crate::usage::quota::quota_dir(&live_base);
         let root_hash = crate::usage::alias::path_hash8(&config_dir);
         let session = crate::live::sanitize_session_id(raw_sid);
-        let others = if pin {
-            record_quota_with(
+        let (others, skip) = if pin {
+            record_quota_diag(
                 &mut data,
                 &quota_dir,
                 acct.as_ref(),
@@ -62,15 +64,17 @@ pub fn run(ctx: &db::Context) -> Result<()> {
                 true,
             )
         } else {
-            record_quota(
+            record_quota_diag(
                 &mut data,
                 &quota_dir,
                 acct.as_ref(),
                 &root_hash,
                 &session,
                 now_ms,
+                false,
             )
         };
+        quota_skip = skip;
         data.others = others;
         data.own_org = acct.as_ref().and_then(|a| a.org.clone());
         data.names = crate::usage::names::load_default();
@@ -151,7 +155,7 @@ pub fn run(ctx: &db::Context) -> Result<()> {
     out.flush()?;
 
     let (memory_light, brain_light) = light_words(&brain);
-    crate::pet::view::write_session_view(raw_sid, memory_light, active_l1, brain_light);
+    crate::pet::view::write_session_view(raw_sid, memory_light, active_l1, brain_light, quota_skip);
 
     // Task 8: fire-and-forget detached probe spawn (after render, non-blocking).
     // Conditions: opted_in && should_refresh && lock acquired → spawn child.
@@ -439,6 +443,7 @@ fn apply_disk_quota(data: &mut StatusInput, dir: &std::path::Path, alias: &str, 
 /// is still showing the pre-switch response. That reading is not merged; the bars show
 /// the current account's snapshot on disk instead. Any new read or write error skips the
 /// gate and merges as before, with nothing on stderr.
+#[cfg(test)]
 fn record_quota(
     data: &mut StatusInput,
     dir: &std::path::Path,
@@ -455,6 +460,7 @@ fn record_quota(
 /// The snapshot is filed under that alias with `root: None` (so `root_alias` does not
 /// adopt it), the login timeline is not observed, and the session is pinned. The session
 /// gate still runs with the override alias. Org and email are dropped.
+#[cfg(test)]
 fn record_quota_with(
     data: &mut StatusInput,
     dir: &std::path::Path,
@@ -464,6 +470,29 @@ fn record_quota_with(
     now_ms: i64,
     pin: bool,
 ) -> Vec<crate::usage::quota::Snapshot> {
+    record_quota_diag(data, dir, acct, root, session, now_ms, pin).0
+}
+
+/// Skip reasons written to the session view (`quota.skip_reason`) when this run did not
+/// merge a reading into the account's quota file. `None` means the reading was handed to
+/// the merge (which may still keep the older file by its own rules).
+pub const SKIP_NO_RATE_LIMITS: &str = "no_rate_limits";
+pub const SKIP_NO_LOGIN: &str = "no_login";
+pub const SKIP_INVALID_ALIAS: &str = "invalid_alias";
+pub const SKIP_SESSION_CARRY: &str = "session_carry_other_alias";
+pub const SKIP_NO_ORG_ID: &str = "merge_refused_no_org_id";
+pub const SKIP_MERGE_ERROR: &str = "merge_error";
+
+/// Same as [`record_quota_with`], plus the reason nothing was written (see `SKIP_*`).
+fn record_quota_diag(
+    data: &mut StatusInput,
+    dir: &std::path::Path,
+    acct: Option<&crate::usage::alias::Identity>,
+    root: &str,
+    session: &str,
+    now_ms: i64,
+    pin: bool,
+) -> (Vec<crate::usage::quota::Snapshot>, Option<&'static str>) {
     use crate::usage::alias::Identity;
     use crate::usage::logins::{self, SessionGate};
     use crate::usage::quota::{merge_snapshot_with_warn, read_others, Seen, Snapshot, Window};
@@ -504,7 +533,7 @@ fn record_quota_with(
                     logins::pin_session(parent, root, session, logins::PIN_UNATTRIBUTED, now_ms);
             }
         }
-        return read_others(dir, "", now_ms);
+        return (read_others(dir, "", now_ms), Some(SKIP_NO_LOGIN));
     };
     // a pinned lane must not append itself to the root's login timeline
     if let Some(parent) = dir.parent() {
@@ -563,20 +592,33 @@ fn record_quota_with(
                 _ => false,
             }
         });
+    let skip: Option<&'static str>;
     if carried {
+        skip = Some(SKIP_SESSION_CARRY);
         apply_disk_quota(data, dir, &acct.alias, now_ms);
-    } else if has_limits {
+    } else if !has_limits {
+        skip = Some(SKIP_NO_RATE_LIMITS);
+    } else {
         // B96/B97: a refusal (no-org_id reading vs a known-org book) says so on stderr in the
         // operator's locale — the statusline is a one-shot, so this is what a hand-run
         // operator sees; the hook-captured stderr never reaches the header.
         let msg = crate::usage::quota_view::Tr::current()
             .t("quota.merge_refused", &[("alias", acct.alias.as_str())]);
-        let w: &mut dyn FnMut(&str) = &mut move |tok: &str| {
+        let refused = std::cell::Cell::new(false);
+        let w: &mut dyn FnMut(&str) = &mut |tok: &str| {
             if tok == "no_org_id" {
+                refused.set(true);
                 eprintln!("{msg}")
             }
         };
-        if let Ok((merged, _)) = merge_snapshot_with_warn(dir, &snap, Some(w)) {
+        let merge_res = merge_snapshot_with_warn(dir, &snap, Some(w));
+        skip = match &merge_res {
+            Err(_) => Some(SKIP_MERGE_ERROR),
+            Ok(_) if refused.get() => Some(SKIP_NO_ORG_ID),
+            Ok(_) if !crate::usage::alias::valid_alias(&acct.alias) => Some(SKIP_INVALID_ALIAS),
+            Ok(_) => None,
+        };
+        if let Ok((merged, _)) = merge_res {
             // merge keeps an older file's root; an override must not become this root's alias
             let merged = if pin && merged.root.is_some() {
                 let mut cleared = merged;
@@ -602,7 +644,7 @@ fn record_quota_with(
             }
         }
     }
-    read_others(dir, &acct.alias, now_ms)
+    (read_others(dir, &acct.alias, now_ms), skip)
 }
 
 /// The quota part of the usage row: the mirror's chips when the mirror exists (G40), else the G36
@@ -2355,6 +2397,59 @@ mod tests {
         run("sess-1", Some(0.75), now_ms + 2000);
         run("sess-2", Some(0.48), now_ms + 3000);
         assert_eq!(ids(), ["sess-1", "sess-2"]);
+    }
+
+    #[test]
+    fn record_quota_diag_names_why_nothing_was_written() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("codeforge/usage/quota");
+        let now_ms = Q_NOW * 1000;
+        let limits = || StatusInput {
+            seven_day_pct: Some(0.75),
+            seven_day_resets_at: Some(Q_NOW + 86400),
+            ..Default::default()
+        };
+        let a = ident("acct-a", None);
+        // stdin without rate_limits
+        let (_, why) = record_quota_diag(
+            &mut StatusInput::default(),
+            &dir,
+            Some(&a),
+            "1a2b3c4d",
+            "s1",
+            now_ms,
+            false,
+        );
+        assert_eq!(why, Some(SKIP_NO_RATE_LIMITS));
+        // no login
+        let (_, why) =
+            record_quota_diag(&mut limits(), &dir, None, "1a2b3c4d", "s1", now_ms, false);
+        assert_eq!(why, Some(SKIP_NO_LOGIN));
+        // a reading is merged: no skip reason
+        let (_, why) = record_quota_diag(
+            &mut limits(),
+            &dir,
+            Some(&a),
+            "1a2b3c4d",
+            "s2",
+            now_ms,
+            false,
+        );
+        assert_eq!(why, None);
+        assert!(dir.join("acct-a.json").exists());
+        // same session, same reading, now under another alias: the pre-switch carry-over
+        let b = ident("acct-b", None);
+        let (_, why) = record_quota_diag(
+            &mut limits(),
+            &dir,
+            Some(&b),
+            "1a2b3c4d",
+            "s2",
+            now_ms + 1000,
+            false,
+        );
+        assert_eq!(why, Some(SKIP_SESSION_CARRY));
+        assert!(!dir.join("acct-b.json").exists());
     }
 
     #[test]
