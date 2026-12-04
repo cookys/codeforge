@@ -155,13 +155,7 @@ pub fn run(ctx: &db::Context) -> Result<()> {
     out.flush()?;
 
     let (memory_light, brain_light) = light_words(&brain);
-    crate::pet::view::write_session_view(
-        raw_sid,
-        memory_light,
-        active_l1,
-        brain_light,
-        quota_skip,
-    );
+    crate::pet::view::write_session_view(raw_sid, memory_light, active_l1, brain_light, quota_skip);
 
     // Task 8: fire-and-forget detached probe spawn (after render, non-blocking).
     // Conditions: opted_in && should_refresh && lock acquired → spawn child.
@@ -2426,15 +2420,32 @@ mod tests {
         );
         assert_eq!(why, Some(SKIP_NO_RATE_LIMITS));
         // no login
-        let (_, why) = record_quota_diag(&mut limits(), &dir, None, "1a2b3c4d", "s1", now_ms, false);
+        let (_, why) =
+            record_quota_diag(&mut limits(), &dir, None, "1a2b3c4d", "s1", now_ms, false);
         assert_eq!(why, Some(SKIP_NO_LOGIN));
         // a reading is merged: no skip reason
-        let (_, why) = record_quota_diag(&mut limits(), &dir, Some(&a), "1a2b3c4d", "s2", now_ms, false);
+        let (_, why) = record_quota_diag(
+            &mut limits(),
+            &dir,
+            Some(&a),
+            "1a2b3c4d",
+            "s2",
+            now_ms,
+            false,
+        );
         assert_eq!(why, None);
         assert!(dir.join("acct-a.json").exists());
         // same session, same reading, now under another alias: the pre-switch carry-over
         let b = ident("acct-b", None);
-        let (_, why) = record_quota_diag(&mut limits(), &dir, Some(&b), "1a2b3c4d", "s2", now_ms + 1000, false);
+        let (_, why) = record_quota_diag(
+            &mut limits(),
+            &dir,
+            Some(&b),
+            "1a2b3c4d",
+            "s2",
+            now_ms + 1000,
+            false,
+        );
         assert_eq!(why, Some(SKIP_SESSION_CARRY));
         assert!(!dir.join("acct-b.json").exists());
     }

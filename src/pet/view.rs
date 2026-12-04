@@ -191,7 +191,14 @@ mod tests {
     #[test]
     fn session_view_lands_under_sanitized_name() {
         let dir = tempfile::tempdir().unwrap();
-        let v = build_session_view("a/b:c d", "empty", 0, "hidden", None, "2026-10-31T00:00:00Z");
+        let v = build_session_view(
+            "a/b:c d",
+            "empty",
+            0,
+            "hidden",
+            None,
+            "2026-10-31T00:00:00Z",
+        );
         write_session_view_to(dir.path(), &v).unwrap();
         let path = dir.path().join(DIR).join(SESSION_DIR).join("a_b_c_d.json");
         let back: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
