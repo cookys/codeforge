@@ -230,6 +230,7 @@ pub fn snapshots(summary_dir: &Path, now_ms: i64) -> Vec<quota::Snapshot> {
                 session: String::new(),
             }),
         }),
+        seen_sessions: Vec::new(),
     }]
 }
 

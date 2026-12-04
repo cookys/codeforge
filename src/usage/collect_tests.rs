@@ -450,6 +450,7 @@ fn usage_export_prints_the_validated_email_free_summary() {
             resets_at: now_ms / 1000 + 5 * 86_400,
             seen: None,
         }),
+        seen_sessions: Vec::new(),
     };
     std::fs::write(quota.join("acct-1a2b3c4d.json"), snap.to_json().to_string()).unwrap();
     let (status, stdout, stderr) = export_cli(&e, &live);
@@ -506,6 +507,7 @@ fn usage_export_hourly_prints_the_hourly_document_and_plain_export_stays_the_sum
             resets_at: now_ms / 1000 + 5 * 86_400,
             seen: None,
         }),
+        seen_sessions: Vec::new(),
     };
     std::fs::write(quota.join("acct-1a2b3c4d.json"), snap.to_json().to_string()).unwrap();
     // the project is the last path component; it must not appear in the hourly document
@@ -1406,6 +1408,7 @@ fn a_root_takes_the_alias_of_the_snapshot_naming_it() {
         written_at_ms: at,
         five_hour: None,
         seven_day: None,
+        seen_sessions: Vec::new(),
     };
     let (conn, _) = store::open(&store::usage_dir(&e.data)).unwrap();
     // no snapshot names it, no login: unattributed, never the hash
@@ -2138,6 +2141,7 @@ fn collect_observes_the_login_not_a_fresh_snapshot_of_the_previous_account() {
         written_at_ms: NOW - 60_000,
         five_hour: None,
         seven_day: None,
+        seen_sessions: Vec::new(),
     };
     collect_with_logins(
         &mut conn,

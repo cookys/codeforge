@@ -43,6 +43,17 @@ session、何時看到的；`seen_by` 是清理過的 session id）。同樣的�
 最多落後 30 秒。讀和寫不是同一個原子步驟：兩個 session 在同一瞬間寫入時，較小的值仍可能留下，
 下一次較大值的寫入會再改回來。`summary.json` 的契約不變（只輸出 `pct`，以及有真實重置時間時的 `resets_at`）。
 
+**`seen_sessions`（B125，`codeforge.quota/1` 的加法欄位，schema 名稱不變）**：頂層 `[{"id": "<session id>", "at_ms": <ms>}]`，
+新的在前；`seen_by` 不變（每窗仍只記一個）。同帳號多席時，讀端（fleet courier）用它認出每一席：
+`seen_by == sid` 或某個 `seen_sessions[].id == sid`（項目未過期），百分比仍取自該檔。
+- 只有 statusline 帶 `rate_limits` 讀數的一次寫入登記本 session，讀數輸掉合併也登記；沒有讀數、換登入前殘留的讀數
+  （session gate 判定不併）、`no_org_id` 被拒的讀取都不登記。其他寫入者帶空清單。
+- 同 id 只留最新 `at_ms`；`at_ms` 距這次寫入達 `MAX_AGE_MS`（6 小時）的丟掉（只在寫入時清，讀端要自己判過期）；
+  最多 32 筆，超過丟最舊的；整個檔要在讀取上限 4096 bytes 內，放不下時也丟最舊的。
+- 只為登記而寫時，只換這個清單：`written_at_ms`、`observed_at_ms` 和兩個窗都不動，舊讀數照樣老化。
+  節流：本 session 不在清單，或它的項目超過 `WRITE_EVERY_MS`（30 秒），才為登記而寫。
+- 空清單整個欄位省略；id 規則同 `seen_by`（1–64 個 `[A-Za-z0-9_-]`），壞項目讀檔時略過。
+
 快照的 `written_at_ms` 是**最後一次有讀數被採用**的時間：這次帶來的窗在合併時全部落敗（已重置的窗、較舊的讀數、
 或同一窗較小的值），檔案不重寫，`written_at_ms` 不更新。否則閒置 session 不斷送舊值時，檔案的時間會被刷新，
 舊值永遠不會因超過 6 小時（`MAX_AGE_MS`）而被 statusline 和 `summary.json` 濾掉（2026-11-09 實測：

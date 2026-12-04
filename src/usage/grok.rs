@@ -152,6 +152,7 @@ fn weekly_snapshot(
                 session: String::new(),
             }),
         }),
+        seen_sessions: Vec::new(),
     }
 }
 
@@ -365,6 +366,7 @@ pub fn snapshots(
                     written_at_ms: now_ms,
                     five_hour: None,
                     seven_day: None,
+                    seen_sessions: Vec::new(),
                 }]
             }
         }

@@ -892,6 +892,7 @@ mod tests {
                 seen: None,
             }),
             seven_day: None,
+            seen_sessions: Vec::new(),
         };
         build(
             &[
@@ -932,6 +933,7 @@ mod tests {
                 written_at_ms: 5,
                 five_hour: seen(at_ms),
                 seven_day: None,
+                seen_sessions: Vec::new(),
             };
             build(
                 &[],
@@ -1017,6 +1019,7 @@ mod tests {
             written_at_ms: 5,
             five_hour: None,
             seven_day: None,
+            seen_sessions: Vec::new(),
         };
         let v = build(
             &[],
@@ -1116,6 +1119,7 @@ mod tests {
                 seen: None,
             }),
             auth_state: Some(AuthState::Expired),
+            seen_sessions: Vec::new(),
         };
         let v = build(
             &[],
@@ -1163,6 +1167,7 @@ mod tests {
             }),
             seven_day: None,
             auth_state: None,
+            seen_sessions: Vec::new(),
         };
         let v = build(
             &[],
@@ -1217,6 +1222,7 @@ mod tests {
                 five_hour: None,
                 seven_day: None,
                 auth_state: None,
+                seen_sessions: Vec::new(),
             }),
             &host_alias("h"),
             7,
@@ -1248,6 +1254,7 @@ mod tests {
                 written_at_ms: 5,
                 five_hour: None,
                 seven_day: None,
+                seen_sessions: Vec::new(),
             };
             let v = build(
                 &[],
@@ -1534,6 +1541,7 @@ mod tests {
                 seen: None,
             }),
             seven_day: None,
+            seen_sessions: Vec::new(),
         }
     }
 

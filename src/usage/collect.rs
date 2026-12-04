@@ -565,6 +565,7 @@ pub fn codex_snapshots(conn: &Connection, now_ms: i64) -> Result<Vec<quota::Snap
             written_at_ms: at,
             five_hour: win(r.get(2)?, r.get(3)?),
             seven_day: win(r.get(4)?, r.get(5)?),
+            seen_sessions: Vec::new(),
         })
     })?;
     let mut out = Vec::new();
