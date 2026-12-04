@@ -68,7 +68,7 @@ FAIL=0
 
 # ---- statusline at the five widths ----
 cargo build -q
-BIN="$ROOT/target/debug/codeforge"
+BIN="$(cd "$ROOT" && cargo metadata --no-deps --format-version 1 | jq -r .target_directory)/debug/codeforge"
 for w in "${WIDTHS[@]}"; do
   env -i PATH="$PATH" HOME="$T/home" AUTOPILOT_LIVE_DIR="$T/live" CODEFORGE_DATA_DIR="$T/data" \
     CODEFORGE_DIR="$T/proj/.codeforge" COLUMNS="$w" \

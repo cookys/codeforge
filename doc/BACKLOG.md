@@ -1207,3 +1207,5 @@
 ### statusline 個人帳號登入（oauthAccount 無 organizationUuid）歸名失敗，整席無 quota 檔
 - **Id**: B124
 - **Status**: open
+- **Trigger-Type**: ready
+- **Effort**: S
