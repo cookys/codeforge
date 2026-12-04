@@ -443,6 +443,7 @@ fn apply_disk_quota(data: &mut StatusInput, dir: &std::path::Path, alias: &str, 
 /// is still showing the pre-switch response. That reading is not merged; the bars show
 /// the current account's snapshot on disk instead. Any new read or write error skips the
 /// gate and merges as before, with nothing on stderr.
+#[cfg(test)]
 fn record_quota(
     data: &mut StatusInput,
     dir: &std::path::Path,
@@ -459,6 +460,7 @@ fn record_quota(
 /// The snapshot is filed under that alias with `root: None` (so `root_alias` does not
 /// adopt it), the login timeline is not observed, and the session is pinned. The session
 /// gate still runs with the override alias. Org and email are dropped.
+#[cfg(test)]
 fn record_quota_with(
     data: &mut StatusInput,
     dir: &std::path::Path,
@@ -590,7 +592,7 @@ fn record_quota_diag(
                 _ => false,
             }
         });
-    let mut skip: Option<&'static str> = None;
+    let skip: Option<&'static str>;
     if carried {
         skip = Some(SKIP_SESSION_CARRY);
         apply_disk_quota(data, dir, &acct.alias, now_ms);
