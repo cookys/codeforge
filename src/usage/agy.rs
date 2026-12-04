@@ -150,6 +150,7 @@ pub fn parse(
             written_at_ms: observed_ms,
             five_hour: p.five_hour,
             seven_day: p.seven_day,
+            seen_sessions: Vec::new(),
         })
         .collect()
 }

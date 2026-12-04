@@ -539,6 +539,14 @@ fn record_quota_with(
         observed_at_ms: has_limits.then_some(now_ms),
         five_hour,
         seven_day,
+        // B125: only a run that carried a reading registers its session
+        seen_sessions: has_limits
+            .then(|| Seen {
+                at_ms: now_ms,
+                session: session.to_string(),
+            })
+            .into_iter()
+            .collect(),
     };
     // fingerprint the stdin values before a merge or a disk render replaces them
     let carried = has_limits
@@ -2014,6 +2022,7 @@ mod tests {
                 resets_at,
                 seen: None,
             }),
+            seen_sessions: Vec::new(),
         }
     }
 
@@ -2310,6 +2319,42 @@ mod tests {
         assert_eq!(data.five_hour_pct, None);
         assert_eq!(data.five_hour_resets_at, None);
         assert_eq!(data.seven_day_pct, Some(0.77));
+    }
+
+    #[test]
+    fn only_a_run_with_rate_limits_registers_its_session() {
+        // B125: alternating sessions of one account both stay in the file
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("codeforge/usage/quota");
+        let now_ms = Q_NOW * 1000;
+        let run = |session: &str, pct: Option<f64>, at: i64| {
+            let mut data = StatusInput {
+                seven_day_pct: pct,
+                seven_day_resets_at: pct.map(|_| Q_NOW + 86400),
+                ..Default::default()
+            };
+            record_quota(
+                &mut data,
+                &dir,
+                Some(&ident("acct-a", None)),
+                "1a2b3c4d",
+                session,
+                at,
+            );
+        };
+        let ids = || -> Vec<String> {
+            let snap = crate::usage::quota::read_own(&dir, "acct-a").unwrap();
+            let mut ids: Vec<String> = snap.seen_sessions.into_iter().map(|s| s.session).collect();
+            ids.sort();
+            ids
+        };
+        run("sess-1", Some(0.75), now_ms);
+        run("sess-3", None, now_ms + 500);
+        assert_eq!(ids(), ["sess-1"]);
+        run("sess-2", Some(0.48), now_ms + 1000);
+        run("sess-1", Some(0.75), now_ms + 2000);
+        run("sess-2", Some(0.48), now_ms + 3000);
+        assert_eq!(ids(), ["sess-1", "sess-2"]);
     }
 
     #[test]

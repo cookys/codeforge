@@ -168,6 +168,7 @@ pub fn parse_usages(body: &Value, observed_ms: i64, key_hash: &str) -> Option<qu
         written_at_ms: observed_ms,
         five_hour,
         seven_day,
+        seen_sessions: Vec::new(),
     })
 }
 
@@ -236,6 +237,7 @@ fn snapshot_from_cache(c: &Cache, key_hash: &str) -> Option<quota::Snapshot> {
         written_at_ms: c.observed_ms,
         five_hour,
         seven_day,
+        seen_sessions: Vec::new(),
     })
 }
 
@@ -335,6 +337,7 @@ pub fn snapshots(
                     written_at_ms: now_ms,
                     five_hour: None,
                     seven_day: None,
+                    seen_sessions: Vec::new(),
                 }]
             }
         }

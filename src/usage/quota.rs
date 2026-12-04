@@ -7,7 +7,8 @@
 //!
 //! Staleness: a window whose `resets_at` has passed is unknown; a snapshot older
 //! than [`MAX_AGE_MS`] is dropped. `written_at_ms` is when a reading was last taken: a write
-//! whose windows all lose the merge leaves the file (and its age) as it is.
+//! whose windows all lose the merge leaves the windows and their age as they are (only a
+//! due `seen_sessions` registration rewrites the file).
 //!
 //! Several sessions of one account write the same file, each with the `rate_limits` of
 //! its own last API call, so an idle session holds an old value (measured 2026-11-06:
@@ -65,6 +66,8 @@ pub const MAX_AGE_MS: i64 = 6 * 3600 * 1000;
 /// Bounded read of the snapshot dir.
 pub const MAX_FILES: usize = 16;
 pub const MAX_BYTES: u64 = 4096;
+/// At most this many `seen_sessions` entries; the oldest go first.
+pub const MAX_SEEN_SESSIONS: usize = 32;
 /// The highest `pct` a snapshot carries: Claude Code reports `used_percentage` above 100 on an
 /// overrun, so 1.0..=1.5 is real; a larger reading is stored as this cap (fleet 01M7PDG6).
 pub const PCT_CAP: f64 = 1.5;
@@ -146,6 +149,9 @@ pub struct Snapshot {
     pub written_at_ms: i64,
     pub five_hour: Option<Window>,
     pub seven_day: Option<Window>,
+    /// Sessions that carried a `rate_limits` reading into this file (B125), newest first.
+    /// Empty omits the JSON field. Each id keeps only its latest `at_ms`.
+    pub seen_sessions: Vec<Seen>,
 }
 
 /// `<live_base>/codeforge/usage/quota`.
@@ -279,6 +285,19 @@ impl Snapshot {
         if let Some(ms) = self.observed_at_ms {
             v["observed_at_ms"] = json!(ms);
         }
+        if !self.seen_sessions.is_empty() {
+            v["seen_sessions"] = Value::Array(
+                self.seen_sessions
+                    .iter()
+                    .map(|s| {
+                        json!({
+                            "id": s.session,
+                            "at_ms": s.at_ms,
+                        })
+                    })
+                    .collect(),
+            );
+        }
         v
     }
 
@@ -316,6 +335,22 @@ impl Snapshot {
             .as_str()
             .and_then(crate::usage::alias::IdentityTier::parse);
         let observed_at_ms = v["observed_at_ms"].as_i64().filter(|ms| *ms > 0);
+        let seen_sessions = match &v["seen_sessions"] {
+            Value::Array(entries) => entries
+                .iter()
+                .filter_map(|e| {
+                    let id = e["id"].as_str()?;
+                    if !valid_session(id) {
+                        return None;
+                    }
+                    Some(Seen {
+                        at_ms: e["at_ms"].as_i64()?,
+                        session: id.to_string(),
+                    })
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
         Some(Snapshot {
             alias: alias.to_string(),
             org,
@@ -328,6 +363,7 @@ impl Snapshot {
             written_at_ms: v["written_at_ms"].as_i64()?,
             five_hour: window_from(&v["five_hour"]),
             seven_day: window_from(&v["seven_day"]),
+            seen_sessions,
         })
     }
 
@@ -343,6 +379,59 @@ impl Snapshot {
             (None, Some(b)) => Some(("7d", b)),
             (None, None) => None,
         }
+    }
+}
+
+/// Union of two `seen_sessions` lists: latest `at_ms` per id, unexpired, newest first, capped.
+fn merge_seen(old: &[Seen], new: &[Seen], now_ms: i64) -> Vec<Seen> {
+    let mut best: Vec<Seen> = Vec::new();
+    for s in old.iter().chain(new.iter()) {
+        if !valid_session(&s.session) {
+            continue;
+        }
+        if let Some(prev) = best.iter_mut().find(|e| e.session == s.session) {
+            if s.at_ms > prev.at_ms {
+                prev.at_ms = s.at_ms;
+            }
+        } else {
+            best.push(s.clone());
+        }
+    }
+    best.retain(|s| match now_ms.checked_sub(s.at_ms) {
+        Some(age) => age < MAX_AGE_MS,
+        None => true,
+    });
+    best.sort_by(|a, b| {
+        b.at_ms
+            .cmp(&a.at_ms)
+            .then_with(|| a.session.cmp(&b.session))
+    });
+    best.truncate(MAX_SEEN_SESSIONS);
+    best
+}
+
+/// Whether a session is new to the file or its entry is due for a refresh.
+fn registration_due(old: &[Seen], incoming: &[Seen], now_ms: i64) -> bool {
+    incoming.iter().any(|s| {
+        valid_session(&s.session)
+            && match old.iter().find(|prev| prev.session == s.session) {
+                None => true,
+                Some(prev) => now_ms
+                    .checked_sub(prev.at_ms)
+                    .is_some_and(|age| age > WRITE_EVERY_MS),
+            }
+    })
+}
+
+/// Drop the oldest entries until the file stays readable (at most MAX_BYTES).
+fn fit_seen_bytes(snap: &mut Snapshot) {
+    while !snap.seen_sessions.is_empty()
+        && serde_json::to_vec(&snap.to_json())
+            .map(|bytes| bytes.len() as u64)
+            .unwrap_or(u64::MAX)
+            > MAX_BYTES
+    {
+        snap.seen_sessions.pop();
     }
 }
 
@@ -429,7 +518,11 @@ pub fn merge_snapshot_with_warn(
     let path = dir.join(&file);
     let old = read_bounded(&path);
     let merged = match &old {
-        None => snap.clone(),
+        None => {
+            let mut fresh = snap.clone();
+            fresh.seen_sessions = merge_seen(&[], &snap.seen_sessions, snap.written_at_ms);
+            fresh
+        }
         Some(old) => {
             // A reading that does not carry an org_id (an alias pin, or an unknown writer) must not
             // have its windows merged into a book whose org IS known: that is how a pinned host's
@@ -467,22 +560,36 @@ pub fn merge_snapshot_with_warn(
                 },
                 five_hour,
                 seven_day,
+                seen_sessions: merge_seen(
+                    &old.seen_sessions,
+                    &snap.seen_sessions,
+                    snap.written_at_ms,
+                ),
             }
         }
     };
     if let Some(old) = old.as_ref().filter(|_| !wider_than_0600(&path)) {
-        if merged.written_at_ms == old.written_at_ms && old.written_at_ms != snap.written_at_ms {
-            // nothing taken: the file stays as it is
-            return Ok((merged, false));
-        }
         let age = snap.written_at_ms - old.written_at_ms;
-        if same_value(&old.five_hour, &merged.five_hour)
+        let nothing_taken =
+            merged.written_at_ms == old.written_at_ms && old.written_at_ms != snap.written_at_ms;
+        let same_within = same_value(&old.five_hour, &merged.five_hour)
             && same_value(&old.seven_day, &merged.seven_day)
-            && (0..WRITE_EVERY_MS).contains(&age)
-        {
+            && (0..WRITE_EVERY_MS).contains(&age);
+        if nothing_taken || same_within {
+            // registration alone: the old snapshot with the new list, so neither the write
+            // time nor any window moves and a stale reading still ages out
+            if registration_due(&old.seen_sessions, &snap.seen_sessions, snap.written_at_ms) {
+                let mut kept = old.clone();
+                kept.seen_sessions = merged.seen_sessions.clone();
+                fit_seen_bytes(&mut kept);
+                crate::live::write_live_json(dir, &file, &kept.to_json())?;
+                return Ok((kept, true));
+            }
             return Ok((merged, false));
         }
     }
+    let mut merged = merged;
+    fit_seen_bytes(&mut merged);
     crate::live::write_live_json(dir, &file, &merged.to_json())?;
     Ok((merged, true))
 }
@@ -623,6 +730,7 @@ mod tests {
             written_at_ms: at_ms,
             five_hour: w(five),
             seven_day: w(seven),
+            seen_sessions: Vec::new(),
         }
     }
 
@@ -1383,5 +1491,234 @@ mod tests {
             crate::live::write_live_json(&dir, &format!("{}.json", s.alias), &s.to_json()).unwrap();
         }
         assert_eq!(read_others(&dir, "x", NOW_MS).len(), MAX_FILES);
+    }
+
+    fn entry(id: &str, at_ms: i64) -> Seen {
+        Seen {
+            at_ms,
+            session: id.to_string(),
+        }
+    }
+
+    fn ids_of(dir: &std::path::Path, alias: &str) -> Vec<String> {
+        read_own(dir, alias)
+            .unwrap()
+            .seen_sessions
+            .iter()
+            .map(|s| s.session.clone())
+            .collect()
+    }
+
+    #[test]
+    fn two_sessions_keep_both_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = snap("acct", NOW_MS, Some((0.40, NOW_S)), None);
+        a.seen_sessions = vec![entry("session-a", NOW_MS)];
+        let (stored, wrote) = merge_snapshot(dir.path(), &a).unwrap();
+        assert!(wrote);
+        assert_eq!(stored.seen_sessions.len(), 1);
+
+        let mut b = snap("acct", NOW_MS + 1_000, Some((0.50, NOW_S)), None);
+        b.seen_sessions = vec![entry("session-b", NOW_MS + 1_000)];
+        let (stored, wrote) = merge_snapshot(dir.path(), &b).unwrap();
+        assert!(wrote);
+        let mut ids = ids_of(dir.path(), "acct");
+        ids.sort();
+        assert_eq!(ids, vec!["session-a".to_string(), "session-b".to_string()]);
+        assert!(stored
+            .seen_sessions
+            .iter()
+            .any(|s| s.session == "session-a"));
+        assert!(stored
+            .seen_sessions
+            .iter()
+            .any(|s| s.session == "session-b"));
+    }
+
+    #[test]
+    fn losing_reading_registers_without_touching_windows_or_write_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut first = snap("acct", NOW_MS, Some((0.80, NOW_S)), Some((0.30, NOW_S)));
+        first.observed_at_ms = Some(NOW_MS);
+        first.seen_sessions = vec![entry("winner", NOW_MS)];
+        let (stored, wrote) = merge_snapshot(dir.path(), &first).unwrap();
+        assert!(wrote);
+        assert_eq!(stored.written_at_ms, NOW_MS);
+
+        let mut lower = snap(
+            "acct",
+            NOW_MS + 2_000,
+            Some((0.10, NOW_S)),
+            Some((0.05, NOW_S)),
+        );
+        lower.observed_at_ms = Some(NOW_MS + 2_000);
+        lower.seen_sessions = vec![entry("loser", NOW_MS + 2_000)];
+        let (stored, wrote) = merge_snapshot(dir.path(), &lower).unwrap();
+        assert!(wrote);
+        assert_eq!(stored.written_at_ms, NOW_MS);
+        assert_eq!(stored.observed_at_ms, Some(NOW_MS));
+        assert_eq!(stored.five_hour.as_ref().map(|w| w.pct), Some(0.80));
+        assert_eq!(stored.seven_day.as_ref().map(|w| w.pct), Some(0.30));
+        let on_disk = read_own(dir.path(), "acct").unwrap();
+        assert_eq!(on_disk.written_at_ms, NOW_MS);
+        assert_eq!(on_disk.observed_at_ms, Some(NOW_MS));
+        assert_eq!(on_disk.five_hour.as_ref().map(|w| w.pct), Some(0.80));
+        assert_eq!(on_disk.seven_day.as_ref().map(|w| w.pct), Some(0.30));
+        assert!(on_disk
+            .seen_sessions
+            .iter()
+            .any(|s| s.session == "winner" && s.at_ms == NOW_MS));
+        assert!(on_disk
+            .seen_sessions
+            .iter()
+            .any(|s| s.session == "loser" && s.at_ms == NOW_MS + 2_000));
+    }
+
+    #[test]
+    fn registration_throttle_is_per_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = snap("acct", NOW_MS, Some((0.40, NOW_S)), None);
+        a.seen_sessions = vec![entry("session-a", NOW_MS)];
+        assert!(merge_snapshot(dir.path(), &a).unwrap().1);
+
+        let mut again = snap("acct", NOW_MS + 1_000, Some((0.40, NOW_S)), None);
+        again.seen_sessions = vec![entry("session-a", NOW_MS + 1_000)];
+        let (stored, wrote) = merge_snapshot(dir.path(), &again).unwrap();
+        assert!(!wrote);
+        let on_disk = read_own(dir.path(), "acct").unwrap();
+        assert_eq!(on_disk.seen_sessions, vec![entry("session-a", NOW_MS)]);
+        assert_eq!(on_disk.written_at_ms, NOW_MS);
+        let _ = stored;
+
+        let mut higher = snap("acct", NOW_MS + 5_000, Some((0.70, NOW_S)), None);
+        higher.seen_sessions = vec![entry("session-b", NOW_MS + 5_000)];
+        let (stored, wrote) = merge_snapshot(dir.path(), &higher).unwrap();
+        assert!(wrote);
+        assert_eq!(stored.written_at_ms, NOW_MS + 5_000);
+        assert!(stored
+            .seen_sessions
+            .iter()
+            .any(|s| s.session == "session-a" && s.at_ms == NOW_MS));
+
+        let mut stale = snap("acct", NOW_MS + 5_000 + 1_000, Some((0.10, NOW_S)), None);
+        stale.seen_sessions = vec![entry("session-a", NOW_MS + 6_000)];
+        assert!(!merge_snapshot(dir.path(), &stale).unwrap().1);
+
+        let refresh_at = NOW_MS + 5_000 + WRITE_EVERY_MS;
+        let mut refresh = snap("acct", refresh_at, Some((0.10, NOW_S)), None);
+        refresh.seen_sessions = vec![entry("session-a", refresh_at)];
+        let (stored, wrote) = merge_snapshot(dir.path(), &refresh).unwrap();
+        assert!(wrote);
+        assert_eq!(stored.written_at_ms, NOW_MS + 5_000);
+        assert!(stored
+            .seen_sessions
+            .iter()
+            .any(|s| s.session == "session-a" && s.at_ms == refresh_at));
+        assert_eq!(stored.five_hour.as_ref().map(|w| w.pct), Some(0.70));
+    }
+
+    #[test]
+    fn seen_sessions_expire_at_max_age() {
+        let dir = tempfile::tempdir().unwrap();
+        let old_at = NOW_MS - MAX_AGE_MS;
+        let mut old = snap("acct", old_at, Some((0.40, NOW_S)), None);
+        old.seen_sessions = vec![entry("expired", old_at), entry("fresh-then", old_at)];
+        assert!(merge_snapshot(dir.path(), &old).unwrap().1);
+        assert_eq!(ids_of(dir.path(), "acct").len(), 2);
+
+        let mut now = snap("acct", NOW_MS, Some((0.40, NOW_S)), None);
+        now.seen_sessions = vec![entry("fresh-then", NOW_MS - 1)];
+        let (stored, wrote) = merge_snapshot(dir.path(), &now).unwrap();
+        assert!(wrote);
+        assert!(stored.seen_sessions.iter().all(|s| s.session != "expired"));
+        assert!(stored
+            .seen_sessions
+            .iter()
+            .any(|s| s.session == "fresh-then" && s.at_ms == NOW_MS - 1));
+    }
+
+    #[test]
+    fn seen_sessions_cap_at_32_dropping_oldest() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..33 {
+            let mut s = snap("acct", NOW_MS + i, Some((0.20, NOW_S)), None);
+            s.seen_sessions = vec![entry(&format!("s{i:02}"), NOW_MS + i)];
+            assert!(merge_snapshot(dir.path(), &s).unwrap().1);
+        }
+        let on_disk = read_own(dir.path(), "acct").unwrap();
+        assert_eq!(on_disk.seen_sessions.len(), 32);
+        assert!(on_disk.seen_sessions.iter().all(|s| s.session != "s00"));
+        assert!(on_disk.seen_sessions.iter().any(|s| s.session == "s01"));
+        assert!(on_disk.seen_sessions.iter().any(|s| s.session == "s32"));
+        assert_eq!(on_disk.written_at_ms, NOW_MS);
+    }
+
+    #[test]
+    fn parse_skips_bad_seen_sessions() {
+        let mut s = snap("acct", NOW_MS, Some((0.20, NOW_S)), None);
+        s.seen_sessions = vec![entry("good_id", NOW_MS)];
+        let mut v = s.to_json();
+        v["seen_sessions"] = json!([
+            {"id": "good_id", "at_ms": NOW_MS},
+            {"id": "", "at_ms": NOW_MS},
+            {"id": "has space", "at_ms": NOW_MS},
+            {"id": "x".repeat(65), "at_ms": NOW_MS},
+            {"id": "no-stamp"},
+            {"id": "bad-stamp", "at_ms": "soon"},
+            {"at_ms": NOW_MS},
+            {"id": "also-good", "at_ms": NOW_MS - 5}
+        ]);
+        let parsed = Snapshot::from_json(&v).unwrap();
+        assert_eq!(
+            parsed.seen_sessions,
+            vec![entry("good_id", NOW_MS), entry("also-good", NOW_MS - 5)]
+        );
+
+        v.as_object_mut().unwrap().remove("seen_sessions");
+        assert!(Snapshot::from_json(&v).unwrap().seen_sessions.is_empty());
+        v["seen_sessions"] = json!({});
+        assert!(Snapshot::from_json(&v).unwrap().seen_sessions.is_empty());
+        v["seen_sessions"] = json!(null);
+        assert!(Snapshot::from_json(&v).unwrap().seen_sessions.is_empty());
+    }
+
+    #[test]
+    fn seen_file_stays_within_max_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = snap("acct", NOW_MS, Some((0.20, NOW_S)), Some((0.10, NOW_S)));
+        s.email = Some(format!("{}@example.com", "e".repeat(60)));
+        s.seen_sessions = (0..32)
+            .map(|i| entry(&format!("{i:064}"), NOW_MS - i))
+            .collect();
+        let (stored, wrote) = merge_snapshot(dir.path(), &s).unwrap();
+        assert!(wrote);
+        let path = dir.path().join("acct.json");
+        let len = std::fs::metadata(&path).unwrap().len();
+        assert!(len <= MAX_BYTES);
+        assert!(serde_json::to_vec(&stored.to_json()).unwrap().len() as u64 <= MAX_BYTES);
+        assert!(read_own(dir.path(), "acct").unwrap().seen_sessions.len() <= 32);
+        assert!(!stored.seen_sessions.is_empty());
+    }
+
+    #[test]
+    fn org_id_refusal_registers_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut known = snap("acct", NOW_MS, Some((0.40, NOW_S)), None);
+        known.org_id = Some("org-uuid".to_string());
+        known.seen_sessions = vec![entry("resident", NOW_MS)];
+        assert!(merge_snapshot(dir.path(), &known).unwrap().1);
+
+        let mut bare = snap("acct", NOW_MS + 1_000, Some((0.90, NOW_S)), None);
+        bare.org_id = None;
+        bare.seen_sessions = vec![entry("intruder", NOW_MS + 1_000)];
+        let (stored, wrote) = merge_snapshot(dir.path(), &bare).unwrap();
+        assert!(!wrote);
+        assert_eq!(stored.written_at_ms, NOW_MS);
+        assert_eq!(stored.five_hour.as_ref().map(|w| w.pct), Some(0.40));
+        assert_eq!(stored.seen_sessions, vec![entry("resident", NOW_MS)]);
+        assert_eq!(
+            read_own(dir.path(), "acct").unwrap().seen_sessions,
+            vec![entry("resident", NOW_MS)]
+        );
     }
 }
