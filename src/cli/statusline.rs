@@ -430,7 +430,7 @@ fn apply_disk_quota(data: &mut StatusInput, dir: &std::path::Path, alias: &str, 
 }
 
 /// Merge this account's quota into its snapshot when Claude Code reported `rate_limits`
-/// (throttled, 0600; a window's value only grows, see `quota::merge_snapshot_with_warn`) and show
+/// (throttled, 0600; another session cannot lower a window, see `quota::merge_snapshot_with_warn`) and show
 /// the merged value on this session's own bars, so an idle session no longer shows the
 /// lower value of its last API call. Then read the other accounts' snapshots back.
 /// Never fails the statusline: a write or read error only means fewer accounts shown.

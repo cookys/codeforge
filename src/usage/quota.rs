@@ -221,6 +221,9 @@ fn window_from(v: &Value) -> Option<Window> {
 /// One window after `new` was observed on top of `old`. Within one window (reset times less
 /// than [`SAME_WINDOW_S`] apart) the larger percentage wins (a tie takes `new`, so its `seen` is
 /// the latest confirmation): an idle session reports the lower value of its last API call.
+/// The same non-empty `session` on both sides' `seen` also takes `new`, so a later lower reading
+/// from that session replaces the earlier one. A lower value from a different session is still
+/// dropped.
 /// Two different windows: one whose reset has passed never replaces one still running;
 /// otherwise the newer reading wins (`seen`, falling back to the later reset when neither has
 /// one). A missing side keeps the other.
@@ -230,7 +233,11 @@ pub fn merge_window(old: Option<&Window>, new: Option<&Window>) -> Option<Window
         (o, None) => o.cloned(),
         (Some(o), Some(n)) => {
             let take_new = if (n.resets_at - o.resets_at).abs() < SAME_WINDOW_S {
-                n.pct >= o.pct
+                let same_session = match (&o.seen, &n.seen) {
+                    (Some(a), Some(b)) => !a.session.is_empty() && a.session == b.session,
+                    _ => false,
+                };
+                n.pct >= o.pct || same_session
             } else {
                 let at = |w: &Window| w.seen.as_ref().map(|s| s.at_ms);
                 match at(o).max(at(n)) {
@@ -1342,6 +1349,47 @@ mod tests {
                 session: "sess-active".into()
             })
         );
+    }
+
+    #[test]
+    fn the_same_session_lowering_its_own_window_is_taken_and_renews_the_age() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("q");
+        let at_pct = |at: i64, pct: f64| {
+            let mut s = snap("acct-a", at, None, Some((pct, NOW_S + 3 * 86_400)));
+            s.seven_day = seen(s.seven_day, at, "sess-a");
+            s
+        };
+        assert!(merge_snapshot(&dir, &at_pct(NOW_MS, 0.96)).unwrap().1);
+        let later = NOW_MS + 3_600_000;
+        let (merged, wrote) = merge_snapshot(&dir, &at_pct(later, 0.82)).unwrap();
+        assert!(wrote);
+        assert_eq!(merged.seven_day.as_ref().map(|w| w.pct), Some(0.82));
+        assert_eq!(merged.written_at_ms, later);
+        let file = read_bounded(&dir.join("acct-a.json")).unwrap();
+        assert_eq!(file.written_at_ms, later);
+        assert_eq!(on_disk(&dir), (None, Some(0.82)));
+    }
+
+    #[test]
+    fn another_session_with_a_lower_value_of_the_same_window_is_dropped() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("q");
+        let from = |at: i64, pct: f64, session: &str| {
+            let mut s = snap("acct-a", at, None, Some((pct, NOW_S + 3 * 86_400)));
+            s.seven_day = seen(s.seven_day, at, session);
+            s
+        };
+        assert!(
+            merge_snapshot(&dir, &from(NOW_MS, 0.96, "sess-a"))
+                .unwrap()
+                .1
+        );
+        let idle = from(NOW_MS + 3_600_000, 0.82, "sess-b");
+        let (merged, _) = merge_snapshot(&dir, &idle).unwrap();
+        assert_eq!(merged.seven_day.as_ref().map(|w| w.pct), Some(0.96));
+        assert_eq!(merged.written_at_ms, NOW_MS);
+        assert_eq!(on_disk(&dir), (None, Some(0.96)));
     }
 
     #[test]
