@@ -2,7 +2,7 @@
 
 格式依 autopilot `references/backlog-entry.md`；一列一件，細節放在 Pointer 指的地方。自動派工從 Status=open 且 Trigger-Type=ready 的列取下一件。本檔由 `scripts/backlog-view.sh` 從 hippo 紀錄庫產生，不要手改。
 
-<!-- next-id: B125 -->
+<!-- next-id: B126 -->
 
 ### 兩個 dream 同時跑時 signal cursor 競態
 - **Id**: B1
@@ -1208,6 +1208,12 @@
 
 ### statusline 個人帳號登入（oauthAccount 無 organizationUuid）歸名失敗，整席無 quota 檔
 - **Id**: B124
+- **Status**: open
+- **Trigger-Type**: ready
+- **Effort**: S
+
+### v7.4 單列 band 沒有 forge 頁入口（每 agent tok/s 看不到）
+- **Id**: B125
 - **Status**: open
 - **Trigger-Type**: ready
 - **Effort**: S
