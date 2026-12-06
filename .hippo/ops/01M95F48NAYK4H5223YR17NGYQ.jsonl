@@ -7,3 +7,4 @@
 {"op_id":"01M95F4ATZ3AERSRJY73D67J7G","actor":"local/cookys-team","at":"2026-12-06T10:41:54.527Z","kind":"set","field":"tags/statusline","value":true,"supersedes":[],"create_nonce":"9bd95ffc3dd2fc98d163fd258f540b7e"}
 {"op_id":"01M95F4AXFV9NSB1NZC2582TPB","actor":"local/cookys-team","at":"2026-12-06T10:41:54.607Z","kind":"set","field":"tags/trigger:ready","value":true,"supersedes":[],"create_nonce":"9bd95ffc3dd2fc98d163fd258f540b7e"}
 {"op_id":"01M95F5MD4GE5AEAR9E0GMC529","actor":"local/cookys-team","at":"2026-12-06T10:42:37.092Z","kind":"set","field":"provenance","value":{"kind":"autopilot-backlog","value":"B125","locator":"doc/BACKLOG.md#B125"},"supersedes":[],"create_nonce":"9bd95ffc3dd2fc98d163fd258f540b7e"}
+{"op_id":"01M95HZKNDXA84WFPAFHGYXF27","actor":"local/cookys-team","at":"2026-12-06T11:31:45.453Z","kind":"close","field":"status","value":"superseded","supersedes":["01M95F48NAYK4H5223YR17NGYT"],"create_nonce":"9bd95ffc3dd2fc98d163fd258f540b7e"}

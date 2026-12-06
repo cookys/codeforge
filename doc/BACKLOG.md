@@ -1214,6 +1214,6 @@
 
 ### v7.4 單列 band 沒有 forge 頁入口（每 agent tok/s 看不到）
 - **Id**: B125
-- **Status**: open
+- **Status**: superseded
 - **Trigger-Type**: ready
 - **Effort**: S
