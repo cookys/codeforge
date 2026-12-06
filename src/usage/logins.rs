@@ -170,6 +170,7 @@ struct SessionSeen {
 /// Decide the session gate and, on [`SessionGate::Merge`], record `{alias, fp, at_ms}`
 /// when that entry changed. An empty or unsanitized session is not gated (merge, no file
 /// change). A read or write error is returned so the statusline can fall back to merging.
+#[cfg(test)]
 pub fn session_gate(
     dir: &Path,
     root: &str,
