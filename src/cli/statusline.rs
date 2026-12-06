@@ -576,7 +576,10 @@ fn record_quota_diag(
         .flatten();
     let at_for = |resets_at: Option<i64>, on_disk: Option<&Window>| -> i64 {
         read_at_ms.unwrap_or_else(|| {
-            match (resets_at, on_disk.and_then(|w| w.seen.as_ref().map(|s| (w, s)))) {
+            match (
+                resets_at,
+                on_disk.and_then(|w| w.seen.as_ref().map(|s| (w, s))),
+            ) {
                 (Some(r), Some((w, s)))
                     if (r - w.resets_at).abs() < crate::usage::quota::SAME_WINDOW_S =>
                 {
