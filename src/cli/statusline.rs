@@ -15,6 +15,8 @@ pub fn run(ctx: &db::Context) -> Result<()> {
     write_live_context(&raw);
     // why this run wrote no quota file (see `SKIP_*`); `None` = the reading went to the merge
     let quota_skip: Option<&'static str>;
+    // "<dropped>><kept>" for an account filed under an org and a no-org alias (see `quota::collapse_duplicates`)
+    let quota_dups: Vec<String>;
     let raw_sid = raw["session_id"].as_str().unwrap_or("");
     // The statusline is always one line and never draws the pet: the pet lives in its own tab
     // (operator via PM 01M7MEY1, 2026-11-17). It used to draw a full RPG box unless a fresh
@@ -75,6 +77,12 @@ pub fn run(ctx: &db::Context) -> Result<()> {
             )
         };
         quota_skip = skip;
+        quota_dups =
+            crate::usage::quota::collapse_duplicates(crate::usage::quota::read_all(&quota_dir))
+                .1
+                .into_iter()
+                .map(|d| format!("{}>{}", d.dropped, d.kept))
+                .collect();
         data.others = others;
         data.own_org = acct.as_ref().and_then(|a| a.org.clone());
         data.names = crate::usage::names::load_default();
@@ -155,7 +163,14 @@ pub fn run(ctx: &db::Context) -> Result<()> {
     out.flush()?;
 
     let (memory_light, brain_light) = light_words(&brain);
-    crate::pet::view::write_session_view(raw_sid, memory_light, active_l1, brain_light, quota_skip);
+    crate::pet::view::write_session_view(
+        raw_sid,
+        memory_light,
+        active_l1,
+        brain_light,
+        quota_skip,
+        &quota_dups,
+    );
 
     // Task 8: fire-and-forget detached probe spawn (after render, non-blocking).
     // Conditions: opted_in && should_refresh && lock acquired → spawn child.

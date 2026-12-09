@@ -614,7 +614,8 @@ pub fn merge_snapshot_with_warn(
 /// Reads at most MAX_FILES `*.json` entries (by name order); bad ones are skipped.
 pub fn read_others(dir: &Path, own_alias: &str, now_ms: i64) -> Vec<Snapshot> {
     let now_s = now_ms.div_euclid(1000);
-    let mut out: Vec<Snapshot> = read_all(dir)
+    let mut out: Vec<Snapshot> = collapse_duplicates(read_all(dir))
+        .0
         .into_iter()
         .filter(|s| s.alias != own_alias)
         .filter(|s| {
@@ -630,6 +631,56 @@ pub fn read_others(dir: &Path, own_alias: &str, now_ms: i64) -> Vec<Snapshot> {
         pb.total_cmp(&pa).then_with(|| a.alias.cmp(&b.alias))
     });
     out
+}
+
+/// One account filed under two aliases: `dropped` lost to `kept` (the newer `written_at_ms`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Duplicate {
+    pub dropped: String,
+    pub kept: String,
+}
+
+/// PM 01M9CP30: an account that has a file with an `org_id` and another without one (a derived
+/// alias plus a `CODEFORGE_ACCOUNT_ALIAS` override, whose reading drops the org) is one account
+/// when the two files name a common session (`seen_sessions`). Reading both would show two
+/// numbers for it, and which one a join picks is luck. The newer `written_at_ms` wins (a tie
+/// takes the one with the org); the loser is dropped from the result and reported, never
+/// silently. Two files that both carry an org, or neither, are never merged here.
+pub fn collapse_duplicates(snaps: Vec<Snapshot>) -> (Vec<Snapshot>, Vec<Duplicate>) {
+    let shares = |a: &Snapshot, b: &Snapshot| {
+        a.seen_sessions
+            .iter()
+            .any(|x| b.seen_sessions.iter().any(|y| x.session == y.session))
+    };
+    let mut dropped: Vec<bool> = vec![false; snaps.len()];
+    let mut dups = Vec::new();
+    for i in 0..snaps.len() {
+        for j in (i + 1)..snaps.len() {
+            let (a, b) = (&snaps[i], &snaps[j]);
+            if dropped[i] || dropped[j] || a.org_id.is_some() == b.org_id.is_some() || !shares(a, b)
+            {
+                continue;
+            }
+            let (with_org, without) = if a.org_id.is_some() { (i, j) } else { (j, i) };
+            let loser = if snaps[without].written_at_ms > snaps[with_org].written_at_ms {
+                with_org
+            } else {
+                without
+            };
+            let winner = if loser == with_org { without } else { with_org };
+            dropped[loser] = true;
+            dups.push(Duplicate {
+                dropped: snaps[loser].alias.clone(),
+                kept: snaps[winner].alias.clone(),
+            });
+        }
+    }
+    let kept = snaps
+        .into_iter()
+        .zip(dropped)
+        .filter_map(|(s, d)| (!d).then_some(s))
+        .collect();
+    (kept, dups)
 }
 
 /// Every valid snapshot in `dir`, any age: name-sorted, the first MAX_FILES `*.json`, read
@@ -1472,6 +1523,51 @@ mod tests {
         v["five_hour"]["seen_by"] = json!("../etc");
         let w = Snapshot::from_json(&v).unwrap().five_hour.unwrap();
         assert_eq!((w.pct, w.seen), (0.32, None));
+    }
+
+    /// PM 01M9CP30: the derived alias (org) and the override alias (no org) of one account share
+    /// a session; the newer reading stands and the duplicate is named, not silently dropped.
+    #[test]
+    fn same_session_in_an_org_file_and_a_no_org_file_collapses_to_the_newer_and_is_reported() {
+        let seen = |at_ms: i64, session: &str| Seen {
+            at_ms,
+            session: session.into(),
+        };
+        let mut with_org = snap("acct-aaaaaaaa", NOW_MS, None, Some((0.99, NOW_S + 86_400)));
+        with_org.org_id = Some("org-1".into());
+        with_org.seen_sessions = vec![seen(NOW_MS, "sess-1")];
+        let mut no_org = snap(
+            "acct-bbbbbbbb",
+            NOW_MS + 5_000,
+            None,
+            Some((0.07, NOW_S + 86_400)),
+        );
+        no_org.seen_sessions = vec![seen(NOW_MS, "sess-1"), seen(NOW_MS, "sess-2")];
+        let (kept, dups) = collapse_duplicates(vec![with_org.clone(), no_org.clone()]);
+        assert_eq!(
+            kept.iter().map(|s| s.alias.as_str()).collect::<Vec<_>>(),
+            ["acct-bbbbbbbb"]
+        );
+        assert_eq!(
+            dups,
+            vec![Duplicate {
+                dropped: "acct-aaaaaaaa".into(),
+                kept: "acct-bbbbbbbb".into()
+            }]
+        );
+        // the org file newer: it stands
+        with_org.written_at_ms = NOW_MS + 9_000;
+        let (kept, _) = collapse_duplicates(vec![with_org.clone(), no_org.clone()]);
+        assert_eq!(kept[0].alias, "acct-aaaaaaaa");
+        // no common session, or both with an org: two accounts, nothing collapses
+        let mut other = no_org.clone();
+        other.seen_sessions = vec![seen(NOW_MS, "sess-9")];
+        assert!(collapse_duplicates(vec![with_org.clone(), other])
+            .1
+            .is_empty());
+        let mut org2 = no_org;
+        org2.org_id = Some("org-2".into());
+        assert!(collapse_duplicates(vec![with_org, org2]).1.is_empty());
     }
 
     #[test]
