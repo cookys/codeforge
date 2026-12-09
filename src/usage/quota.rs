@@ -691,11 +691,11 @@ pub fn collapse_duplicates(snaps: Vec<Snapshot>) -> (Vec<Snapshot>, Vec<Duplicat
 /// collapsed first) and that snapshot must name its org; one window matching, two accounts
 /// matching, or an unnamed org all give `None`, which the caller shows as "not confirmed".
 /// It never guesses.
-pub fn pool_by_windows(
+pub fn matched_account(
     snaps: Vec<Snapshot>,
     five_at: Option<i64>,
     seven_at: Option<i64>,
-) -> Option<String> {
+) -> Option<Snapshot> {
     let (five_at, seven_at) = (five_at?, seven_at?);
     let near = |a: i64, w: &Option<Window>| matches!(w, Some(w) if (a - w.resets_at).abs() < SAME_WINDOW_S);
     let (snaps, _) = collapse_duplicates(snaps);
@@ -706,7 +706,16 @@ pub fn pool_by_windows(
     if hits.next().is_some() {
         return None;
     }
-    one.org
+    Some(one)
+}
+
+/// The own percentage, raised to the file's for the same window: `file` counts only when its
+/// reset time is under [`SAME_WINDOW_S`] from `own_at`; another window never lifts it.
+pub fn floor_in_window(own_pct: f64, own_at: i64, file: Option<&Window>) -> f64 {
+    match file {
+        Some(w) if (own_at - w.resets_at).abs() < SAME_WINDOW_S => own_pct.max(w.pct),
+        _ => own_pct,
+    }
 }
 
 /// Every valid snapshot in `dir`, any age: name-sorted, the first MAX_FILES `*.json`, read
@@ -1577,7 +1586,8 @@ mod tests {
                 1_797_379_200,
             ),
         ];
-        let got = pool_by_windows(snaps, Some(1_796_828_400), Some(1_797_379_200));
+        let got =
+            matched_account(snaps, Some(1_796_828_400), Some(1_797_379_200)).and_then(|s| s.org);
         assert_eq!(got.as_deref(), Some("personal"));
     }
 
@@ -1586,12 +1596,12 @@ mod tests {
         let snaps = vec![pool("acct-a", Some("personal"), 1_000_000, 9_000_000)];
         // five matches, seven is a different week
         assert_eq!(
-            pool_by_windows(snaps.clone(), Some(1_000_000), Some(9_500_000)),
+            matched_account(snaps.clone(), Some(1_000_000), Some(9_500_000)).and_then(|s| s.org),
             None
         );
         // seven matches, five is a different window
         assert_eq!(
-            pool_by_windows(snaps, Some(1_500_000), Some(9_000_000)),
+            matched_account(snaps, Some(1_500_000), Some(9_000_000)).and_then(|s| s.org),
             None
         );
     }
@@ -1604,7 +1614,7 @@ mod tests {
             pool("acct-b", Some("Stranity"), 1_000_000, 9_000_000),
         ];
         assert_eq!(
-            pool_by_windows(snaps, Some(1_000_000), Some(9_000_000)),
+            matched_account(snaps, Some(1_000_000), Some(9_000_000)).and_then(|s| s.org),
             None
         );
     }
@@ -1612,7 +1622,10 @@ mod tests {
     #[test]
     fn the_tolerance_is_same_window_s_exclusive() {
         let snaps = vec![pool("acct-a", Some("personal"), 1_000_000, 9_000_000)];
-        let at = |d: i64| pool_by_windows(snaps.clone(), Some(1_000_000 + d), Some(9_000_000 + d));
+        let at = |d: i64| {
+            matched_account(snaps.clone(), Some(1_000_000 + d), Some(9_000_000 + d))
+                .and_then(|s| s.org)
+        };
         assert_eq!(at(SAME_WINDOW_S - 1).as_deref(), Some("personal"));
         assert_eq!(at(-(SAME_WINDOW_S - 1)).as_deref(), Some("personal"));
         assert_eq!(at(SAME_WINDOW_S), None);
@@ -1621,11 +1634,17 @@ mod tests {
     #[test]
     fn a_missing_stdin_window_or_an_unnamed_org_is_not_confirmed() {
         let snaps = vec![pool("acct-a", Some("personal"), 1_000_000, 9_000_000)];
-        assert_eq!(pool_by_windows(snaps.clone(), None, Some(9_000_000)), None);
-        assert_eq!(pool_by_windows(snaps, Some(1_000_000), None), None);
+        assert_eq!(
+            matched_account(snaps.clone(), None, Some(9_000_000)).and_then(|s| s.org),
+            None
+        );
+        assert_eq!(
+            matched_account(snaps, Some(1_000_000), None).and_then(|s| s.org),
+            None
+        );
         let unnamed = vec![pool("acct-a", None, 1_000_000, 9_000_000)];
         assert_eq!(
-            pool_by_windows(unnamed, Some(1_000_000), Some(9_000_000)),
+            matched_account(unnamed, Some(1_000_000), Some(9_000_000)).and_then(|s| s.org),
             None
         );
     }
@@ -1984,6 +2003,21 @@ mod tests {
         assert!(serde_json::to_vec(&stored.to_json()).unwrap().len() as u64 <= MAX_BYTES);
         assert!(read_own(dir.path(), "acct").unwrap().seen_sessions.len() <= 32);
         assert!(!stored.seen_sessions.is_empty());
+    }
+
+    #[test]
+    fn floor_in_window_lifts_only_inside_the_same_window() {
+        let w = |pct, resets_at| Window {
+            pct,
+            resets_at,
+            seen: None,
+        };
+        assert_eq!(floor_in_window(0.27, 1000, Some(&w(0.28, 1000))), 0.28);
+        assert_eq!(floor_in_window(0.30, 1000, Some(&w(0.28, 1000))), 0.30);
+        // 599 s apart is the same window, 600 s is not
+        assert_eq!(floor_in_window(0.27, 1000, Some(&w(0.28, 1599))), 0.28);
+        assert_eq!(floor_in_window(0.03, 1000, Some(&w(1.0, 1600))), 0.03);
+        assert_eq!(floor_in_window(0.03, 1000, None), 0.03);
     }
 
     #[test]

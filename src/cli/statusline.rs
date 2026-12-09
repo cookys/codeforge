@@ -55,6 +55,13 @@ pub fn run(ctx: &db::Context) -> Result<()> {
         let quota_dir = crate::usage::quota::quota_dir(&live_base);
         let root_hash = crate::usage::alias::path_hash8(&config_dir);
         let session = crate::live::sanitize_session_id(raw_sid);
+        // what this process itself reported, before the merge below swaps in the file's values
+        let stdin_reading = (
+            data.five_hour_pct,
+            data.five_hour_resets_at,
+            data.seven_day_pct,
+            data.seven_day_resets_at,
+        );
         let (others, skip) = if pin {
             record_quota_diag(
                 &mut data,
@@ -87,11 +94,14 @@ pub fn run(ctx: &db::Context) -> Result<()> {
         data.own_org = acct.as_ref().and_then(|a| a.org.clone());
         // rule A (PM 01M9DHV1PE): the pool the stdin reset times actually belong to, not the
         // alias the login file derives (a /login after this session started leaves them apart)
-        data.own_pool = crate::usage::quota::pool_by_windows(
-            crate::usage::quota::read_all(&quota_dir),
-            data.five_hour_resets_at,
-            data.seven_day_resets_at,
-        );
+        let snaps = crate::usage::quota::read_all(&quota_dir);
+        // PM 01M9DNGRZV: the bars are this process's reading (what its token really holds),
+        // floored by the SAME account's file within the same window, so an idle seat never
+        // lags a point behind. The account is the one whose two reset times match stdin's;
+        // no unique match means no floor, only the process's own value.
+        let matched = crate::usage::quota::matched_account(snaps, stdin_reading.1, stdin_reading.3);
+        data.own_pool = matched.as_ref().and_then(|s| s.org.clone());
+        apply_own_reading(&mut data, stdin_reading, matched.as_ref());
         data.names = crate::usage::names::load_default();
         // G40: once `<live_dir>/quota/` exists the mirror is the only source on this row (design 7 rule 7).
         // The session's own account is already on the bars from stdin `rate_limits`; its mirror
@@ -435,7 +445,7 @@ struct StatusInput {
     /// pool is on the same row.
     own_org: Option<String>,
     /// The org of the one account file whose two windows match this session's stdin reset
-    /// times (`quota::pool_by_windows`); `None` = not confirmed.
+    /// times (`quota::matched_account`); `None` = not confirmed.
     own_pool: Option<String>,
 }
 
@@ -1574,6 +1584,37 @@ fn fit_band_facts(pieces: &[(String, usize)], avail: usize) -> (String, usize) {
     (out, used)
 }
 
+/// The own bars after the quota merge. With both stdin windows present the bars show the
+/// process's own reading; when exactly one account's file matches both reset times (`matched`),
+/// each window shows the larger of the own value and that file's value for the SAME window
+/// (reset times under `SAME_WINDOW_S` apart). A window past its reset is another window: the file's
+/// old high value never holds the new low one up. No unique account: the own value only.
+/// Without stdin limits the merge's disk render stays as it was.
+fn apply_own_reading(
+    data: &mut StatusInput,
+    stdin: (Option<f64>, Option<i64>, Option<f64>, Option<i64>),
+    matched: Option<&crate::usage::quota::Snapshot>,
+) {
+    use crate::usage::quota::floor_in_window;
+    let (f_pct, f_at, s_pct, s_at) = stdin;
+    if let (Some(p), Some(at)) = (f_pct, f_at) {
+        data.five_hour_pct = Some(floor_in_window(
+            p,
+            at,
+            matched.and_then(|m| m.five_hour.as_ref()),
+        ));
+        data.five_hour_resets_at = Some(at);
+    }
+    if let (Some(p), Some(at)) = (s_pct, s_at) {
+        data.seven_day_pct = Some(floor_in_window(
+            p,
+            at,
+            matched.and_then(|m| m.seven_day.as_ref()),
+        ));
+        data.seven_day_resets_at = Some(at);
+    }
+}
+
 /// The statusline: exactly one line, never the pet (operator via PM 01M7MEY1).
 /// Identity left (model ── cwd ⇡⇣ branch [band-facts]), usage then version right. When it
 /// does not fit, band-facts shrink first, then the version goes, then the line is cut at
@@ -1587,19 +1628,13 @@ fn fit_band_facts(pieces: &[(String, usize)], avail: usize) -> (String, usize) {
 /// The login file's org is disk state: a token-injected seat or a `/login` inside the
 /// session leaves it pointing at the wrong pool, and fleet's seat-pool name had the same
 /// flaw (PM 01M9D99VZ2, fleet 01M9CR5GEN…). So the name comes from the reset times the
-/// process itself reported (`own_pool`, `quota::pool_by_windows`, PM 01M9DHV1PE rule A):
+/// process itself reported (`own_pool`, `quota::matched_account`, PM 01M9DHV1PE rule A):
 /// both must match exactly one account file. Anything else says the pool is unconfirmed
 /// instead of naming a possibly stale one.
 const POOL_UNCONFIRMED: &str = "池名待確認";
 
-fn own_pool_label(data: &StatusInput) -> Option<&str> {
-    let other_on_row =
-        !data.others.is_empty() || data.mirror.as_ref().is_some_and(|m| !m.is_empty());
-    if other_on_row && (data.own_org.is_some() || data.own_pool.is_some()) {
-        Some(data.own_pool.as_deref().unwrap_or(POOL_UNCONFIRMED))
-    } else {
-        None
-    }
+fn own_pool_label(data: &StatusInput) -> &str {
+    data.own_pool.as_deref().unwrap_or(POOL_UNCONFIRMED)
 }
 
 fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Result<()> {
@@ -1671,12 +1706,14 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
     }
     let usage_bars = if usage_parts.is_empty() {
         tc("─", delim_c)
-    } else if let Some(pool) = own_pool_label(data) {
-        // another pool's chip names itself on this row; the bars name theirs
-        // (operator via PM, fleet 01M8VXD1…)
-        format!("{} {}", tc(pool, REMAIN), usage_parts.join("   "))
     } else {
-        usage_parts.join("   ")
+        // every row names its own pool, or says it cannot (PM 01M9DNGRZV): the operator tells
+        // "this pool for sure" from "unknown" at a glance
+        format!(
+            "{} {}",
+            tc(own_pool_label(data), REMAIN),
+            usage_parts.join("   ")
+        )
     };
     let usage_bars_vis = ansi_vis(&usage_bars);
 
@@ -2017,8 +2054,9 @@ mod tests {
     }
 
     #[test]
-    fn own_bars_stay_unlabeled_when_the_row_has_one_pool() {
-        let data = StatusInput {
+    fn a_single_pool_row_still_names_its_pool_or_says_unconfirmed() {
+        // PM 01M9DNGRZV: every row labels its bars; no other chip needed
+        let mut data = StatusInput {
             model: Some("Opus 5.5".into()),
             cwd: Some("/tmp/p".into()),
             five_hour_pct: Some(0.40),
@@ -2029,7 +2067,98 @@ mod tests {
             ..Default::default()
         };
         let line = &compact_lines(&data, 200)[0];
-        assert!(!line.contains("cookys"), "{line:?}");
+        assert!(line.contains(POOL_UNCONFIRMED), "{line:?}");
+        assert!(
+            !line.contains("cookys"),
+            "the login file's org is not proof: {line:?}"
+        );
+        data.own_pool = Some("personal".into());
+        let line = &compact_lines(&data, 200)[0];
+        assert!(line.contains("personal"), "{line:?}");
+        // a narrow row gives up cwd and branch, never the pool name
+        let line = &compact_lines(&data, 70)[0];
+        assert!(line.contains("personal"), "{line:?}");
+    }
+
+    fn rd(f: f64, s: f64, at: i64) -> (Option<f64>, Option<i64>, Option<f64>, Option<i64>) {
+        (Some(f), Some(at), Some(s), Some(at + 5 * 86400))
+    }
+
+    fn file_snap(f: f64, s: f64, at: i64) -> crate::usage::quota::Snapshot {
+        use crate::usage::quota::{Snapshot, Window};
+        let w = |pct, resets_at| {
+            Some(Window {
+                pct,
+                resets_at,
+                seen: None,
+            })
+        };
+        Snapshot {
+            alias: "acct-aaaaaaaa".into(),
+            org: Some("personal".into()),
+            org_id: None,
+            email: None,
+            root: None,
+            written_at_ms: 0,
+            auth_state: None,
+            identity_tier: None,
+            observed_at_ms: None,
+            five_hour: w(f, at),
+            seven_day: w(s, at + 5 * 86400),
+            seen_sessions: vec![],
+        }
+    }
+
+    #[test]
+    fn the_bars_never_sit_below_the_same_accounts_file_in_the_same_window() {
+        let at = chrono::Utc::now().timestamp() + 3600;
+        let mut data = StatusInput::default();
+        let file = file_snap(0.28, 0.51, at + 120);
+        apply_own_reading(&mut data, rd(0.27, 0.50, at), Some(&file));
+        assert_eq!(
+            (data.five_hour_pct, data.seven_day_pct),
+            (Some(0.28), Some(0.51))
+        );
+        // the process is the newer side: its higher value stays
+        apply_own_reading(&mut data, rd(0.30, 0.52, at), Some(&file));
+        assert_eq!(
+            (data.five_hour_pct, data.seven_day_pct),
+            (Some(0.30), Some(0.52))
+        );
+    }
+
+    #[test]
+    fn after_a_reset_the_file_s_old_high_value_does_not_hold_the_new_window_up() {
+        let at = chrono::Utc::now().timestamp() + 3600;
+        let mut data = StatusInput::default();
+        // the file still has the old window (1.00); the process is already in the next one
+        let old = file_snap(1.0, 1.0, at - 5 * 3600);
+        apply_own_reading(&mut data, rd(0.03, 0.04, at), Some(&old));
+        assert_eq!(
+            (data.five_hour_pct, data.seven_day_pct),
+            (Some(0.03), Some(0.04))
+        );
+    }
+
+    #[test]
+    fn no_unique_account_means_only_the_own_value() {
+        let at = chrono::Utc::now().timestamp() + 3600;
+        let mut data = StatusInput::default();
+        apply_own_reading(&mut data, rd(0.27, 0.50, at), None);
+        assert_eq!(
+            (data.five_hour_pct, data.seven_day_pct),
+            (Some(0.27), Some(0.50))
+        );
+    }
+
+    #[test]
+    fn without_stdin_limits_the_merge_render_is_left_alone() {
+        let mut data = StatusInput {
+            five_hour_pct: Some(0.9),
+            ..Default::default()
+        };
+        apply_own_reading(&mut data, (None, None, None, None), None);
+        assert_eq!(data.five_hour_pct, Some(0.9));
     }
 
     #[test]
