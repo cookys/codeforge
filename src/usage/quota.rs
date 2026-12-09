@@ -221,6 +221,11 @@ fn window_from(v: &Value) -> Option<Window> {
 /// One window after `new` was observed on top of `old`. Within one window (reset times less
 /// than [`SAME_WINDOW_S`] apart) the larger percentage wins (a tie takes `new`, so its `seen` is
 /// the latest confirmation): an idle session reports the lower value of its last API call.
+/// When both sides carry `seen`, the reading taken later wins whatever its percentage: `seen.at_ms`
+/// is when that reading was first taken (the statusline's session gate, `logins::session_gate_at`),
+/// so a post-reset reading beats the idle sessions' pre-reset ones, and an idle session re-sending
+/// its old response (old time) never lifts a lower value back. Equal times (or no `seen`) fall back
+/// to the larger percentage; the same non-empty `session` on both sides also takes `new`.
 /// Two different windows: one whose reset has passed never replaces one still running;
 /// otherwise the newer reading wins (`seen`, falling back to the later reset when neither has
 /// one). A missing side keeps the other.
@@ -230,7 +235,17 @@ pub fn merge_window(old: Option<&Window>, new: Option<&Window>) -> Option<Window
         (o, None) => o.cloned(),
         (Some(o), Some(n)) => {
             let take_new = if (n.resets_at - o.resets_at).abs() < SAME_WINDOW_S {
-                n.pct >= o.pct
+                let same_session = match (&o.seen, &n.seen) {
+                    (Some(a), Some(b)) => !a.session.is_empty() && a.session == b.session,
+                    _ => false,
+                };
+                match (&o.seen, &n.seen) {
+                    // the later reading is the truth, even a lower one (a quota reset keeps the
+                    // window's reset time or moves it by less than SAME_WINDOW_S); an idle
+                    // session's old reading carries its old time and loses
+                    (Some(a), Some(b)) if a.at_ms != b.at_ms => b.at_ms > a.at_ms,
+                    _ => n.pct >= o.pct || same_session,
+                }
             } else {
                 let at = |w: &Window| w.seen.as_ref().map(|s| s.at_ms);
                 match at(o).max(at(n)) {
@@ -1255,7 +1270,8 @@ mod tests {
             Some((0.40, 1_794_456_000)),
         );
         idle.five_hour = seen(idle.five_hour, T1 + 60_000, "s-idle");
-        idle.seven_day = seen(idle.seven_day, T1 + 60_000, "s-idle");
+        // the idle session re-sends a response taken before the file's reading
+        idle.seven_day = seen(idle.seven_day, T1 - 60_000, "s-idle");
         let (merged, wrote) = merge_snapshot(&dir, &idle).unwrap();
         assert!(!wrote);
         assert_eq!(merged.written_at_ms, T1);
@@ -1342,6 +1358,77 @@ mod tests {
                 session: "sess-active".into()
             })
         );
+    }
+
+    #[test]
+    fn the_same_session_lowering_its_own_window_is_taken_and_renews_the_age() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("q");
+        let at_pct = |at: i64, pct: f64| {
+            let mut s = snap("acct-a", at, None, Some((pct, NOW_S + 3 * 86_400)));
+            s.seven_day = seen(s.seven_day, at, "sess-a");
+            s
+        };
+        assert!(merge_snapshot(&dir, &at_pct(NOW_MS, 0.96)).unwrap().1);
+        let later = NOW_MS + 3_600_000;
+        let (merged, wrote) = merge_snapshot(&dir, &at_pct(later, 0.82)).unwrap();
+        assert!(wrote);
+        assert_eq!(merged.seven_day.as_ref().map(|w| w.pct), Some(0.82));
+        assert_eq!(merged.written_at_ms, later);
+        let file = read_bounded(&dir.join("acct-a.json")).unwrap();
+        assert_eq!(file.written_at_ms, later);
+        assert_eq!(on_disk(&dir), (None, Some(0.82)));
+    }
+
+    #[test]
+    fn an_older_reading_from_another_session_with_a_lower_value_is_dropped() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("q");
+        let from = |at: i64, pct: f64, session: &str| {
+            let mut s = snap("acct-a", NOW_MS, None, Some((pct, NOW_S + 3 * 86_400)));
+            s.seven_day = seen(s.seven_day, at, session);
+            s
+        };
+        assert!(
+            merge_snapshot(&dir, &from(NOW_MS, 0.96, "sess-a"))
+                .unwrap()
+                .1
+        );
+        // an idle session re-sends its last response: its reading is hours old
+        let idle = from(NOW_MS - 3_600_000, 0.82, "sess-b");
+        let (merged, _) = merge_snapshot(&dir, &idle).unwrap();
+        assert_eq!(merged.seven_day.as_ref().map(|w| w.pct), Some(0.96));
+        assert_eq!(on_disk(&dir), (None, Some(0.96)));
+    }
+
+    #[test]
+    fn a_later_lower_reading_after_a_reset_beats_the_idle_sessions_and_stays() {
+        // reset keeps the window's reset time: 96 % before, a fresh call after reports 2 %
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("q");
+        let from = |at: i64, pct: f64, session: &str| {
+            let mut s = snap("acct-a", NOW_MS, None, Some((pct, NOW_S + 3 * 86_400)));
+            s.seven_day = seen(s.seven_day, at, session);
+            s
+        };
+        assert!(
+            merge_snapshot(&dir, &from(NOW_MS, 0.96, "sess-a"))
+                .unwrap()
+                .1
+        );
+        let (merged, wrote) =
+            merge_snapshot(&dir, &from(NOW_MS + 600_000, 0.02, "sess-b")).unwrap();
+        assert!(wrote);
+        assert_eq!(merged.seven_day.as_ref().map(|w| w.pct), Some(0.02));
+        // sess-a is idle with its pre-reset reading (old time): it must not lift the value back
+        let (merged, _) = merge_snapshot(&dir, &from(NOW_MS, 0.96, "sess-a")).unwrap();
+        assert_eq!(merged.seven_day.as_ref().map(|w| w.pct), Some(0.02));
+        assert_eq!(on_disk(&dir), (None, Some(0.02)));
+        // and the reset time moving by less than SAME_WINDOW_S does not change that
+        let mut moved = from(NOW_MS + 700_000, 0.03, "sess-c");
+        moved.seven_day.as_mut().unwrap().resets_at += 120;
+        let (merged, _) = merge_snapshot(&dir, &moved).unwrap();
+        assert_eq!(merged.seven_day.as_ref().map(|w| w.pct), Some(0.03));
     }
 
     #[test]

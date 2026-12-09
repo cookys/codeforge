@@ -179,16 +179,34 @@ pub fn session_gate(
     fp: &str,
     now_ms: i64,
 ) -> Result<SessionGate> {
-    session_gate_with(dir, root, session, alias, fp, now_ms, &|_| false)
+    session_gate_at(dir, root, session, alias, fp, now_ms).map(|(gate, _)| gate)
 }
 
-/// [`session_gate`] plus `foreign(prev_alias)`: true when this reading's windows are the
+/// [`session_gate`] plus when this reading was first taken: the entry's `at_ms` while the same
+/// fingerprint is on the same alias (an idle session keeps re-sending its last response, so the
+/// reading is that old); `now_ms` for a new fingerprint on a known session (a response that
+/// just arrived); `None` for a session with no entry (unknown age: the caller must not assume it
+/// is fresh) or one that is not gated. This is what orders one session's reading
+/// against another's in `quota::merge_window`: a reading after a quota reset is newer than the
+/// idle sessions' pre-reset readings even though its percentage is lower.
+pub fn session_gate_at(
+    dir: &Path,
+    root: &str,
+    session: &str,
+    alias: &str,
+    fp: &str,
+    now_ms: i64,
+) -> Result<(SessionGate, Option<i64>)> {
+    session_gate_at_with(dir, root, session, alias, fp, now_ms, &|_| false)
+}
+
+/// [`session_gate_at`] plus `foreign(prev_alias)`: true when this reading's windows are the
 /// previous alias's own (same reset times), not the new alias's. A session that outlives a
 /// login switch keeps answering with the old account's token, and each of those readings
 /// has a new fingerprint, so the fingerprint test alone files them under the new alias
 /// (B124 / PM 01M9CP30). While `foreign` holds the session stays bound to its old alias:
 /// Carry, entry unchanged.
-pub fn session_gate_with(
+pub fn session_gate_at_with(
     dir: &Path,
     root: &str,
     session: &str,
@@ -196,9 +214,9 @@ pub fn session_gate_with(
     fp: &str,
     now_ms: i64,
     foreign: &dyn Fn(&str) -> bool,
-) -> Result<SessionGate> {
+) -> Result<(SessionGate, Option<i64>)> {
     if !usable_session(session) || !valid_alias(alias) || !clean_fp(fp) {
-        return Ok(SessionGate::Merge);
+        return Ok((SessionGate::Merge, None));
     }
     let name = state_file("sessions", root)?;
     let path = dir.join(&name);
@@ -209,9 +227,14 @@ pub fn session_gate_with(
     };
     if let Some(prev) = sessions.get(session) {
         if prev.alias != alias && (prev.fp == fp || foreign(&prev.alias)) {
-            return Ok(SessionGate::Carry);
+            return Ok((SessionGate::Carry, None));
         }
     }
+    let read_at = match sessions.get(session) {
+        Some(prev) if prev.alias == alias && prev.fp == fp => Some(prev.at_ms.min(now_ms)),
+        Some(_) => Some(now_ms),
+        None => None,
+    };
     // same alias and fingerprint is not a change: leave `at_ms` and skip the write
     let changed = !matches!(
         sessions.get(session),
@@ -229,7 +252,7 @@ pub fn session_gate_with(
         prune_sessions(&mut sessions, now_ms, session);
         write_json(dir, &name, &sessions_json(&sessions))?;
     }
-    Ok(SessionGate::Merge)
+    Ok((SessionGate::Merge, read_at))
 }
 
 /// The pin of a token lane without an override alias. `collect` files its requests as

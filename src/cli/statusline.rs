@@ -434,7 +434,7 @@ fn apply_disk_quota(data: &mut StatusInput, dir: &std::path::Path, alias: &str, 
 }
 
 /// Merge this account's quota into its snapshot when Claude Code reported `rate_limits`
-/// (throttled, 0600; a window's value only grows, see `quota::merge_snapshot_with_warn`) and show
+/// (throttled, 0600; another session cannot lower a window, see `quota::merge_snapshot_with_warn`) and show
 /// the merged value on this session's own bars, so an idle session no longer shows the
 /// lower value of its last API call. Then read the other accounts' snapshots back.
 /// Never fails the statusline: a write or read error only means fewer accounts shown.
@@ -516,13 +516,13 @@ fn record_quota_diag(
     use crate::usage::alias::Identity;
     use crate::usage::logins::{self, SessionGate};
     use crate::usage::quota::{merge_snapshot_with_warn, read_others, Seen, Snapshot, Window};
-    let window = |pct: Option<f64>, at: Option<i64>| match (pct, at) {
+    let window = |pct: Option<f64>, at: Option<i64>, read_at_ms: i64| match (pct, at) {
         // an overrun past the cap is filed as the cap, so the file always reads back
         (Some(pct), Some(resets_at)) if pct.is_finite() && pct >= 0.0 => Some(Window {
             pct: pct.min(crate::usage::quota::PCT_CAP),
             resets_at,
             seen: Some(Seen {
-                at_ms: now_ms,
+                at_ms: read_at_ms,
                 session: session.to_string(),
             }),
         }),
@@ -565,8 +565,78 @@ fn record_quota_diag(
             }
         }
     }
-    let five_hour = window(data.five_hour_pct, data.five_hour_resets_at);
-    let seven_day = window(data.seven_day_pct, data.seven_day_resets_at);
+    // fingerprint the stdin values before a merge or a disk render replaces them; the gate also
+    // says when this reading was first taken (an idle session re-sends an old one)
+    let has_limits_in = data.five_hour_pct.is_some() && data.five_hour_resets_at.is_some()
+        || data.seven_day_pct.is_some() && data.seven_day_resets_at.is_some();
+    let mut read_at_ms: Option<i64> = None;
+    let carried = has_limits_in
+        && dir.parent().is_some_and(|parent| {
+            let fp = logins::rate_fingerprint(
+                data.five_hour_pct,
+                data.five_hour_resets_at,
+                data.seven_day_pct,
+                data.seven_day_resets_at,
+            );
+            let foreign = |prev: &str| {
+                let reading = (data.five_hour_resets_at, data.seven_day_resets_at);
+                reading_is_foreign(dir, prev, &acct.alias, reading)
+            };
+            match logins::session_gate_at_with(
+                parent,
+                root,
+                session,
+                &acct.alias,
+                &fp,
+                now_ms,
+                &foreign,
+            ) {
+                Ok((SessionGate::Carry, _)) => true,
+                Ok((SessionGate::Merge, at)) => {
+                    read_at_ms = at;
+                    false
+                }
+                // a gate error: file the reading as before
+                Err(_) => false,
+            }
+        });
+    // A reading of unknown age (first run of this session) is not assumed fresh: it takes the time of
+    // the file's reading of the same window, so the merge falls back to the larger percentage.
+    let disk = read_at_ms
+        .is_none()
+        .then(|| crate::usage::quota::read_own(dir, &acct.alias))
+        .flatten();
+    let at_for = |resets_at: Option<i64>, on_disk: Option<&Window>| -> i64 {
+        read_at_ms.unwrap_or_else(|| {
+            match (
+                resets_at,
+                on_disk.and_then(|w| w.seen.as_ref().map(|s| (w, s))),
+            ) {
+                (Some(r), Some((w, s)))
+                    if (r - w.resets_at).abs() < crate::usage::quota::SAME_WINDOW_S =>
+                {
+                    s.at_ms.min(now_ms)
+                }
+                _ => now_ms,
+            }
+        })
+    };
+    let five_hour = window(
+        data.five_hour_pct,
+        data.five_hour_resets_at,
+        at_for(
+            data.five_hour_resets_at,
+            disk.as_ref().and_then(|d| d.five_hour.as_ref()),
+        ),
+    );
+    let seven_day = window(
+        data.seven_day_pct,
+        data.seven_day_resets_at,
+        at_for(
+            data.seven_day_resets_at,
+            disk.as_ref().and_then(|d| d.seven_day.as_ref()),
+        ),
+    );
     let has_limits = five_hour.is_some() || seven_day.is_some();
     let snap = Snapshot {
         alias: acct.alias.clone(),
@@ -597,35 +667,6 @@ fn record_quota_diag(
             .into_iter()
             .collect(),
     };
-    // fingerprint the stdin values before a merge or a disk render replaces them
-    let carried = has_limits
-        && dir.parent().is_some_and(|parent| {
-            let fp = logins::rate_fingerprint(
-                data.five_hour_pct,
-                data.five_hour_resets_at,
-                data.seven_day_pct,
-                data.seven_day_resets_at,
-            );
-            // a reading whose reset times are the previous alias's, not this alias's, is
-            // that account's (the session still holds its old token): never file it here
-            let foreign = |prev: &str| {
-                let reading = (data.five_hour_resets_at, data.seven_day_resets_at);
-                reading_is_foreign(dir, prev, &acct.alias, reading)
-            };
-            match logins::session_gate_with(
-                parent,
-                root,
-                session,
-                &acct.alias,
-                &fp,
-                now_ms,
-                &foreign,
-            ) {
-                Ok(SessionGate::Carry) => true,
-                // a gate error, or Merge: file the reading as before
-                _ => false,
-            }
-        });
     let skip: Option<&'static str>;
     if carried {
         skip = Some(SKIP_SESSION_CARRY);
@@ -2484,6 +2525,46 @@ mod tests {
         );
         assert_eq!(why, Some(SKIP_SESSION_CARRY));
         assert!(!dir.join("acct-b.json").exists());
+    }
+
+    /// A quota reset keeps the window's reset time and drops the percentage. The session that calls
+    /// after the reset files the lower value; idle sessions re-sending their pre-reset response
+    /// (same fingerprint, old time) must not lift it back, and the bars show the reset value.
+    /// Fleet 01M95VDSAZW27JGD0N0BJ10C1W.
+    #[test]
+    fn a_reset_lowers_the_file_and_idle_sessions_cannot_lift_it_back() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("codeforge/usage/quota");
+        let t0 = Q_NOW * 1000;
+        let reading = |pct: f64| StatusInput {
+            seven_day_pct: Some(pct),
+            seven_day_resets_at: Some(Q_NOW + 86400),
+            ..Default::default()
+        };
+        let run = |sess: &str, pct: f64, at_ms: i64| {
+            let mut d = reading(pct);
+            record_quota(
+                &mut d,
+                &dir,
+                Some(&ident("acct-a", None)),
+                "1a2b3c4d",
+                sess,
+                at_ms,
+            );
+            d.seven_day_pct
+        };
+        // before the reset: sess-1 at 96 %, sess-2 (idle from now on) at 90 %
+        assert_eq!(run("sess-1", 0.96, t0), Some(0.96));
+        assert_eq!(run("sess-2", 0.90, t0 + 1_000), Some(0.96));
+        // the reset: sess-1 calls again and reports 2 % of the same window
+        assert_eq!(run("sess-1", 0.02, t0 + 600_000), Some(0.02));
+        // sess-2 keeps re-sending 90 % (same fingerprint, old reading): the file and its bar stay at 2 %
+        assert_eq!(run("sess-2", 0.90, t0 + 601_000), Some(0.02));
+        assert_eq!(run("sess-2", 0.90, t0 + 700_000), Some(0.02));
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("acct-a.json")).unwrap())
+                .unwrap();
+        assert_eq!(v["seven_day"]["pct"], 0.02);
     }
 
     #[test]
