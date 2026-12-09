@@ -473,6 +473,26 @@ fn record_quota_with(
     record_quota_diag(data, dir, acct, root, session, now_ms, pin).0
 }
 
+/// True when a stdin reading's reset times match the `prev` account's snapshot and not the
+/// `own` account's: the reading belongs to `prev`. A reset time matches within `SAME_WINDOW_S`;
+/// a missing snapshot or window never matches.
+fn reading_is_foreign(
+    dir: &std::path::Path,
+    prev: &str,
+    own: &str,
+    (five_at, seven_at): (Option<i64>, Option<i64>),
+) -> bool {
+    use crate::usage::quota::{read_own, SAME_WINDOW_S};
+    let matches = |alias: &str| {
+        let Some(s) = read_own(dir, alias) else {
+            return false;
+        };
+        let near = |a: Option<i64>, w: &Option<crate::usage::quota::Window>| matches!((a, w), (Some(a), Some(w)) if (a - w.resets_at).abs() < SAME_WINDOW_S);
+        near(five_at, &s.five_hour) || near(seven_at, &s.seven_day)
+    };
+    matches(prev) && !matches(own)
+}
+
 /// Skip reasons written to the session view (`quota.skip_reason`) when this run did not
 /// merge a reading into the account's quota file. `None` means the reading was handed to
 /// the merge (which may still keep the older file by its own rules).
@@ -586,7 +606,21 @@ fn record_quota_diag(
                 data.seven_day_pct,
                 data.seven_day_resets_at,
             );
-            match logins::session_gate(parent, root, session, &acct.alias, &fp, now_ms) {
+            // a reading whose reset times are the previous alias's, not this alias's, is
+            // that account's (the session still holds its old token): never file it here
+            let foreign = |prev: &str| {
+                let reading = (data.five_hour_resets_at, data.seven_day_resets_at);
+                reading_is_foreign(dir, prev, &acct.alias, reading)
+            };
+            match logins::session_gate_with(
+                parent,
+                root,
+                session,
+                &acct.alias,
+                &fp,
+                now_ms,
+                &foreign,
+            ) {
                 Ok(SessionGate::Carry) => true,
                 // a gate error, or Merge: file the reading as before
                 _ => false,
@@ -2577,6 +2611,78 @@ mod tests {
             now_ms
         )
         .is_empty());
+    }
+
+    /// PM 01M9CP30 (B124): a session that outlives a login switch keeps answering with the old
+    /// account's token. Its readings change every turn, so the fingerprint gate lets them
+    /// through; they carry the old account's reset times and must not reach the new account's
+    /// file. A reading with the new account's own reset times (a /login inside the session) does.
+    #[test]
+    fn a_session_across_a_login_switch_never_files_the_old_account_under_the_new_alias() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("codeforge/usage/quota");
+        let now_ms = Q_NOW * 1000;
+        let (r_old, r_new) = (Q_NOW + 86400, Q_NOW + 6 * 86400);
+        let read = |alias: &str| -> serde_json::Value {
+            serde_json::from_str(
+                &std::fs::read_to_string(dir.join(format!("{alias}.json"))).unwrap(),
+            )
+            .unwrap()
+        };
+        let reading = |pct: f64, at: i64| StatusInput {
+            seven_day_pct: Some(pct),
+            seven_day_resets_at: Some(at),
+            ..Default::default()
+        };
+        // sess-x filed under acct-a; another session files acct-b's own, lower reading
+        record_quota(
+            &mut reading(0.90, r_old),
+            &dir,
+            Some(&ident("acct-a", None)),
+            "1a2b3c4d",
+            "sess-x",
+            now_ms,
+        );
+        record_quota(
+            &mut reading(0.06, r_new),
+            &dir,
+            Some(&ident("acct-b", None)),
+            "1a2b3c4d",
+            "sess-y",
+            now_ms + 1_000,
+        );
+        // the login file now says acct-b; sess-x still holds acct-a's token and reads 93%
+        let mut stale = reading(0.93, r_old);
+        record_quota(
+            &mut stale,
+            &dir,
+            Some(&ident("acct-b", None)),
+            "1a2b3c4d",
+            "sess-x",
+            now_ms + 400_000,
+        );
+        assert_eq!(
+            read("acct-b")["seven_day"]["pct"],
+            0.06,
+            "old account's reading leaked"
+        );
+        assert_eq!(
+            stale.seven_day_pct,
+            Some(0.06),
+            "the bars show the new account's own reading"
+        );
+        // acct-a's file is not updated by this session either (it is acct-a's, filed as before)
+        assert_eq!(read("acct-a")["seven_day"]["pct"], 0.90);
+        // a reading with acct-b's own reset time is the new login: filed
+        record_quota(
+            &mut reading(0.08, r_new),
+            &dir,
+            Some(&ident("acct-b", None)),
+            "1a2b3c4d",
+            "sess-x",
+            now_ms + 800_000,
+        );
+        assert_eq!(read("acct-b")["seven_day"]["pct"], 0.08);
     }
 
     /// 01M8P0E1 (capacity): the written row carries `identity_tier` (what backed the alias)

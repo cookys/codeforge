@@ -178,6 +178,24 @@ pub fn session_gate(
     fp: &str,
     now_ms: i64,
 ) -> Result<SessionGate> {
+    session_gate_with(dir, root, session, alias, fp, now_ms, &|_| false)
+}
+
+/// [`session_gate`] plus `foreign(prev_alias)`: true when this reading's windows are the
+/// previous alias's own (same reset times), not the new alias's. A session that outlives a
+/// login switch keeps answering with the old account's token, and each of those readings
+/// has a new fingerprint, so the fingerprint test alone files them under the new alias
+/// (B124 / PM 01M9CP30). While `foreign` holds the session stays bound to its old alias:
+/// Carry, entry unchanged.
+pub fn session_gate_with(
+    dir: &Path,
+    root: &str,
+    session: &str,
+    alias: &str,
+    fp: &str,
+    now_ms: i64,
+    foreign: &dyn Fn(&str) -> bool,
+) -> Result<SessionGate> {
     if !usable_session(session) || !valid_alias(alias) || !clean_fp(fp) {
         return Ok(SessionGate::Merge);
     }
@@ -189,7 +207,7 @@ pub fn session_gate(
         Loaded::Missing | Loaded::Foreign => BTreeMap::new(),
     };
     if let Some(prev) = sessions.get(session) {
-        if prev.alias != alias && prev.fp == fp {
+        if prev.alias != alias && (prev.fp == fp || foreign(&prev.alias)) {
             return Ok(SessionGate::Carry);
         }
     }
