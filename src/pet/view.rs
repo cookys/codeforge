@@ -118,6 +118,7 @@ pub fn build_session_view(
     active: usize,
     brain_light: &str,
     quota_skip: Option<&str>,
+    quota_duplicates: &[String],
     written_at: &str,
 ) -> Value {
     json!({
@@ -129,7 +130,9 @@ pub fn build_session_view(
         // Diagnostic: why this statusline run wrote no quota file (`null` = reading was merged).
         // Values: no_rate_limits, no_login, session_carry_other_alias, merge_refused_no_org_id,
         // merge_error, invalid_alias (statusline.rs `SKIP_*`).
-        "quota": { "skip_reason": quota_skip },
+        // `duplicates`: "<dropped>><kept>" for one account filed under an org and a no-org alias
+        // (quota::collapse_duplicates); the newer reading is the one drawn.
+        "quota": { "skip_reason": quota_skip, "duplicates": quota_duplicates },
     })
 }
 
@@ -147,6 +150,7 @@ pub fn write_session_view(
     active: usize,
     brain_light: &str,
     quota_skip: Option<&str>,
+    quota_duplicates: &[String],
 ) {
     let (base, _source) = crate::live::resolve_live_base();
     let value = build_session_view(
@@ -155,6 +159,7 @@ pub fn write_session_view(
         active,
         brain_light,
         quota_skip,
+        quota_duplicates,
         &chrono::Utc::now().to_rfc3339(),
     );
     if let Err(e) = write_session_view_to(&base, &value) {
@@ -175,6 +180,7 @@ mod tests {
             12,
             "ok",
             Some("no_rate_limits"),
+            &["acct-a>acct-b".to_string()],
             "2026-10-31T00:00:00Z",
         );
         assert_eq!(v["schema"], SESSION_SCHEMA);
@@ -184,7 +190,8 @@ mod tests {
         assert_eq!(v["memory"]["active"], 12);
         assert_eq!(v["brain"]["light"], "ok");
         assert_eq!(v["quota"]["skip_reason"], "no_rate_limits");
-        let w = build_session_view("s", "empty", 0, "hidden", None, "2026-10-31T00:00:00Z");
+        assert_eq!(v["quota"]["duplicates"][0], "acct-a>acct-b");
+        let w = build_session_view("s", "empty", 0, "hidden", None, &[], "2026-10-31T00:00:00Z");
         assert!(w["quota"]["skip_reason"].is_null());
     }
 
@@ -197,6 +204,7 @@ mod tests {
             0,
             "hidden",
             None,
+            &[],
             "2026-10-31T00:00:00Z",
         );
         write_session_view_to(dir.path(), &v).unwrap();
