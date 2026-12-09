@@ -102,6 +102,7 @@ pub fn run(ctx: &db::Context) -> Result<()> {
         let matched = crate::usage::quota::matched_account(snaps, stdin_reading.1, stdin_reading.3);
         data.own_pool = matched.as_ref().and_then(|s| s.org.clone());
         apply_own_reading(&mut data, stdin_reading, matched.as_ref());
+        data.stale_for_s = stale_for_s(data.reading_at_ms, matched.as_ref(), now_ms);
         data.names = crate::usage::names::load_default();
         // G40: once `<live_dir>/quota/` exists the mirror is the only source on this row (design 7 rule 7).
         // The session's own account is already on the bars from stdin `rate_limits`; its mirror
@@ -430,6 +431,10 @@ struct StatusInput {
     context_pct: Option<f64>, // 0.0–1.0
     /// stdin `context_window.total_input_tokens`; drawn only when there is no quota percentage.
     context_tokens: Option<u64>,
+    /// When this session's own reading was first taken (an idle session re-sends an old one).
+    reading_at_ms: Option<i64>,
+    /// Set when that reading, and the matched account's, are older than [`STALE_AFTER_S`].
+    stale_for_s: Option<i64>,
     five_hour_pct: Option<f64>,
     five_hour_resets_at: Option<i64>,
     seven_day_pct: Option<f64>,
@@ -675,6 +680,7 @@ fn record_quota_diag(
         ),
     );
     let has_limits = five_hour.is_some() || seven_day.is_some();
+    data.reading_at_ms = newest_seen_ms(five_hour.as_ref(), seven_day.as_ref());
     let snap = Snapshot {
         alias: acct.alias.clone(),
         org: acct.org.clone(),
@@ -965,6 +971,8 @@ fn read_status_input() -> (StatusInput, serde_json::Value) {
             let input = StatusInput {
                 model,
                 context_tokens,
+                reading_at_ms: None,
+                stale_for_s: None,
                 own_org: None,
                 own_pool: None,
                 cwd: v["cwd"]
@@ -1601,6 +1609,14 @@ fn apply_own_reading(
 ) {
     use crate::usage::quota::floor_in_window;
     let (f_pct, f_at, s_pct, s_at) = stdin;
+    // Both windows come from one source: once stdin carries either, a window it lacks stays
+    // empty rather than being filled from a file that may be another account's (PM 01M9EA0ZHZ).
+    if (f_pct.is_some() && f_at.is_some()) || (s_pct.is_some() && s_at.is_some()) {
+        data.five_hour_pct = None;
+        data.five_hour_resets_at = None;
+        data.seven_day_pct = None;
+        data.seven_day_resets_at = None;
+    }
     if let (Some(p), Some(at)) = (f_pct, f_at) {
         data.five_hour_pct = Some(floor_in_window(
             p,
@@ -1617,6 +1633,31 @@ fn apply_own_reading(
         ));
         data.seven_day_resets_at = Some(at);
     }
+}
+
+/// A reading older than this is shown as expired instead of as a percentage.
+const STALE_AFTER_S: i64 = 2 * 3600;
+
+fn newest_seen_ms(
+    five: Option<&crate::usage::quota::Window>,
+    seven: Option<&crate::usage::quota::Window>,
+) -> Option<i64> {
+    [five, seven]
+        .into_iter()
+        .filter_map(|w| w.and_then(|w| w.seen.as_ref()).map(|s| s.at_ms))
+        .max()
+}
+
+/// Seconds since the newest reading behind the bars (this session's own, or the matched
+/// account file's), when that is over [`STALE_AFTER_S`]. No known time is not called stale.
+fn stale_for_s(
+    own_at_ms: Option<i64>,
+    matched: Option<&crate::usage::quota::Snapshot>,
+    now_ms: i64,
+) -> Option<i64> {
+    let file = matched.and_then(|m| newest_seen_ms(m.five_hour.as_ref(), m.seven_day.as_ref()));
+    let newest = own_at_ms.into_iter().chain(file).max()?;
+    Some((now_ms - newest) / 1000).filter(|age| *age > STALE_AFTER_S)
 }
 
 /// The statusline: exactly one line, never the pet (operator via PM 01M7MEY1).
@@ -1691,7 +1732,12 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
 
     // Usage bars (5h / 7d / ctx), built first: they reserve their room before cwd and branch.
     let mut usage_parts: Vec<String> = Vec::new();
-    if let Some(pct) = data.five_hour_pct {
+    let fresh = data.stale_for_s.is_none();
+    if let Some(age) = data.stale_for_s {
+        let text = format!("讀數過期 {}小時前", age / 3600);
+        usage_parts.push(tc(&text, REMAIN));
+    }
+    if let Some(pct) = data.five_hour_pct.filter(|_| fresh) {
         usage_parts.push(usage_bare(
             "5h",
             pct,
@@ -1699,7 +1745,7 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
             contract,
         ));
     }
-    if let Some(pct) = data.seven_day_pct {
+    if let Some(pct) = data.seven_day_pct.filter(|_| fresh) {
         usage_parts.push(usage_bare(
             "7d",
             pct,
@@ -2678,6 +2724,40 @@ mod tests {
         run("sess-1", Some(0.75), now_ms + 2000);
         run("sess-2", Some(0.48), now_ms + 3000);
         assert_eq!(ids(), ["sess-1", "sess-2"]);
+    }
+
+    #[test]
+    fn a_window_stdin_lacks_is_never_filled_from_the_file_render() {
+        // the idle seat of 2026-12-09: stdin had only the week, the render spliced a 5h in
+        let mut data = StatusInput {
+            five_hour_pct: Some(0.07),
+            five_hour_resets_at: Some(5_000),
+            seven_day_pct: Some(0.77),
+            seven_day_resets_at: Some(9_000),
+            ..Default::default()
+        };
+        apply_own_reading(&mut data, (None, None, Some(0.01), Some(8_000)), None);
+        assert_eq!(data.five_hour_pct, None);
+        assert_eq!(data.seven_day_pct, Some(0.01));
+    }
+
+    #[test]
+    fn an_old_reading_says_expired_and_shows_no_percentage() {
+        let hour = 3_600_000;
+        assert_eq!(stale_for_s(Some(0), None, 2 * hour), None);
+        assert_eq!(stale_for_s(Some(0), None, 17 * hour), Some(17 * 3600));
+        assert_eq!(stale_for_s(None, None, 17 * hour), None);
+        let mut out = Vec::new();
+        let data = StatusInput {
+            stale_for_s: Some(17 * 3600),
+            five_hour_pct: Some(0.07),
+            seven_day_pct: Some(0.01),
+            ..Default::default()
+        };
+        render_line(&mut out, &data, 200).unwrap();
+        let line = String::from_utf8(out).unwrap();
+        assert!(line.contains("讀數過期 17小時前"), "{line:?}");
+        assert!(!line.contains("7%") && !line.contains("1%"), "{line:?}");
     }
 
     #[test]
