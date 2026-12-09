@@ -699,15 +699,39 @@ pub fn matched_account(
     let (five_at, seven_at) = (five_at?, seven_at?);
     let near = |a: i64, w: &Option<Window>| matches!(w, Some(w) if (a - w.resets_at).abs() < SAME_WINDOW_S);
     let (snaps, _) = collapse_duplicates(snaps);
-    let mut hits = snaps
+    let mut hits: Vec<Snapshot> = snaps
         .into_iter()
-        .filter(|s| near(five_at, &s.five_hour) && near(seven_at, &s.seven_day));
-    let one = hits.next()?;
-    if hits.next().is_some() {
-        return None;
+        .filter(|s| near(five_at, &s.five_hour) && near(seven_at, &s.seven_day))
+        .collect();
+    if hits.len() <= 1 {
+        return hits.pop();
     }
-    Some(one)
+    // An alias-pinned lane (`CODEFORGE_ACCOUNT_ALIAS`) writes a file that names no org, so it
+    // can never carry the label, yet it reads the same pool's windows as the named file. When
+    // exactly one named file matches and every unnamed match agrees with it on both
+    // percentages (within `TWIN_PCT_GAP`), the unnamed files are that account's twins; two
+    // named matches, or an unnamed one that disagrees, stay not confirmed.
+    let named: Vec<usize> = (0..hits.len()).filter(|&i| hits[i].org.is_some()).collect();
+    let [only] = named[..] else {
+        return None;
+    };
+    let close = |a: &Option<Window>, b: &Option<Window>| match (a, b) {
+        (Some(a), Some(b)) => (a.pct - b.pct).abs() <= TWIN_PCT_GAP,
+        _ => false,
+    };
+    let twin = |o: &Snapshot| {
+        close(&o.five_hour, &hits[only].five_hour) && close(&o.seven_day, &hits[only].seven_day)
+    };
+    let all_twins = hits
+        .iter()
+        .enumerate()
+        .all(|(i, o)| i == only || (o.org.is_none() && twin(o)));
+    all_twins.then(|| hits.swap_remove(only))
 }
+
+/// Largest percentage gap (0.0–1.0) at which an unnamed file still counts as the twin of the
+/// one named file with the same reset times.
+const TWIN_PCT_GAP: f64 = 0.05;
 
 /// The own percentage, raised to the file's for the same window: `file` counts only when its
 /// reset time is under [`SAME_WINDOW_S`] from `own_at`; another window never lifts it.
@@ -1604,6 +1628,28 @@ mod tests {
             matched_account(snaps, Some(1_500_000), Some(9_000_000)).and_then(|s| s.org),
             None
         );
+    }
+
+    #[test]
+    fn an_unnamed_alias_file_with_the_same_windows_is_the_named_pools_twin() {
+        // control host 2026-12-09: the alias-pinned lane's file names no org and shares both
+        // reset times and (within a point) both percentages with personal's file
+        let mut twin = pool("acct-913e8550", None, 1_000_000, 9_000_000);
+        twin.five_hour.as_mut().unwrap().pct = 0.52;
+        twin.seven_day.as_mut().unwrap().pct = 0.41;
+        let named = pool("acct-61468014", Some("personal"), 1_000_000, 9_000_000);
+        let snaps = vec![named.clone(), twin.clone()];
+        let hit = |s: Vec<Snapshot>| {
+            matched_account(s, Some(1_000_000), Some(9_000_000)).and_then(|s| s.org)
+        };
+        assert_eq!(hit(snaps).as_deref(), Some("personal"));
+        // an unnamed file that disagrees on a percentage is another account: not confirmed
+        twin.five_hour.as_mut().unwrap().pct = 0.90;
+        assert_eq!(hit(vec![named.clone(), twin]), None);
+        // two named matches stay ambiguous even with an unnamed twin around
+        let other = pool("acct-b", Some("Stranity"), 1_000_000, 9_000_000);
+        let free = pool("acct-913e8550", None, 1_000_000, 9_000_000);
+        assert_eq!(hit(vec![named, other, free]), None);
     }
 
     #[test]
