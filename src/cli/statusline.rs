@@ -428,6 +428,8 @@ struct StatusInput {
     latest_version: Option<String>, // latest installed version (symlink target)
     update_available: bool,  // latest > session version
     context_pct: Option<f64>, // 0.0–1.0
+    /// stdin `context_window.total_input_tokens`; drawn only when there is no quota percentage.
+    context_tokens: Option<u64>,
     five_hour_pct: Option<f64>,
     five_hour_resets_at: Option<i64>,
     seven_day_pct: Option<f64>,
@@ -943,6 +945,7 @@ fn read_status_input() -> (StatusInput, serde_json::Value) {
             let context_pct = v["context_window"]["used_percentage"]
                 .as_f64()
                 .map(|p| p / 100.0);
+            let context_tokens = v["context_window"]["total_input_tokens"].as_u64();
             let five_hour_pct = v["rate_limits"]["five_hour"]["used_percentage"]
                 .as_f64()
                 .map(|p| p / 100.0);
@@ -961,6 +964,7 @@ fn read_status_input() -> (StatusInput, serde_json::Value) {
 
             let input = StatusInput {
                 model,
+                context_tokens,
                 own_org: None,
                 own_pool: None,
                 cwd: v["cwd"]
@@ -1633,6 +1637,8 @@ fn apply_own_reading(
 /// instead of naming a possibly stale one.
 const POOL_UNCONFIRMED: &str = "池名待確認";
 
+const NO_PCT_SOURCE: &str = "無百分比來源";
+
 fn own_pool_label(data: &StatusInput) -> &str {
     data.own_pool.as_deref().unwrap_or(POOL_UNCONFIRMED)
 }
@@ -1700,6 +1706,16 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
             data.seven_day_resets_at.map(fmt_remaining),
             contract,
         ));
+    }
+    // A session that has had a reply (ctx above zero) but no `rate_limits` has no percentage
+    // source: say so, with the token count, so an empty row is not read as 0% (PM 01M9E32YHC).
+    // Before the first reply the limits are merely not in yet, and nothing is claimed.
+    if usage_parts.is_empty() && data.context_pct.is_some_and(|p| p > 0.0) {
+        let tokens = data
+            .context_tokens
+            .map(|t| format!(" {}k tok", t / 1000))
+            .unwrap_or_default();
+        usage_parts.push(tc(&format!("{NO_PCT_SOURCE}{tokens}"), REMAIN));
     }
     if let Some(pct) = data.context_pct {
         usage_parts.push(usage_bare("ctx", pct, None, contract));
@@ -2662,6 +2678,35 @@ mod tests {
         run("sess-1", Some(0.75), now_ms + 2000);
         run("sess-2", Some(0.48), now_ms + 3000);
         assert_eq!(ids(), ["sess-1", "sess-2"]);
+    }
+
+    #[test]
+    fn no_rate_limits_after_a_reply_says_no_percentage_source() {
+        let row = |data: StatusInput| {
+            let mut out = Vec::new();
+            render_line(&mut out, &data, 200).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let line = row(StatusInput {
+            context_pct: Some(0.26),
+            context_tokens: Some(262_707),
+            ..Default::default()
+        });
+        assert!(line.contains("無百分比來源 262k tok"), "{line:?}");
+        assert!(!line.contains("0%"), "{line:?}");
+        // before the first reply nothing is claimed
+        let fresh = row(StatusInput {
+            context_pct: Some(0.0),
+            ..Default::default()
+        });
+        assert!(!fresh.contains(NO_PCT_SOURCE), "{fresh:?}");
+        // a session with a reading never says it
+        let read = row(StatusInput {
+            context_pct: Some(0.26),
+            five_hour_pct: Some(0.10),
+            ..Default::default()
+        });
+        assert!(!read.contains(NO_PCT_SOURCE), "{read:?}");
     }
 
     #[test]
