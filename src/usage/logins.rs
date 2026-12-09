@@ -189,6 +189,7 @@ pub fn session_gate(
 /// is fresh) or one that is not gated. This is what orders one session's reading
 /// against another's in `quota::merge_window`: a reading after a quota reset is newer than the
 /// idle sessions' pre-reset readings even though its percentage is lower.
+#[cfg(test)]
 pub fn session_gate_at(
     dir: &Path,
     root: &str,
