@@ -697,9 +697,7 @@ pub fn pool_by_windows(
     seven_at: Option<i64>,
 ) -> Option<String> {
     let (five_at, seven_at) = (five_at?, seven_at?);
-    let near = |a: i64, w: &Option<Window>| {
-        matches!(w, Some(w) if (a - w.resets_at).abs() < SAME_WINDOW_S)
-    };
+    let near = |a: i64, w: &Option<Window>| matches!(w, Some(w) if (a - w.resets_at).abs() < SAME_WINDOW_S);
     let (snaps, _) = collapse_duplicates(snaps);
     let mut hits = snaps
         .into_iter()
@@ -1566,8 +1564,18 @@ mod tests {
         // PM 01M9DHV1PE rule A: the session's token reports personal's reset times while the
         // login file says Stranity; the name follows the reset times
         let snaps = vec![
-            pool("acct-65d2bffc", Some("Stranity"), 1_796_836_800, 1_797_192_000),
-            pool("acct-61468014", Some("personal"), 1_796_828_400, 1_797_379_200),
+            pool(
+                "acct-65d2bffc",
+                Some("Stranity"),
+                1_796_836_800,
+                1_797_192_000,
+            ),
+            pool(
+                "acct-61468014",
+                Some("personal"),
+                1_796_828_400,
+                1_797_379_200,
+            ),
         ];
         let got = pool_by_windows(snaps, Some(1_796_828_400), Some(1_797_379_200));
         assert_eq!(got.as_deref(), Some("personal"));
@@ -1577,9 +1585,15 @@ mod tests {
     fn one_matching_window_is_not_a_match() {
         let snaps = vec![pool("acct-a", Some("personal"), 1_000_000, 9_000_000)];
         // five matches, seven is a different week
-        assert_eq!(pool_by_windows(snaps.clone(), Some(1_000_000), Some(9_500_000)), None);
+        assert_eq!(
+            pool_by_windows(snaps.clone(), Some(1_000_000), Some(9_500_000)),
+            None
+        );
         // seven matches, five is a different window
-        assert_eq!(pool_by_windows(snaps, Some(1_500_000), Some(9_000_000)), None);
+        assert_eq!(
+            pool_by_windows(snaps, Some(1_500_000), Some(9_000_000)),
+            None
+        );
     }
 
     #[test]
@@ -1589,7 +1603,10 @@ mod tests {
             pool("acct-a", Some("personal"), 1_000_000, 9_000_000),
             pool("acct-b", Some("Stranity"), 1_000_000, 9_000_000),
         ];
-        assert_eq!(pool_by_windows(snaps, Some(1_000_000), Some(9_000_000)), None);
+        assert_eq!(
+            pool_by_windows(snaps, Some(1_000_000), Some(9_000_000)),
+            None
+        );
     }
 
     #[test]
@@ -1607,7 +1624,10 @@ mod tests {
         assert_eq!(pool_by_windows(snaps.clone(), None, Some(9_000_000)), None);
         assert_eq!(pool_by_windows(snaps, Some(1_000_000), None), None);
         let unnamed = vec![pool("acct-a", None, 1_000_000, 9_000_000)];
-        assert_eq!(pool_by_windows(unnamed, Some(1_000_000), Some(9_000_000)), None);
+        assert_eq!(
+            pool_by_windows(unnamed, Some(1_000_000), Some(9_000_000)),
+            None
+        );
     }
 
     #[test]
