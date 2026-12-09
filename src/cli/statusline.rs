@@ -85,6 +85,13 @@ pub fn run(ctx: &db::Context) -> Result<()> {
                 .collect();
         data.others = others;
         data.own_org = acct.as_ref().and_then(|a| a.org.clone());
+        // rule A (PM 01M9DHV1PE): the pool the stdin reset times actually belong to, not the
+        // alias the login file derives (a /login after this session started leaves them apart)
+        data.own_pool = crate::usage::quota::pool_by_windows(
+            crate::usage::quota::read_all(&quota_dir),
+            data.five_hour_resets_at,
+            data.seven_day_resets_at,
+        );
         data.names = crate::usage::names::load_default();
         // G40: once `<live_dir>/quota/` exists the mirror is the only source on this row (design 7 rule 7).
         // The session's own account is already on the bars from stdin `rate_limits`; its mirror
@@ -427,6 +434,9 @@ struct StatusInput {
     /// identity; `None` for no-login and override lanes. Names the bars when another
     /// pool is on the same row.
     own_org: Option<String>,
+    /// The org of the one account file whose two windows match this session's stdin reset
+    /// times (`quota::pool_by_windows`); `None` = not confirmed.
+    own_pool: Option<String>,
 }
 
 // ─── G36 per-account quota (doc/plans/2026-11-03-usage-collector.md §2–3) ─────
@@ -942,6 +952,7 @@ fn read_status_input() -> (StatusInput, serde_json::Value) {
             let input = StatusInput {
                 model,
                 own_org: None,
+                own_pool: None,
                 cwd: v["cwd"]
                     .as_str()
                     .or_else(|| v["workspace"]["current_dir"].as_str())
@@ -1575,16 +1586,17 @@ fn fit_band_facts(pieces: &[(String, usize)], avail: usize) -> (String, usize) {
 ///
 /// The login file's org is disk state: a token-injected seat or a `/login` inside the
 /// session leaves it pointing at the wrong pool, and fleet's seat-pool name had the same
-/// flaw (PM 01M9D99VZ2, fleet 01M9CR5GEN…). So the bars say the pool is unconfirmed instead
-/// of naming a possibly stale one; the name returns when its source reads the identity
-/// that actually sends the requests.
+/// flaw (PM 01M9D99VZ2, fleet 01M9CR5GEN…). So the name comes from the reset times the
+/// process itself reported (`own_pool`, `quota::pool_by_windows`, PM 01M9DHV1PE rule A):
+/// both must match exactly one account file. Anything else says the pool is unconfirmed
+/// instead of naming a possibly stale one.
 const POOL_UNCONFIRMED: &str = "池名待確認";
 
-fn own_pool_label(data: &StatusInput) -> Option<&'static str> {
+fn own_pool_label(data: &StatusInput) -> Option<&str> {
     let other_on_row =
         !data.others.is_empty() || data.mirror.as_ref().is_some_and(|m| !m.is_empty());
-    if other_on_row && data.own_org.is_some() {
-        Some(POOL_UNCONFIRMED)
+    if other_on_row && (data.own_org.is_some() || data.own_pool.is_some()) {
+        Some(data.own_pool.as_deref().unwrap_or(POOL_UNCONFIRMED))
     } else {
         None
     }
@@ -1977,6 +1989,31 @@ mod tests {
             line.find("personal").unwrap() < line.find("池名待確認 5h").unwrap(),
             "{line:?}"
         );
+    }
+
+    #[test]
+    fn own_bars_name_the_pool_the_reset_times_matched_not_the_login_files() {
+        // PM 01M9DHV1PE rule A: login file says cookys, the reset times matched personal
+        let data = StatusInput {
+            model: Some("Opus 5.5".into()),
+            cwd: Some("/tmp/p".into()),
+            five_hour_pct: Some(0.40),
+            five_hour_resets_at: Some(chrono::Utc::now().timestamp() + 3600),
+            seven_day_pct: Some(0.81),
+            seven_day_resets_at: Some(chrono::Utc::now().timestamp() + 10 * 3600),
+            own_org: Some("cookys".into()),
+            own_pool: Some("personal".into()),
+            others: vec![quota_snap(
+                "acct-other",
+                0.97,
+                chrono::Utc::now().timestamp() + 7 * 3600 + 24 * 60,
+            )],
+            ..Default::default()
+        };
+        let line = &compact_lines(&data, 200)[0];
+        assert!(line.contains("personal 5h"), "{line:?}");
+        assert!(!line.contains("cookys"), "{line:?}");
+        assert!(!line.contains("池名待確認"), "{line:?}");
     }
 
     #[test]

@@ -683,6 +683,34 @@ pub fn collapse_duplicates(snaps: Vec<Snapshot>) -> (Vec<Snapshot>, Vec<Duplicat
     (kept, dups)
 }
 
+/// PM 01M9DHV1PE (rule A): which account's pool a session's own `rate_limits` belong to,
+/// judged by the reset times alone. The login file on disk can name another account than the
+/// token the process holds (a `/login` after the session started), so the alias the statusline
+/// derives from it is not proof of the pool. Both stdin reset times must be present and lie
+/// within [`SAME_WINDOW_S`] of BOTH windows of exactly one snapshot (duplicates of one account
+/// collapsed first) and that snapshot must name its org; one window matching, two accounts
+/// matching, or an unnamed org all give `None`, which the caller shows as "not confirmed".
+/// It never guesses.
+pub fn pool_by_windows(
+    snaps: Vec<Snapshot>,
+    five_at: Option<i64>,
+    seven_at: Option<i64>,
+) -> Option<String> {
+    let (five_at, seven_at) = (five_at?, seven_at?);
+    let near = |a: i64, w: &Option<Window>| {
+        matches!(w, Some(w) if (a - w.resets_at).abs() < SAME_WINDOW_S)
+    };
+    let (snaps, _) = collapse_duplicates(snaps);
+    let mut hits = snaps
+        .into_iter()
+        .filter(|s| near(five_at, &s.five_hour) && near(seven_at, &s.seven_day));
+    let one = hits.next()?;
+    if hits.next().is_some() {
+        return None;
+    }
+    one.org
+}
+
 /// Every valid snapshot in `dir`, any age: name-sorted, the first MAX_FILES `*.json`, read
 /// bounded; a file whose stem is not the alias in its body is skipped (a stray or
 /// hand-edited file cannot inject another identifier), and so is one an old writer keyed by its
@@ -1527,6 +1555,61 @@ mod tests {
 
     /// PM 01M9CP30: the derived alias (org) and the override alias (no org) of one account share
     /// a session; the newer reading stands and the duplicate is named, not silently dropped.
+    fn pool(alias: &str, org: Option<&str>, five_at: i64, seven_at: i64) -> Snapshot {
+        let mut s = snap(alias, 1, Some((0.5, five_at)), Some((0.4, seven_at)));
+        s.org = org.map(str::to_string);
+        s
+    }
+
+    #[test]
+    fn the_pool_is_the_one_account_whose_two_windows_match_the_stdin_reset_times() {
+        // PM 01M9DHV1PE rule A: the session's token reports personal's reset times while the
+        // login file says Stranity; the name follows the reset times
+        let snaps = vec![
+            pool("acct-65d2bffc", Some("Stranity"), 1_796_836_800, 1_797_192_000),
+            pool("acct-61468014", Some("personal"), 1_796_828_400, 1_797_379_200),
+        ];
+        let got = pool_by_windows(snaps, Some(1_796_828_400), Some(1_797_379_200));
+        assert_eq!(got.as_deref(), Some("personal"));
+    }
+
+    #[test]
+    fn one_matching_window_is_not_a_match() {
+        let snaps = vec![pool("acct-a", Some("personal"), 1_000_000, 9_000_000)];
+        // five matches, seven is a different week
+        assert_eq!(pool_by_windows(snaps.clone(), Some(1_000_000), Some(9_500_000)), None);
+        // seven matches, five is a different window
+        assert_eq!(pool_by_windows(snaps, Some(1_500_000), Some(9_000_000)), None);
+    }
+
+    #[test]
+    fn two_pools_with_the_same_reset_times_are_never_guessed() {
+        // negative control: both accounts reset at the same instants
+        let snaps = vec![
+            pool("acct-a", Some("personal"), 1_000_000, 9_000_000),
+            pool("acct-b", Some("Stranity"), 1_000_000, 9_000_000),
+        ];
+        assert_eq!(pool_by_windows(snaps, Some(1_000_000), Some(9_000_000)), None);
+    }
+
+    #[test]
+    fn the_tolerance_is_same_window_s_exclusive() {
+        let snaps = vec![pool("acct-a", Some("personal"), 1_000_000, 9_000_000)];
+        let at = |d: i64| pool_by_windows(snaps.clone(), Some(1_000_000 + d), Some(9_000_000 + d));
+        assert_eq!(at(SAME_WINDOW_S - 1).as_deref(), Some("personal"));
+        assert_eq!(at(-(SAME_WINDOW_S - 1)).as_deref(), Some("personal"));
+        assert_eq!(at(SAME_WINDOW_S), None);
+    }
+
+    #[test]
+    fn a_missing_stdin_window_or_an_unnamed_org_is_not_confirmed() {
+        let snaps = vec![pool("acct-a", Some("personal"), 1_000_000, 9_000_000)];
+        assert_eq!(pool_by_windows(snaps.clone(), None, Some(9_000_000)), None);
+        assert_eq!(pool_by_windows(snaps, Some(1_000_000), None), None);
+        let unnamed = vec![pool("acct-a", None, 1_000_000, 9_000_000)];
+        assert_eq!(pool_by_windows(unnamed, Some(1_000_000), Some(9_000_000)), None);
+    }
+
     #[test]
     fn same_session_in_an_org_file_and_a_no_org_file_collapses_to_the_newer_and_is_reported() {
         let seen = |at_ms: i64, session: &str| Seen {
