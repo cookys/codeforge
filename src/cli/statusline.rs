@@ -1572,11 +1572,19 @@ fn fit_band_facts(pieces: &[(String, usize)], avail: usize) -> (String, usize) {
 /// row read as one account (operator via PM, fleet 01M8VXD1…). The name is the login
 /// identity's display org — the same rendering the snapshot chips use. An override
 /// lane (org None) stays unlabeled, and so do bars with no segments (`─`).
-fn own_pool_label(data: &StatusInput) -> Option<&str> {
+///
+/// The login file's org is disk state: a token-injected seat or a `/login` inside the
+/// session leaves it pointing at the wrong pool, and fleet's seat-pool name had the same
+/// flaw (PM 01M9D99VZ2, fleet 01M9CR5GEN…). So the bars say the pool is unconfirmed instead
+/// of naming a possibly stale one; the name returns when its source reads the identity
+/// that actually sends the requests.
+const POOL_UNCONFIRMED: &str = "池名待確認";
+
+fn own_pool_label(data: &StatusInput) -> Option<&'static str> {
     let other_on_row =
         !data.others.is_empty() || data.mirror.as_ref().is_some_and(|m| !m.is_empty());
-    if other_on_row {
-        data.own_org.as_deref()
+    if other_on_row && data.own_org.is_some() {
+        Some(POOL_UNCONFIRMED)
     } else {
         None
     }
@@ -1943,7 +1951,7 @@ mod tests {
     }
 
     #[test]
-    fn own_bars_carry_the_pool_name_when_another_pool_is_on_the_row() {
+    fn own_bars_say_pool_unconfirmed_when_another_pool_is_on_the_row() {
         // operator via PM 01M8VXD1: with a foreign chip ("personal 7d …") on the row,
         // the own bars name their pool too — one row must not read as one account.
         let data = StatusInput {
@@ -1962,10 +1970,11 @@ mod tests {
             ..Default::default()
         };
         let line = &compact_lines(&data, 200)[0];
-        assert!(line.contains("cookys 5h"), "{line:?}");
+        assert!(line.contains("池名待確認 5h"), "{line:?}");
+        assert!(!line.contains("cookys"), "{line:?}");
         assert!(line.contains("personal"), "{line:?}");
         assert!(
-            line.find("personal").unwrap() < line.find("cookys 5h").unwrap(),
+            line.find("personal").unwrap() < line.find("池名待確認 5h").unwrap(),
             "{line:?}"
         );
     }
