@@ -680,7 +680,16 @@ fn record_quota_diag(
         ),
     );
     let has_limits = five_hour.is_some() || seven_day.is_some();
-    data.reading_at_ms = newest_seen_ms(five_hour.as_ref(), seven_day.as_ref());
+    // A carried reading has no age from the gate, and the current login's file belongs to
+    // another account: its age is when the same value was last filed, under any alias.
+    data.reading_at_ms = if carried {
+        filed_at_ms(
+            &crate::usage::quota::read_all(dir),
+            [five_hour.as_ref(), seven_day.as_ref()],
+        )
+    } else {
+        newest_seen_ms(five_hour.as_ref(), seven_day.as_ref())
+    };
     let snap = Snapshot {
         alias: acct.alias.clone(),
         org: acct.org.clone(),
@@ -1645,6 +1654,25 @@ fn newest_seen_ms(
     [five, seven]
         .into_iter()
         .filter_map(|w| w.and_then(|w| w.seen.as_ref()).map(|s| s.at_ms))
+        .max()
+}
+
+/// The newest time any quota file saw one of these windows with this same percentage.
+fn filed_at_ms(
+    snaps: &[crate::usage::quota::Snapshot],
+    mine: [Option<&crate::usage::quota::Window>; 2],
+) -> Option<i64> {
+    snaps
+        .iter()
+        .flat_map(|s| [s.five_hour.as_ref(), s.seven_day.as_ref()])
+        .flatten()
+        .filter(|f| {
+            mine.iter().flatten().any(|m| {
+                (m.resets_at - f.resets_at).abs() < crate::usage::quota::SAME_WINDOW_S
+                    && (m.pct - f.pct).abs() < 0.005
+            })
+        })
+        .filter_map(|f| f.seen.as_ref().map(|s| s.at_ms))
         .max()
 }
 
@@ -2739,6 +2767,39 @@ mod tests {
         apply_own_reading(&mut data, (None, None, Some(0.01), Some(8_000)), None);
         assert_eq!(data.five_hour_pct, None);
         assert_eq!(data.seven_day_pct, Some(0.01));
+    }
+
+    #[test]
+    fn a_carried_reading_ages_from_when_it_was_last_filed() {
+        // the idle seat after a login switch: its token's value is re-sent for hours
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("codeforge/usage/quota");
+        let t0 = Q_NOW * 1000;
+        let week = Q_NOW + 6 * 86400;
+        let only_week = || StatusInput {
+            seven_day_pct: Some(0.01),
+            seven_day_resets_at: Some(week),
+            ..Default::default()
+        };
+        let render = |alias: &str, at: i64| {
+            let mut data = only_week();
+            record_quota(
+                &mut data,
+                &dir,
+                Some(&ident(alias, None)),
+                "1a2b3c4d",
+                "sess-idle",
+                at,
+            );
+            data
+        };
+        render("acct-aaaaaaaa", t0);
+        // the login now names B, whose own file has a fresh reading of the same week window
+        let mut b = quota_snap("acct-bbbbbbbb", 0.93, week);
+        b.written_at_ms = t0 + 17 * 3_600_000;
+        crate::live::write_live_json(&dir, "acct-bbbbbbbb.json", &b.to_json()).unwrap();
+        let later = render("acct-bbbbbbbb", t0 + 17 * 3_600_000);
+        assert_eq!(later.reading_at_ms, Some(t0));
     }
 
     #[test]
