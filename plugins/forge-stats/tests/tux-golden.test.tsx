@@ -1,4 +1,4 @@
-// Shared fixtures are pinned by VENDOR.lock; tux-cross reruns against the sibling's golden dir.
+// Shared fixtures are pinned by VENDOR.lock.
 // tabrow-* belongs to autopilot (its renderer is not vendored).
 import { expect, test } from 'claude-code/testing'
 import { TUX_GOLDEN } from './tux-golden-data'
