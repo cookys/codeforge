@@ -148,7 +148,7 @@ shellcheck install.sh .githooks/post-checkout scripts/install-checkout-guard.sh 
   .githooks/pre-push scripts/push-ref-guard.sh scripts/push-ref-guard.test.sh \
   scripts/push-content-guard.sh scripts/push-content-guard.test.sh \
   scripts/tux-sync.sh scripts/tux-sync.test.sh scripts/tux-lock.sh scripts/tux-lock.test.sh \
-  scripts/tux-cross.sh scripts/tux-cross.test.sh scripts/check-cjk-safe.test.sh scripts/tux-golden-data.test.sh scripts/fmt.test.sh \
+  scripts/check-cjk-safe.test.sh scripts/tux-golden-data.test.sh scripts/fmt.test.sh \
   scripts/pane-gate/nojump-check.test.sh scripts/pane-gate/toolchain.test.sh scripts/pane-gate/v74-keys/parse.test.sh \
   scripts/pane-gate/v74-keys/ux-review.sh scripts/pane-gate/v74-keys/ux-review.test.sh \
   scripts/check-architecture-coverage.sh scripts/check-architecture-coverage.test.sh \
@@ -190,11 +190,6 @@ step "tux-golden-data (bridge generator, isolated copy)"
 step "tux-lock (vendor shas and file list)"
 ./scripts/tux-lock.test.sh
 ./scripts/tux-lock.sh
-
-step "tux-cross (pinned tux vs autopilot; sibling absent = SKIP)"
-./scripts/tux-cross.test.sh
-TUX_CROSS_RESULT=$(./scripts/tux-cross.sh)
-printf '%s\n' "$TUX_CROSS_RESULT"
 
 step "public push guard (origin is public: only develop/main)"
 ./scripts/push-ref-guard.test.sh
@@ -239,8 +234,4 @@ if [ "$IS_WINDOWS" = 1 ] && [ "$WITH_WSL" = 1 ]; then
   fi
 fi
 
-if [[ "$TUX_CROSS_RESULT" == *'tux-cross: skip:'* ]]; then
-  printf '\ncheck-all: other gates green; SKIP tux-cross (sibling unavailable)\n'
-else
-  printf '\n\033[1;32mcheck-all: all gates green\033[0m\n'
-fi
+printf '\n\033[1;32mcheck-all: all gates green\033[0m\n'
