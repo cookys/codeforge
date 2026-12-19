@@ -53,18 +53,6 @@ matching `*.test.sh` / `*.test.tsx` (or a test harness script) that exercises it
 |---|---|---|---|---|
 | scripts/lib/pack-tarball.sh | Reproducible release tarball (B43): `pack_tarball` packs a stage dir with nothing from the build machine or moment; `release_epoch` = SOURCE_DATE_EPOCH or HEAD commit time. | `pack_tarball <stage-dir> <name> <archive-path> <epoch>` (sourced library, not executed) | no | scripts/test-archive-hermetic.sh |
 
-## g40-real-data/
-
-| Path | What it does (one line, from its header comment) | Usage (args/flags as the script documents them) | Run by check-all? | Test file |
-|---|---|---|---|---|
-| scripts/g40-real-data/check.sh | G40 real-data check: runs the statusline and forge-stats' panel/1 against one autopilot live dir (or a synthetic fixture) at five band widths; refuses a too-wide line, an `acct-` alias, or money. | `scripts/g40-real-data/check.sh [<live_dir>] [--negative]`; env `G40_STOP_AFTER_COPY=1`; needs cargo, python3, claude | yes | scripts/g40-real-data/check.test.sh |
-| scripts/g40-real-data/check.test.sh | Controls for check.sh: a relative `<live_dir>` resolves against the caller's cwd, and `G40_STOP_AFTER_COPY=1` stops after the copy. | `./scripts/g40-real-data/check.test.sh` | yes | — |
-| scripts/g40-real-data/input-module.py | Prints the TypeScript input module for real-data.test.tsx from a live dir (every regular file becomes a FILES entry keyed by its path under LIVE). | `input-module.py <live_dir> > real-data.input.ts` | no | — |
-| scripts/g40-real-data/make-fixture.py | Writes a synthetic autopilot live dir for check.sh; `--negative` renames one account to an `acct-` alias (the negative control). | `make-fixture.py <live_dir> [--negative]` | no | — |
-| scripts/g40-real-data/real-data.test.tsx | The G40 real-data check, forge-stats half: run by check.sh in a scratch plugin copy via `claude plugin test`; real data never enters the repo. | run by scripts/g40-real-data/check.sh (not run directly) | no | — |
-| scripts/g40-real-data/scan-statusline.py | Scans statusline captures: every line must fit its width in terminal cells, never an `acct-` alias, never money (`$`). | `scan-statusline.py <out_dir> <width>...` | no | scripts/g40-real-data/scan-statusline.test.sh |
-| scripts/g40-real-data/scan-statusline.test.sh | Negative controls for scan-statusline.py: a clean capture passes; a too-wide line, an `acct-` alias and money each fail on their own. | `./scripts/g40-real-data/scan-statusline.test.sh` | yes | — |
-
 ## trinity-import/
 
 | Path | What it does (one line, from its header comment) | Usage (args/flags as the script documents them) | Run by check-all? | Test file |

@@ -6,7 +6,7 @@ codeforge lane(team 帳號)的交接。O4 整合面板、G40 真資料檢查腳�
 - develop 是 835ecd9,已推，主 clone 乾淨，沒有其他 worktree,沒有在跑的背景工作。
 - 已合進 develop 的(每一支都有 PM go,審查都是 seat_gap,只有 claude-native 一席，codex 那一席欠著):
   - 90bfa22:O4 side 欄(forge-stats `codeforge.panel/1` 的 `side`)、band 契約、ux-v4..v7 設計文件、C1／D6 對照(PM 定案)
-  - cc6d946:G40 真資料檢查 `scripts/g40-real-data/check.sh [<live_dir>]`(五級寬度、`acct-`、`$`;沙盒執行，真資料不進 repo)
+  - cc6d946:G40 真資料檢查（已退役，由 capacity 額度單一來源計畫取代）
   - ab00b14:B34,心跳加 `band_seen`,statusline 只在 band 真的畫過時才縮;外加 roster override
   - bb07c3d:side.memory 永遠不會是空的(兩個燈號都 hidden 時寫「記憶 —」)
   - 22cf4a3:用量摘要一開機就讀得到(readUsage 會掃所有候選目錄)
@@ -28,14 +28,12 @@ codeforge lane(team 帳號)的交接。O4 整合面板、G40 真資料檢查腳�
 ## 下一步
 1. 讀 fleet 新訊息，看有沒有 PM 的 go。沒有的話就繼續停著，不要找事做(PM 的停車單)。
 2. codex 登入後(操作員在 team 帳號跑 team-engine-login.sh,卡 d-56aea4dc;先用 `timeout 20 codex login status` 確認),等 PM 給 go,再一次補 codex 那一席：範圍是 develop 的 adf4454..835ecd9,diff 大的話用 `hetero-review-loop.js --packets` 切開。
-3. 卡 d-2a19fdb5 好了之後(有真的配額鏡像):`PATH="$HOME/.cargo/bin:$PATH" ./scripts/g40-real-data/check.sh <live_dir>`。live_dir 依序是 $AUTOPILOT_LIVE_DIR、/run/user/1001/autopilot、/dev/shm/autopilot-1001、~/.autopilot,要有 quota/ 才有用。
 4. autopilot 的 scripts/lib/quota-contract.json 出現之後:做 B45 的同步測試(見 doc/BACKLOG.md B45)。
 5. backlog 裡 PM 還沒排的：其他引擎的 transcript 收集器、`usage push` 排程、alias 對齊提示(見上面的 fleet 一張表提案)。
 
 ## 驗證方式
 - `claude plugin test plugins/forge-stats`:175 pass、0 fail。
 - `PATH="$HOME/.cargo/bin:$PATH" ./scripts/check-all.sh`:最後一行是 `check-all: all gates green`(cargo test 1073+ pass)。
-- `scripts/g40-real-data/check.sh` 不帶參數是 exit 0;`--negative` 是 exit 1。
 
 ## Read-order
 1. ~/projects/codeforge/CLAUDE.md:Goal、規則、主 clone 永遠停在 develop。

@@ -142,7 +142,6 @@ cargo deny check licenses
 
 step "shellcheck install.sh + checkout guard"
 shellcheck install.sh .githooks/post-checkout scripts/install-checkout-guard.sh scripts/checkout-guard.test.sh scripts/in-dir.sh scripts/in-dir.test.sh \
-  scripts/g40-real-data/check.sh scripts/g40-real-data/check.test.sh scripts/g40-real-data/scan-statusline.test.sh \
   scripts/trinity-import/trinity-import.sh scripts/trinity-import/trinity-import.test.sh \
   scripts/check-private-leaks.sh scripts/check-private-leaks.test.sh scripts/hook-env.test.sh \
   .githooks/pre-push scripts/push-ref-guard.sh scripts/push-ref-guard.test.sh \
@@ -157,10 +156,6 @@ shellcheck install.sh .githooks/post-checkout scripts/install-checkout-guard.sh 
   scripts/quota-strings-parity.sh scripts/quota-strings-parity.test.sh \
   scripts/check-contrast.sh scripts/check-contrast.test.sh \
   scripts/install-release.sh scripts/install-release.test.sh scripts/repro-check.sh
-
-step "g40 real-data scan (negative controls)"
-./scripts/g40-real-data/scan-statusline.test.sh
-./scripts/g40-real-data/check.test.sh
 
 step "trinity quota import (fake fleet, tmpfs live dir)"
 ./scripts/trinity-import/trinity-import.test.sh

@@ -79,7 +79,7 @@ Six columns, all required for every live, building and planned row from day one 
 | Usage 用量表與收集 [aliases: usage, codeforge usage, usage collect] | live | `src/cli/usage.rs`; `src/usage/collect.rs`; `src/usage/summary.rs` | doc/plans/2026-11-03-usage-collector.md@d520a54 | CLI | `cargo test usage::collect` |
 | Usage 匯出與上傳 [aliases: usage push, usage export, usage fleet] | live | `src/usage/sessions_export.rs`; `src/usage/fleet_quota.rs` | doc/specs/codeforge-usage.md@33b96b6 | CLI | `cargo test usage::fleet_quota` |
 | Usage 帳號設定 [aliases: usage alias, usage note, usage plan, usage accounts, usage pools, usage trinity-import] | live | `src/usage/alias.rs`; `src/usage/quota_view.rs`; `src/usage/trinity.rs`; `src/usage/usage_v1.rs` | doc/specs/codeforge-usage.md@33b96b6 | CLI | `./scripts/trinity-import/trinity-import.test.sh` |
-| G40 配額顯示 [aliases: G40, 配額顯示, quota display] | building | `src/usage/quota_mirror*.rs`; `scripts/g40-real-data/**`; `plugins/forge-stats/hooks/quota*.ts` | task 01M7VAKYT6KFQQ2001X8Q7HHC5 | TUI | `./scripts/g40-real-data/check.sh` |
+| G40 配額顯示 [aliases: G40, 配額顯示, quota display] | building | `src/usage/quota_mirror*.rs`; `plugins/forge-stats/hooks/quota*.ts` | task 01M7VAKYT6KFQQ2001X8Q7HHC5 | TUI | `cargo test usage::quota_view` |
 | 領養寵物 [aliases: adopt, codeforge adopt] | live | `src/cli/adopt.rs`; `src/pet/village.rs` | doc/specs/codeforge-mud-engine.md@0141414 | CLI | `cargo test pet::` |
 | 查看寵物 [aliases: pet, codeforge pet] | live | `src/cli/pet.rs`; `src/pet/view.rs`; `src/pet/sprite.rs` | doc/plans/2026-10-31-pixel-pet.md@43a89cb | CLI | `cargo test pet::view` |
 | 戰鬥策略 [aliases: strategy, codeforge strategy] | live | `src/cli/strategy.rs`; `src/daemon/strategy.rs` | doc/plans/2026-04-18-phase3b-strategy.md@0560a16 | CLI | `cargo test daemon::strategy` |
@@ -100,7 +100,6 @@ Six columns, all required for every live, building and planned row from day one 
 | Merge gate [aliases: check-all, 合併閘門, check-all.sh, fmt.sh, push-ref-guard, check-private-leaks, check-doc-drift] | live | `scripts/check-all.sh`; `scripts/fmt.sh`; `scripts/check-*.sh`; `scripts/*.test.sh`; `.githooks/**` | doc/specs/codeforge-release-pipeline.md@24bc7d9 | CLI | `./scripts/check-all.sh` |
 | Release 打包 [aliases: package.sh, release-local.sh, repro-check.sh, release] | live | `scripts/package.sh`; `scripts/release-local.sh`; `scripts/repro-check.sh`; `scripts/lib/**`; role: operator-console | doc/specs/codeforge-release-pipeline.md@24bc7d9 | CLI | `./scripts/test-archive-hermetic.sh` |
 | curl 安裝器 [aliases: install.sh] | live | `install.sh`; role: every-dev-host | doc/specs/codeforge-release-pipeline.md@24bc7d9 | CLI | `shellcheck install.sh` |
-| G40 真實資料檢查 [aliases: g40 check, g40-real-data] | live | `scripts/g40-real-data/**` | doc/plans/2026-11-03-g40-usage-accounts.md@2ff6f80 | CLI | `./scripts/g40-real-data/check.sh` |
 | Pane 閘門腳本 [aliases: pane-gate, ux-review, nojump-check] | live | `scripts/pane-gate/**` | doc/specs/forge-stats-ux-gate.md@89747b4 | CLI | `./scripts/pane-gate/v74-keys/parse.test.sh` |
 | Trinity 配額匯入 [aliases: trinity-import] | live | `scripts/trinity-import/**`; role: operator-console | doc/specs/codeforge-usage.md@33b96b6 | CLI | `./scripts/trinity-import/trinity-import.test.sh` |
 | Zoa 3D 寵物動畫 [aliases: phase 4, Zoa] | planned | `src/pet/**` | doc/CLAUDE.md@0141414 | TUI | `tests/interaction/zoa-pet.sh` |
@@ -129,7 +128,7 @@ Checked by `scripts/check-architecture-coverage.sh` (every CLI subcommand, writt
 ## 缺口清單
 
 - `tests/interaction/` does not exist at all: every row whose 互動介面 is not 無 uses the best existing command (cargo unit test, plugin test, or a scripted gate) in place of a real-build interaction script. Impact: finish-flow cannot run an end-to-end script for any CLI/TUI row.
-- `tests/interaction/statusline.sh` is missing (real `codeforge statusline` through a tmux pane at several widths; today only the golden `tests/statusline_one_line.rs` and the G40 scan cover it).
+- `tests/interaction/statusline.sh` is missing (real `codeforge statusline` through a tmux pane at several widths; today only the golden `tests/statusline_one_line.rs` covers it).
 - `tests/interaction/install-hooks.sh` is missing (install into a sandbox HOME, then run each written hook command; today `tests/install_shared.rs` checks the settings.json edit only).
 - `tests/interaction/forge-stats.sh` is missing (open `/forge-stats` in a real `claude --plugin-dir` tmux session; only `scripts/pane-gate/v74-keys/run.py` does this, and it targets the autopilot pane, not this mod).
 - `tests/interaction/tui.sh` is missing for `codeforge tui` / `attach` (alt-screen, needs tmux).
