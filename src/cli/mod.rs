@@ -24,7 +24,7 @@ mod search;
 mod selfupdate;
 mod ship;
 mod snapshot;
-mod statusline;
+pub(crate) mod statusline;
 mod strategy;
 mod subagent_statusline;
 mod tui;

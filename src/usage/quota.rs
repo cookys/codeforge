@@ -1684,6 +1684,28 @@ mod tests {
     }
 
     #[test]
+    fn cookys_and_singularaion_same_reset_times_no_session_are_unmatched() {
+        // live PM seat: login org cookys, table pool singularaion, identical windows, no session tie-break
+        let snaps = vec![
+            pool("acct-cookys", Some("cookys"), 1_000_000, 9_000_000),
+            pool(
+                "acct-singularaion",
+                Some("singularaion"),
+                1_000_000,
+                9_000_000,
+            ),
+        ];
+        let matched = matched_account(snaps, Some(1_000_000), Some(9_000_000), None);
+        assert_eq!(matched, None);
+        let label = crate::cli::statusline::pool_label_for(
+            matched.as_ref().and_then(|s| s.org.as_deref()),
+            Some("cookys"),
+        );
+        assert_eq!(label, "cookys⚠");
+        assert_ne!(label, "池名待確認");
+    }
+
+    #[test]
     fn a_tie_between_named_pools_is_broken_by_the_session_that_one_of_them_has_seen() {
         let seen = |mut s: Snapshot, ids: &[&str]| {
             s.seen_sessions = ids

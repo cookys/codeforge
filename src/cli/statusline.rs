@@ -1707,8 +1707,8 @@ fn stale_for_s(
 /// session leaves it pointing at the wrong pool, and fleet's seat-pool name had the same
 /// flaw (PM 01M9D99VZ2, fleet 01M9CR5GEN…). So the name comes from the reset times the
 /// process itself reported (`own_pool`, `quota::matched_account`, PM 01M9DHV1PE rule A):
-/// both must match exactly one account file. Anything else says the pool is unconfirmed
-/// instead of naming a possibly stale one.
+/// both must match exactly one account file. When they do not, the login org is shown
+/// with a warning mark (`cookys⚠`) if it is known; only a missing org stays unconfirmed.
 const POOL_UNCONFIRMED: &str = "池名待確認";
 
 const NO_PCT_SOURCE: &str = "無百分比來源";
@@ -1719,8 +1719,26 @@ fn tie_break_session(session: &str) -> Option<&str> {
     (session != "unknown").then_some(session)
 }
 
-fn own_pool_label(data: &StatusInput) -> &str {
-    data.own_pool.as_deref().unwrap_or(POOL_UNCONFIRMED)
+/// Test seam: quota tests cannot build [`StatusInput`], so they ask for the same label
+/// the statusline would print for this `(own_pool, own_org)` pair.
+#[cfg(test)]
+pub(crate) fn pool_label_for(own_pool: Option<&str>, own_org: Option<&str>) -> String {
+    let data = StatusInput {
+        own_pool: own_pool.map(str::to_string),
+        own_org: own_org.map(str::to_string),
+        ..Default::default()
+    };
+    own_pool_label(&data).into_owned()
+}
+
+fn own_pool_label(data: &StatusInput) -> std::borrow::Cow<'_, str> {
+    if let Some(pool) = data.own_pool.as_deref() {
+        std::borrow::Cow::Borrowed(pool)
+    } else if let Some(org) = data.own_org.as_deref() {
+        std::borrow::Cow::Owned(format!("{org}⚠"))
+    } else {
+        std::borrow::Cow::Borrowed(POOL_UNCONFIRMED)
+    }
 }
 
 fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Result<()> {
@@ -1812,7 +1830,7 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
         // "this pool for sure" from "unknown" at a glance
         format!(
             "{} {}",
-            tc(own_pool_label(data), REMAIN),
+            tc(&own_pool_label(data), REMAIN),
             usage_parts.join("   ")
         )
     };
@@ -2126,13 +2144,84 @@ mod tests {
             ..Default::default()
         };
         let line = &compact_lines(&data, 200)[0];
-        assert!(line.contains("池名待確認 5h"), "{line:?}");
-        assert!(!line.contains("cookys"), "{line:?}");
+        assert!(line.contains("cookys⚠ 5h"), "{line:?}");
+        assert!(!line.contains("池名待確認"), "{line:?}");
         assert!(line.contains("personal"), "{line:?}");
         assert!(
-            line.find("personal").unwrap() < line.find("池名待確認 5h").unwrap(),
+            line.find("personal").unwrap() < line.find("cookys⚠ 5h").unwrap(),
             "{line:?}"
         );
+    }
+
+    #[test]
+    fn unmatched_pool_with_login_org_shows_org_warning() {
+        // own_pool unmatched, login org known: show the login org with a warning mark
+        let data = StatusInput {
+            model: Some("Opus 5.5".into()),
+            cwd: Some("/tmp/p".into()),
+            five_hour_pct: Some(0.40),
+            five_hour_resets_at: Some(chrono::Utc::now().timestamp() + 3600),
+            seven_day_pct: Some(0.81),
+            seven_day_resets_at: Some(chrono::Utc::now().timestamp() + 10 * 3600),
+            own_org: Some("cookys".into()),
+            own_pool: None,
+            ..Default::default()
+        };
+        let line = &compact_lines(&data, 200)[0];
+        assert!(line.contains("cookys⚠"), "{line:?}");
+        assert!(!line.contains("池名待確認"), "{line:?}");
+    }
+
+    #[test]
+    fn tied_named_pools_show_login_org_warning_on_the_statusline() {
+        // quota::matched_account stays None; the statusline then labels with the login org
+        use crate::usage::quota::{matched_account, Snapshot, Window};
+        let snap = |alias: &str, org: &str| Snapshot {
+            alias: alias.into(),
+            org: Some(org.into()),
+            org_id: None,
+            email: None,
+            root: None,
+            written_at_ms: 0,
+            auth_state: None,
+            identity_tier: None,
+            observed_at_ms: None,
+            five_hour: Some(Window {
+                pct: 0.40,
+                resets_at: 1_000_000,
+                seen: None,
+            }),
+            seven_day: Some(Window {
+                pct: 0.81,
+                resets_at: 9_000_000,
+                seen: None,
+            }),
+            seen_sessions: vec![],
+        };
+        let matched = matched_account(
+            vec![
+                snap("acct-cookys", "cookys"),
+                snap("acct-singularaion", "singularaion"),
+            ],
+            Some(1_000_000),
+            Some(9_000_000),
+            None,
+        );
+        assert_eq!(matched, None);
+        let data = StatusInput {
+            model: Some("Opus 5.5".into()),
+            cwd: Some("/tmp/p".into()),
+            five_hour_pct: Some(0.40),
+            five_hour_resets_at: Some(1_000_000),
+            seven_day_pct: Some(0.81),
+            seven_day_resets_at: Some(9_000_000),
+            own_org: Some("cookys".into()),
+            own_pool: matched.and_then(|s| s.org),
+            ..Default::default()
+        };
+        let line = &compact_lines(&data, 200)[0];
+        assert!(line.contains("cookys⚠"), "{line:?}");
+        assert!(!line.contains("池名待確認"), "{line:?}");
     }
 
     #[test]
@@ -2174,11 +2263,16 @@ mod tests {
             ..Default::default()
         };
         let line = &compact_lines(&data, 200)[0];
-        assert!(line.contains(POOL_UNCONFIRMED), "{line:?}");
+        assert!(line.contains("cookys⚠"), "{line:?}");
         assert!(
-            !line.contains("cookys"),
-            "the login file's org is not proof: {line:?}"
+            !line.contains(POOL_UNCONFIRMED),
+            "a known login org is shown with a warning, not as unconfirmed: {line:?}"
         );
+        data.own_org = None;
+        data.own_pool = None;
+        let line = &compact_lines(&data, 200)[0];
+        assert!(line.contains(POOL_UNCONFIRMED), "{line:?}");
+        data.own_org = Some("cookys".into());
         data.own_pool = Some("personal".into());
         let line = &compact_lines(&data, 200)[0];
         assert!(line.contains("personal"), "{line:?}");
