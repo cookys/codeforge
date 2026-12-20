@@ -99,7 +99,12 @@ pub fn run(ctx: &db::Context) -> Result<()> {
         // floored by the SAME account's file within the same window, so an idle seat never
         // lags a point behind. The account is the one whose two reset times match stdin's;
         // no unique match means no floor, only the process's own value.
-        let matched = crate::usage::quota::matched_account(snaps, stdin_reading.1, stdin_reading.3);
+        let matched = crate::usage::quota::matched_account(
+            snaps,
+            stdin_reading.1,
+            stdin_reading.3,
+            tie_break_session(&session),
+        );
         data.own_pool = matched.as_ref().and_then(|s| s.org.clone());
         apply_own_reading(&mut data, stdin_reading, matched.as_ref());
         data.stale_for_s = stale_for_s(data.reading_at_ms, matched.as_ref(), now_ms);
@@ -1708,6 +1713,12 @@ const POOL_UNCONFIRMED: &str = "池名待確認";
 
 const NO_PCT_SOURCE: &str = "無百分比來源";
 
+/// The sanitized session id as a pool tie-breaker; an empty raw id sanitizes to "unknown",
+/// which names no session and must not break a tie.
+fn tie_break_session(session: &str) -> Option<&str> {
+    (session != "unknown").then_some(session)
+}
+
 fn own_pool_label(data: &StatusInput) -> &str {
     data.own_pool.as_deref().unwrap_or(POOL_UNCONFIRMED)
 }
@@ -1945,6 +1956,12 @@ fn render_version(data: &StatusInput, dim_c: Rgb) -> (String, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unknown_session_never_breaks_a_pool_tie() {
+        assert_eq!(tie_break_session("unknown"), None);
+        assert_eq!(tie_break_session("s-1"), Some("s-1"));
+    }
 
     // ── shared fixtures ──────────────────────────────────────────────────
 

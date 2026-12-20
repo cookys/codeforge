@@ -690,11 +690,13 @@ pub fn collapse_duplicates(snaps: Vec<Snapshot>) -> (Vec<Snapshot>, Vec<Duplicat
 /// within [`SAME_WINDOW_S`] of BOTH windows of exactly one snapshot (duplicates of one account
 /// collapsed first) and that snapshot must name its org; one window matching, two accounts
 /// matching, or an unnamed org all give `None`, which the caller shows as "not confirmed".
-/// It never guesses.
+/// It never guesses. When several files still tie after the twin rule below, `session` (the
+/// caller's sanitized id) breaks it: exactly one named candidate that has seen that session wins.
 pub fn matched_account(
     snaps: Vec<Snapshot>,
     five_at: Option<i64>,
     seven_at: Option<i64>,
+    session: Option<&str>,
 ) -> Option<Snapshot> {
     let (five_at, seven_at) = (five_at?, seven_at?);
     let near = |a: i64, w: &Option<Window>| matches!(w, Some(w) if (a - w.resets_at).abs() < SAME_WINDOW_S);
@@ -712,8 +714,20 @@ pub fn matched_account(
     // percentages (within `TWIN_PCT_GAP`), the unnamed files are that account's twins; two
     // named matches, or an unnamed one that disagrees, stay not confirmed.
     let named: Vec<usize> = (0..hits.len()).filter(|&i| hits[i].org.is_some()).collect();
+    let by_session = |hits: &mut Vec<Snapshot>| {
+        let sid = session?;
+        let seen: Vec<usize> = (0..hits.len())
+            .filter(|&i| {
+                hits[i].org.is_some() && hits[i].seen_sessions.iter().any(|x| x.session == sid)
+            })
+            .collect();
+        let [one] = seen[..] else {
+            return None;
+        };
+        Some(hits.swap_remove(one))
+    };
     let [only] = named[..] else {
-        return None;
+        return by_session(&mut hits);
     };
     let close = |a: &Option<Window>, b: &Option<Window>| match (a, b) {
         (Some(a), Some(b)) => (a.pct - b.pct).abs() <= TWIN_PCT_GAP,
@@ -726,7 +740,10 @@ pub fn matched_account(
         .iter()
         .enumerate()
         .all(|(i, o)| i == only || (o.org.is_none() && twin(o)));
-    all_twins.then(|| hits.swap_remove(only))
+    if all_twins {
+        return Some(hits.swap_remove(only));
+    }
+    by_session(&mut hits)
 }
 
 /// Largest percentage gap (0.0–1.0) at which an unnamed file still counts as the twin of the
@@ -1610,8 +1627,8 @@ mod tests {
                 1_797_379_200,
             ),
         ];
-        let got =
-            matched_account(snaps, Some(1_796_828_400), Some(1_797_379_200)).and_then(|s| s.org);
+        let got = matched_account(snaps, Some(1_796_828_400), Some(1_797_379_200), None)
+            .and_then(|s| s.org);
         assert_eq!(got.as_deref(), Some("personal"));
     }
 
@@ -1620,12 +1637,13 @@ mod tests {
         let snaps = vec![pool("acct-a", Some("personal"), 1_000_000, 9_000_000)];
         // five matches, seven is a different week
         assert_eq!(
-            matched_account(snaps.clone(), Some(1_000_000), Some(9_500_000)).and_then(|s| s.org),
+            matched_account(snaps.clone(), Some(1_000_000), Some(9_500_000), None)
+                .and_then(|s| s.org),
             None
         );
         // seven matches, five is a different window
         assert_eq!(
-            matched_account(snaps, Some(1_500_000), Some(9_000_000)).and_then(|s| s.org),
+            matched_account(snaps, Some(1_500_000), Some(9_000_000), None).and_then(|s| s.org),
             None
         );
     }
@@ -1640,7 +1658,7 @@ mod tests {
         let named = pool("acct-61468014", Some("personal"), 1_000_000, 9_000_000);
         let snaps = vec![named.clone(), twin.clone()];
         let hit = |s: Vec<Snapshot>| {
-            matched_account(s, Some(1_000_000), Some(9_000_000)).and_then(|s| s.org)
+            matched_account(s, Some(1_000_000), Some(9_000_000), None).and_then(|s| s.org)
         };
         assert_eq!(hit(snaps).as_deref(), Some("personal"));
         // an unnamed file that disagrees on a percentage is another account: not confirmed
@@ -1660,17 +1678,55 @@ mod tests {
             pool("acct-b", Some("Stranity"), 1_000_000, 9_000_000),
         ];
         assert_eq!(
-            matched_account(snaps, Some(1_000_000), Some(9_000_000)).and_then(|s| s.org),
+            matched_account(snaps, Some(1_000_000), Some(9_000_000), None).and_then(|s| s.org),
             None
         );
+    }
+
+    #[test]
+    fn a_tie_between_named_pools_is_broken_by_the_session_that_one_of_them_has_seen() {
+        let seen = |mut s: Snapshot, ids: &[&str]| {
+            s.seen_sessions = ids
+                .iter()
+                .map(|id| Seen {
+                    at_ms: 1,
+                    session: id.to_string(),
+                })
+                .collect();
+            s
+        };
+        let a = |ids: &[&str]| seen(pool("acct-a", Some("personal"), 1_000_000, 9_000_000), ids);
+        let b = |ids: &[&str]| seen(pool("acct-b", Some("Stranity"), 1_000_000, 9_000_000), ids);
+        let hit = |v: Vec<Snapshot>, sid: Option<&str>| {
+            matched_account(v, Some(1_000_000), Some(9_000_000), sid).and_then(|s| s.org)
+        };
+        // (a) only one has seen the session
+        assert_eq!(
+            hit(vec![a(&["s1"]), b(&["s2"])], Some("s1")).as_deref(),
+            Some("personal")
+        );
+        // (b) both have: not guessed
+        assert_eq!(hit(vec![a(&["s1"]), b(&["s1"])], Some("s1")), None);
+        // (c) neither has
+        assert_eq!(hit(vec![a(&["s2"]), b(&["s3"])], Some("s1")), None);
+        // (d) no session: as before
+        assert_eq!(hit(vec![a(&["s1"]), b(&["s2"])], None), None);
+        // (e) the session is seen only by a file that names no org
+        let unnamed = seen(pool("acct-c", None, 1_000_000, 9_000_000), &["s1"]);
+        assert_eq!(hit(vec![a(&["s2"]), b(&["s3"]), unnamed], Some("s1")), None);
     }
 
     #[test]
     fn the_tolerance_is_same_window_s_exclusive() {
         let snaps = vec![pool("acct-a", Some("personal"), 1_000_000, 9_000_000)];
         let at = |d: i64| {
-            matched_account(snaps.clone(), Some(1_000_000 + d), Some(9_000_000 + d))
-                .and_then(|s| s.org)
+            matched_account(
+                snaps.clone(),
+                Some(1_000_000 + d),
+                Some(9_000_000 + d),
+                None,
+            )
+            .and_then(|s| s.org)
         };
         assert_eq!(at(SAME_WINDOW_S - 1).as_deref(), Some("personal"));
         assert_eq!(at(-(SAME_WINDOW_S - 1)).as_deref(), Some("personal"));
@@ -1681,16 +1737,16 @@ mod tests {
     fn a_missing_stdin_window_or_an_unnamed_org_is_not_confirmed() {
         let snaps = vec![pool("acct-a", Some("personal"), 1_000_000, 9_000_000)];
         assert_eq!(
-            matched_account(snaps.clone(), None, Some(9_000_000)).and_then(|s| s.org),
+            matched_account(snaps.clone(), None, Some(9_000_000), None).and_then(|s| s.org),
             None
         );
         assert_eq!(
-            matched_account(snaps, Some(1_000_000), None).and_then(|s| s.org),
+            matched_account(snaps, Some(1_000_000), None, None).and_then(|s| s.org),
             None
         );
         let unnamed = vec![pool("acct-a", None, 1_000_000, 9_000_000)];
         assert_eq!(
-            matched_account(unnamed, Some(1_000_000), Some(9_000_000)).and_then(|s| s.org),
+            matched_account(unnamed, Some(1_000_000), Some(9_000_000), None).and_then(|s| s.org),
             None
         );
     }
