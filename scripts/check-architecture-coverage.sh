@@ -19,7 +19,7 @@ if [ -n "${CODEFORGE_BIN:-}" ]; then BIN=("$CODEFORGE_BIN"); else BIN=(cargo run
 
 OPERATOR_SCRIPTS=(
   scripts/check-all.sh scripts/package.sh scripts/release-local.sh scripts/repro-check.sh
-  scripts/fmt.sh scripts/g40-real-data/check.sh scripts/pane-gate/v74-keys/run.py install.sh
+  scripts/fmt.sh scripts/pane-gate/v74-keys/run.py install.sh
 )
 
 missing=()

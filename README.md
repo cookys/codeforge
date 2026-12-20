@@ -478,7 +478,7 @@ CodeForge is an independent open-source project and is not affiliated with or en
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). There is no hosted CI: `./scripts/check-all.sh` is the merge gate
-(fmt, clippy, tests, forge-stats plugin tests, cjk-safe, doc-drift, cargo deny, shellcheck, g40 real-data scans, trinity-import test, checkout guard, release archive hermetic test, MSRV release smoke), and releases are
+(fmt, clippy, tests, forge-stats plugin tests, cjk-safe, doc-drift, cargo deny, shellcheck, trinity-import test, checkout guard, release archive hermetic test, MSRV release smoke), and releases are
 built locally by `./scripts/release-local.sh`. Project conventions documented in [CLAUDE.md](CLAUDE.md). Bug reports and feature ideas welcome via GitHub Issues.
 
 ## License
