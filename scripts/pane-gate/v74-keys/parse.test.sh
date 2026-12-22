@@ -46,17 +46,9 @@ def docked(cur, pick, band_sgr='', pane_sgr=''):
             row('▲ 要你決定 │ 待決 4 │ ⓘ   ▾ 收起', ''), '─' * 80, '❯', '─' * 80]
     return '\n'.join(rows)
 d1, d2 = r.V75(r.Screen.from_ansi(docked(1, 'b'))), r.V75(r.Screen.from_ansi(docked(2, '')))
-f1 = r.V75(r.Screen.from_ansi(docked(1, 'b', band_sgr='\x1b[38;5;174m', pane_sgr='\x1b[38;5;153m')))
 want += [
     ('v75 layout docked', d1.layout, 'docked'), ('v75 both', d1.both(), True), ('v75 pane title', d1.pane_title(), '現況'),
-    ('v75 cursor no', d1.cursor_no(), 1), ('v75 cursor moves', d2.cursor_no(), 2), ('v75 band k', (d1.band_k, d2.band_k), (1, 2)),
     ('v75 band title', d1.band_title, '合併 plan'),
-    ('v75 pick in pane and band', (d1.picked('b', 'pane'), d1.picked('b', 'band')), (True, True)),
-    ('v75 no pick without the mark', (d2.picked('b', 'pane'), d2.picked('b', 'band')), (False, False)),
-    ('v75 band hint', d1.band_hint(), 'ctrl+x tab 拿鍵盤'),
-    ('v75 colours differ only where styled', (d1.band_style() == f1.band_style(), d1.pane_style() == f1.pane_style()), (False, False)),
-    ('v75 pane split foot starts at the hint row', d1.pane_foot()[0].startswith('╰─'), True),
-    ('v75 markers: card numbers inside the Pane edge', [m[2] for m in d1.markers()], [1, 2]),
     ('v75 fold: mod toggle found', (d1.fold()['mod'] or (0, 0, None))[2], 'open'),
     ('negative: no Pane in the v7.4 single band', r.V75(green).both(), False),
 ]

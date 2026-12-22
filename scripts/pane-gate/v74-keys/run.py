@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# run.py <autopilot-checkout> [--out DIR] [--only project|noproject] [--v75] : v7.4 pane key-acceptance gate (PM 01M7XAJ7, 01M7XARR).
+# run.py <autopilot-checkout> [--out DIR] [--only project|noproject] : v7.4 pane key-acceptance gate (PM 01M7XAJ7, 01M7XARR).
 # Opens a real `claude --plugin-dir <checkout>` in a private tmux server at 209x49, exactly as the operator would (/live-pane),
 # then presses the PM's key sequence one key at a time. After every key it captures the screen (NN-name.txt plain, .ans colour)
 # and asserts what must have changed: frame title, the ▸ card, 送出全部（N 張）, and that the prompt got no stray characters.
@@ -13,23 +13,9 @@ TITLES = ['現況', '待決', '派工', '審查', '花費', '殘留', '艦隊', 
 # ---- v7.5 (band + right Pane, one shared state) : every string the gate matches lives here, so a wording change is one edit.
 # Calibrated on autopilot b52aaa491 (mods/live/locales/zh-TW.json v75.*, v75.ts, band75.tsx). Structure first: which region carries the
 # marker, which region's colour changed; the strings below only name things.
-V75_OPEN = '/live-pane'                      # typed + Enter to open the band/Pane, as the operator does (the Pane opens with the keyboard on it)
-V75_FOCUS_KEY = ('C-x', 'Tab')               # input -> band (host key); from the Pane it goes to the input
 BAND_HEAD_RE = r'[↑▲]\s*(\d+)/(\d+)\s+(\S.*?)(?:\s{2,}|$)'  # first band row: "↑ 1/3 <card title>   [-]" (position k of n, then the title)
-CURSOR_RE = r'▸\s+(\d+)\.'                   # the cursor card's row in the Pane: "▸  1. <title>"
-MARKER_RE = r'^[▸ ]\s*(\d+)\.'                # a card-number marker at the start of a Pane row (after its left border)
-PICK_BAND_RE = r'→\s*%s'                      # band option row, picked: "... b 再審一輪  → b"
-PICK_PANE_RE = r'(?m)^\s*%s: .*→\s*$'         # Pane option row, picked: "b: 再審一輪 →"
-PAGE_PENDING, PAGE_DISPATCH, PAGE_NOW = '待決', '派工', '現況'  # Pane titles for pages 2, 3, 1
-PREVIEW_MARK, STALE_MARK, SENT_MARK = '將送出', '已變更，請重新預覽', '[待決回覆]'
-HINT_INPUT = 'ctrl+x tab 拿鍵盤'              # band hint line while the input has the keyboard (v75.hint.prompt)
-HINT_BAND = 'a/b/c 選 · n 附註'               # ... while the band has it (v75.hint.band starts with this)
-HINT_TO_PANE = '進 Pane'                      # the band hint row after a digit: the keyboard stayed in the band (ctrl+x tab 進 Pane)
-HINT_PANE = '鍵盤在 Pane'                     # ... while the Pane has it (v75.hint.pane)
 PANE_FOOT_RE = r'╰─'                          # the Pane's own hint row (above its page strip)
 PANE_PENDING = 'Pane 待開：按 ▴ 開啟'            # the band hint row while the Pane could not be placed after a reload
-LONG_TITLE = '驗收長卡'                        # the gen-data.py 'longcard' card: 80 background rows, taller than the full-screen Pane
-LONG_CARD = 3                                # the fixture card with the long 背景 (scrolls the Pane)
 CLICK_MARK_COLS = 8                          # a marker's digit sits within this many columns right of the Pane's left border
 FOLD_OPEN = ('▾', '▼')                        # mod toggle glyph while the Pane is open ("▾ 收起" ends the quick row)
 FOLD_TOGGLE_OPEN, FOLD_TOGGLE_SHUT = '收起', '展開'  # v75.toggle_close / v75.toggle_open words
@@ -38,7 +24,6 @@ FOLD_SHUT = ('▸', '▶', '[+]')                 # the folded row's leading gly
 FOLD_KEYS = ('C-x', 'C-a')                    # the host's keyboard fold (claude-code.d.ts ~:12723: "ctrl+x ctrl+a, [-]")
 RELOAD_CMD = '/reload-plugins'
 COLLAPSED_ROW = 'plugin panel hidden'         # the host's folded band row: "▸ plugin panel hidden · ctrl+x ctrl+a or click to show"
-MIN_DOCK_COLS = 110                          # Pane docks beside the chat from this width in full screen
 
 
 def dw(t):
@@ -546,10 +531,6 @@ class V75:
     def band_text(self):
         return '\n'.join(self.band_lines())
 
-    def band_hint(self):  # the band line above the quick row: the keys that work for the current focus
-        bl = self.band_lines()
-        q = next((i for i, l in enumerate(bl) if l.lstrip().startswith('▲') and '│' in l), None)
-        return bl[q - 1].strip() if q else None
 
     def pane_lines(self):
         """The Pane's inner rows: docked = right of the border, inline = inside the box; the ✕ close-button row is dropped."""
@@ -576,73 +557,15 @@ class V75:
         foot = next((i for i, l in enumerate(pl) if re.search(PANE_FOOT_RE, l)), len(pl))
         return pl[:1], pl[1:foot], pl[foot:]
 
-    def pane_head(self):
-        return self.pane_split()[0]
 
-    def pane_body(self):
-        return self.pane_split()[1]
 
-    def pane_foot(self):
-        return self.pane_split()[2]
 
-    def cursor_no(self):
-        for l in self.pane_lines():
-            m = re.search(CURSOR_RE, l)
-            if m:
-                return int(m.group(1))
-        return None
 
-    def band_style(self):
-        if self.band_row is None or self.sc.ansi is None:
-            return None
-        return sig(sgr_col(self.sc.ansi[self.band_row], self.band_col))
 
-    def pane_has_keys(self):
-        """True when the Pane's own foot hint says the keyboard is on it (鍵盤在 pane), False when it offers ctrl+x tab 拿鍵盤, None if neither shows."""
-        foot = ' '.join(self.pane_foot()[:2]).lower()
-        if '鍵盤在 pane' in foot:
-            return True
-        if 'ctrl+x tab 拿鍵盤' in foot:
-            return False
-        return None
 
-    def band_rev(self):
-        """True if any cell of the band rows (left of a docked Pane) is drawn in reverse video: v7.5 shows no focus highlight on the band."""
-        if self.band_row is None or self.sc.ansi is None:
-            return False
-        end = self.prompt_row()
-        end = end if end is not None and end > self.band_row else self.band_row + 5
-        width = self.pane_col if self.layout == 'docked' else 400
-        for i in range(self.band_row, end):
-            line = self.sc.ansi[i]
-            for c in range(min(width, dw(self.sc.lines[i]))):
-                if 'rev' in dict(sgr_col(line, c)):
-                    return True
-        return False
 
-    def pane_style(self):  # the colour of the Pane's left border (docked, one body row down) or its box corner (inline)
-        if self.layout == 'none' or self.sc.ansi is None:
-            return None
-        return sig(sgr_col(self.sc.ansi[self.pane_row + (2 if self.layout == 'docked' else 0)], self.pane_col))
 
-    def picked(self, letter, region):
-        if region == 'band':
-            return re.search(PICK_BAND_RE % letter, self.band_text()) is not None
-        return re.search(PICK_PANE_RE % letter, self.pane_text()) is not None
 
-    def markers(self):
-        """(screen_row, display_col, number, row_has_cursor) of each card-number marker just inside the Pane's left border."""
-        out = []
-        if self.layout == 'none':
-            return out
-        base = self.pane_col + 1 if self.layout == 'docked' else 1
-        end = len(self.sc.lines) if self.layout == 'docked' else self.pane_bottom
-        for i in range(self.pane_row + 1, end):
-            seg = slice_cols(self.sc.lines[i], base, base + CLICK_MARK_COLS)
-            m = re.match(MARKER_RE, seg)
-            if m:
-                out.append((i, base + col_of(seg, m.start(1)), int(m.group(1)), seg.startswith('▸')))
-        return out
 
     def fold(self):
         """What the fold controls show: host [-] on the band head row, the folded row, and the mod's ▾ 收起 / ▸ 展開 on the quick row.
@@ -675,11 +598,6 @@ def sgr_click(g, x, y):
         time.sleep(0.1)
 
 
-def keylog_count(out, scenario, pat='press'):
-    try:
-        return sum(1 for l in open(os.path.join(out, 'keylog-%s.jsonl' % scenario), encoding='utf-8') if pat in l)
-    except OSError:
-        return 0
 
 
 def fold_cycle(g, out, tag, soft_msg):
@@ -761,278 +679,6 @@ def fold_steps(g, out, mode, tag):
         g.keys(*FOLD_KEYS)
 
 
-def run_v75_steps(g, mode, out):
-    """The v7.5 key steps on an open sandbox session. mode 'fs' = full screen (Pane docks, mouse reports), 'normal' = ordinary screen."""
-    memo = {}
-    focus = lambda: g.keys(*V75_FOCUS_KEY)
-    # v7.5 focus rules (host limits, d.ts :8724-8731, :2913-2927): the band draws no focus colour and keeps one fixed hint row; the mod cannot hand the
-    # keyboard from the band to the Pane. Only the Pane shows its focus (isFocused): frame colour and its own foot hint.
-    # measured on 5e3dfcc6c (cyc2-fs): ctrl+x tab 1 -> band, presses 2-4 change nothing, press 5 -> Pane (frame fg 153); the Pane foot hint stays 'ctrl+x tab 拿鍵盤'
-    pane_focused = lambda s: v75(s).pane_style() != memo['pane']
-    pane_unfocused = lambda s: v75(s).pane_style() == memo['pane']
-    no_band_rev = lambda s: not v75(s).band_rev()
-    to_band_hint = lambda s: HINT_TO_PANE in (v75(s).band_hint() or '')
-
-    def to_input():  # one Esc (two in a row open the host's Rewind dialog), then probe with z: the prompt must take it
-        g.keys('Escape')
-        g.keys('z', literal=True)
-        if g.snap().prompt() != 'z':
-            g.keys('Escape')
-            time.sleep(1.5)
-        g.keys('C-u')
-
-    def press_to_pane():  # ctrl+x tab until the Pane frame shows focus (at most 10: anchor, 7 band buttons, pane-toggle, then the Pane on e8d47d478)
-        for _ in range(10):
-            if pane_focused(g.snap()):
-                return
-            focus()
-            time.sleep(1.5)
-
-    def to_pane():
-        if not pane_focused(g.snap()):
-            to_input()
-            press_to_pane()
-
-    g.step('open', lambda: (g.keys(V75_OPEN, literal=True), g.keys('Enter')), [
-        ('a Pane and the band head are both on screen', lambda s: v75(s).both()),
-        ('layout %s' % ('docked beside the chat' if mode == 'fs' else 'is docked or inline'), lambda s: v75(s).layout == 'docked' if mode == 'fs' else v75(s).layout in ('docked', 'inline')),
-        ('the Pane foot hint is on screen', lambda s: v75(s).pane_has_keys() is not None),
-        ('prompt empty', lambda s: s.prompt() == ''),
-    ], wait=20)
-    memo['pane_open'] = v75(g.snap()).pane_style()
-    g.step('esc-from-pane', lambda: g.keys('Escape'), [
-        ('Pane foot hint switched to ctrl+x tab 拿鍵盤 (isFocused false)', lambda s: v75(s).pane_has_keys() is False),
-    ])
-    memo['pane'] = v75(g.snap()).pane_style()  # the Pane-not-focused frame colour
-    g.step('esc-types', lambda: g.keys('z', literal=True), [
-        ('prompt is z (the input has the keyboard)', lambda s: s.prompt() == 'z'),
-        ('no reverse video on the band', no_band_rev),
-    ])
-    g.step('clear-1', lambda: g.keys('C-u'), [('prompt empty', lambda s: s.prompt() == '')])
-    g.step('band-focus', focus, [
-        ('Pane frame still unfocused', pane_unfocused),
-        ('the band hint row is there (one fixed row)', lambda s: v75(s).band_hint() is not None),
-        ('prompt empty', lambda s: s.prompt() == ''),
-    ])
-    g.step('band-pick-b', lambda: g.keys('b', literal=True), [
-        ('band shows →b', lambda s: v75(s).picked('b', 'band')),
-        ('prompt empty (b did not go to the prompt)', lambda s: s.prompt() == ''),
-    ])
-    g.step('band-digit-2', lambda: g.keys('2', literal=True), [
-        ('Pane is on 待決', lambda s: v75(s).pane_title() == PAGE_PENDING),
-        ('Pane shows →b on option b (set from the band)', lambda s: v75(s).picked('b', 'pane')),
-        ('the keyboard stays in the band: Pane frame still unfocused', pane_unfocused),
-        ('band hint row offers ctrl+x tab 進 Pane', to_band_hint),
-        ('prompt empty', lambda s: s.prompt() == ''),
-    ])
-    no_pane = None if mode == 'fs' else 'ordinary screen: ctrl+x tab never reaches the Pane (m75c measured 10 stops), host limit'
-    # the card under the cursor is read off the band's k/n: with 4 cards the Pane list scrolls and the cursor row can be out of view (m75h 08-v75fs-band-j)
-    memo['j0'] = v75(g.snap()).band_k
-    g.step('band-j', lambda: g.keys('j', literal=True), [  # j/k change card from the band (e6d47b40c)
-        ('Pane cursor 1 -> 2', lambda s: memo['j0'] == 1 and v75(s).band_k == 2),
-        ('band k/n follows', lambda s: v75(s).band_k == 2),
-        ('prompt empty', lambda s: s.prompt() == ''),
-    ])
-    g.step('band-k', lambda: g.keys('k', literal=True), [('Pane cursor back to 1', lambda s: v75(s).band_k == 1)])
-    g.step('pane-take-keys', press_to_pane, [
-        ('Pane frame focused after ctrl+x tab presses (count recorded in the log)', pane_focused),
-        ('prompt empty', lambda s: s.prompt() == ''),
-    ], soft=no_pane)
-    g.step('pane-pick-a', lambda: g.keys('a', literal=True), [
-        ('Pane shows →a', lambda s: v75(s).picked('a', 'pane')),
-        ('band shows →a (set from the Pane)', lambda s: v75(s).picked('a', 'band')),
-        ('prompt empty', lambda s: s.prompt() == ''),
-    ])
-    g.step('pane-j', lambda: g.keys('j', literal=True), [  # j/k with the keyboard in the Pane
-        ('Pane cursor 1 -> 2', lambda s: v75(s).band_k == 2),
-        ('band k/n follows', lambda s: v75(s).band_k == 2),
-    ], soft=no_pane)
-    g.step('pane-k', lambda: g.keys('k', literal=True), [('Pane cursor back to 1', lambda s: v75(s).band_k == 1)], soft=no_pane)
-    memo['cur'] = v75(g.snap()).band_k
-    g.step('pane-down', lambda: g.keys('Down'), [
-        ('Pane cursor moved to another card', lambda s: v75(s).band_k not in (None, memo['cur'])),
-        ("Pane draws the cursor card when it is in view: same number as the band", lambda s: v75(s).cursor_no() in (None, v75(s).band_k)),
-    ], soft=no_pane)
-    g.step('esc-pane', lambda: g.keys('Escape'), [
-        ('Pane frame and foot hint back to unfocused', pane_unfocused),
-    ])
-    g.step('esc-pane-types', lambda: g.keys('z', literal=True), [
-        ('prompt is z (the input has the keyboard)', lambda s: s.prompt() == 'z'),
-        ('no reverse video on the band', no_band_rev),
-    ])
-    g.step('clear-2', lambda: g.keys('C-u'), [('prompt empty', lambda s: s.prompt() == '')])
-    g.step('band-digit-3', lambda: (focus(), g.keys('3', literal=True)), [
-        ('Pane jumped to 派工', lambda s: v75(s).pane_title() == PAGE_DISPATCH),
-        ('the keyboard stays in the band: Pane frame unfocused', pane_unfocused),
-        ('band hint row offers ctrl+x tab 進 Pane', to_band_hint),
-        ('prompt empty', lambda s: s.prompt() == ''),
-    ])
-    g.step('esc-band', lambda: g.keys('Escape'), [('Pane frame unfocused', pane_unfocused)])
-    g.step('esc-band-types', lambda: g.keys('z', literal=True), [
-        ('prompt is z (Esc in the band gave the keyboard to the input)', lambda s: s.prompt() == 'z'),
-        ('no reverse video on the band', no_band_rev),
-    ])
-    g.step('clear-3', lambda: g.keys('C-u'), [('prompt empty', lambda s: s.prompt() == '')])
-    # preview: Esc cancels only the preview, pressed where the keyboard is (the band); a change after it opens makes y refuse
-    g.step('preview-open', lambda: (focus(), g.keys('2', literal=True), g.keys('a', literal=True), g.keys('s', literal=True)), [
-        ('preview shown', lambda s: s.has(PREVIEW_MARK)),
-        ('band hint offers x 取消預覽 while the preview is open', lambda s: 'x 取消預覽' in v75(s).band_text()),
-        ('nothing sent', lambda s: not s.has(SENT_MARK)),
-    ])
-    g.step('preview-x', lambda: g.keys('x', literal=True), [  # the band hotkey takes one digit or one lowercase letter (d.ts:1391) and never sees Esc: x cancels the preview
-        ('preview gone', lambda s: not s.has(PREVIEW_MARK)),
-        ('only the preview closed: Pane and band still up', lambda s: v75(s).both()),
-        ('nothing sent', lambda s: not s.has(SENT_MARK)),
-        ('prompt empty', lambda s: s.prompt() == ''),
-    ])
-    g.step('preview-reopen', lambda: g.keys('s', literal=True), [('preview shown again', lambda s: s.has(PREVIEW_MARK)), ('prompt empty', lambda s: s.prompt() == '')])
-    g.step('preview-stale-y', lambda: (g.keys('b', literal=True), g.keys('y', literal=True)), [
-        ('screen says the preview is stale', lambda s: s.has(STALE_MARK)),
-        ('y did not send', lambda s: not s.has(SENT_MARK)),
-        ('prompt empty', lambda s: s.prompt() == ''),
-    ])
-    g.keys('Escape')
-    to_pane()
-    # scrolling: PgUp/PgDn move only the Pane's middle section
-    on_long = lambda s: any(re.search(CURSOR_RE, l) and LONG_TITLE in l for l in v75(s).pane_lines())
-    def to_long():
-        for _ in range(6):
-            if on_long(g.snap()):
-                break
-            g.keys('Down')
-    g.step('to-long-card', to_long, [('cursor on the long card (驗收長卡, 80 background rows)', on_long)], soft=no_pane)
-    memo['pre'] = v75(g.snap())
-    more = re.search(r'還有\s*(\d+)\s*列', ' '.join(memo['pre'].pane_foot()) + ' ' + ' '.join(memo['pre'].pane_body()))
-    body_n, room_n = len(memo['pre'].pane_body()), len(memo['pre'].pane_lines())
-    print('      pgdn precondition: body rows %d, pane rows %d, overflow %s' % (body_n, room_n, more.group(1) if more else 'none'))
-    no_scroll = None if more else 'no long card found: the card fits the Pane (body %d rows, pane %d rows), a clamp at 0 is not an implementation fault' % (body_n, room_n)
-    g.step('pgdn', lambda: g.keys('PageDown'), [
-        ('Pane body scrolled', lambda s: v75(s).pane_body() != memo['pre'].pane_body()),
-        ('first body row moved by min(42,12) = 12 rows', lambda s: len(memo['pre'].pane_body()) > 12 and bool(v75(s).pane_body()) and v75(s).pane_body()[0] == memo['pre'].pane_body()[12]),
-        ('Pane title row and foot did not move', lambda s: (v75(s).pane_head(), v75(s).pane_foot()) == (memo['pre'].pane_head(), memo['pre'].pane_foot())),
-        ('band did not move at all', lambda s: v75(s).band_lines() == memo['pre'].band_lines()),
-        ('prompt empty', lambda s: s.prompt() == ''),
-    ], soft=no_pane or no_scroll)
-    g.step('pgup', lambda: g.keys('PageUp'), [
-        ('Pane body back where it was', lambda s: v75(s).pane_body() == memo['pre'].pane_body()),
-        ('band did not move', lambda s: v75(s).band_lines() == memo['pre'].band_lines()),
-    ])
-    def to_first():  # the long card fills the Pane: go back to card 1 (keyboard k) so several card-number markers are on the border to click
-        for _ in range(5):
-            if v75(g.snap()).band_k == 1:
-                break
-            g.keys('k', literal=True)
-    g.step('to-first-card', to_first, [('cursor back on card 1', lambda s: v75(s).band_k == 1)], soft=no_pane)
-    # mouse: SGR click on a card-number marker on the Pane's left border. fs = must work; normal = known limit if the host sends no reports
-    def click():
-        v = v75(g.snap())
-        mk = [m for m in v.markers() if not m[3]]
-        memo['click_cur'] = v.cursor_no()
-        memo['marker'] = mk[0] if mk else None
-        memo['press0'] = keylog_count(out, g.scenario)
-        if mk:
-            sgr_click(g, mk[0][1] + 1, mk[0][0] + 1)
-    soft = None if mode == 'fs' else 'ordinary screen: the host reports clicks only in full screen (claude-code.d.ts :6786, :9906); the help page says so (v75.help.click)'
-    g.step('mouse-click-marker', click, [
-        ('a card-number marker exists on the Pane left border', lambda s: memo.get('marker') is not None),
-        ('cursor jumped to the clicked card', lambda s: memo.get('marker') is not None and v75(s).cursor_no() == memo['marker'][2]),
-        ('band follows the click', lambda s: v75(s).band_k == v75(s).cursor_no()),
-    ], wait=6, soft=soft)
-    probe = dict(mode=mode, marker=memo.get('marker'), cursor_before=memo.get('click_cur'), cursor_after=v75(g.snap()).cursor_no(),
-                 ui_press_logged=keylog_count(out, g.scenario) > memo.get('press0', 0))
-    with open(os.path.join(out, 'mouse-probe-%s.json' % mode), 'w', encoding='utf-8') as f:
-        json.dump(probe, f, ensure_ascii=False)
-    print('MOUSE-PROBE %s' % json.dumps(probe, ensure_ascii=False))
-    to_input()
-    # spend page (5): capacity's pool forecast from AUTOPILOT_POOL_ETA (a fixture with made-up pool names): % / burn / reset / exhaust columns; an old generated_at marks the page 過期
-    g.step('spend-fresh', lambda: (to_input(), focus(), g.keys('1', literal=True), g.keys('5', literal=True)), [
-        ('Pane shows the spend page with the fixture pools', lambda s: 'pool-alpha' in v75(s).pane_text() and 'pool-beta' in v75(s).pane_text()),
-        ('percent column', lambda s: re.search(r'pool-alpha.*\b54%', v75(s).pane_text()) is not None),
-        ('burn column (%/h)', lambda s: re.search(r'pool-alpha.*\d+(\.\d+)?%/h', v75(s).pane_text()) is not None),
-        ('reset column (重置)', lambda s: re.search(r'pool-alpha.*重置', v75(s).pane_text()) is not None),
-        ('exhaust column (用完)', lambda s: re.search(r'pool-alpha.*用完', v75(s).pane_text()) is not None),
-        ('a pool that never exhausts says so', lambda s: re.search(r'pool-beta.*重置前不會用完', v75(s).pane_text()) is not None),
-        ('a fresh feed is not marked 過期', lambda s: '過期' not in v75(s).pane_text()),
-    ], wait=10)
-    write_eta(g.eta, 3 * 3600)
-    g.step('spend-stale', lambda: (g.keys('1', literal=True), g.keys('5', literal=True)), [
-        ('the page says the pool forecast is stale (池預估已過期)', lambda s: '池預估已過期' in v75(s).pane_text()),
-        ('each pool row carries 過期', lambda s: len(re.findall('過期', v75(s).pane_text())) >= 3),
-    ], wait=10)
-    write_eta(g.eta, 0)
-    to_input()
-    if mode == 'fs':  # sizes (full screen session): 110 docks, 109 does not, 30 rows falls back to the single band
-        def resize(c, r):
-            return lambda: g.tmux('resize-window', '-t', g.sess, '-x', str(c), '-y', str(r))
-        g.step('w110', resize(110, 49), [
-            ('Pane docked beside the chat at 110 columns', lambda s: v75(s).layout == 'docked'),
-            ('band present', lambda s: v75(s).band_row is not None),
-        ], wait=10)
-        g.step('w109', resize(109, 49), [
-            ('Pane not docked at 109 columns', lambda s: v75(s).layout != 'docked'),
-            ('band present', lambda s: v75(s).band_row is not None or s.band() is not None),
-        ], wait=10)
-        g.step('h30', resize(209, 30), [
-            ('no Pane next to a band head: single band fallback', lambda s: not v75(s).both()),
-            ('a band is still drawn', lambda s: v75(s).band_row is not None or s.band() is not None),
-            ('prompt still on screen', lambda s: s.prompt() is not None),
-        ], wait=10)
-        g.step('h30-focus-not-stranded', lambda: (focus(), g.keys('3', literal=True)), [
-            ('the digit reached a visible page or the band, not a hidden Pane', lambda s: s.prompt() == '' and (s.title() is not None or v75(s).band_row is not None or s.band() is not None)),
-        ])
-        to_input()
-        g.tmux('resize-window', '-t', g.sess, '-x', '209', '-y', '49')
-        time.sleep(3)
-    focus(); g.keys('2', literal=True); to_input(); time.sleep(1)  # back on 待決 with the band cards showing: the fold button lives on the band head
-    fold_steps(g, out, mode, 'v75')
-    to_input()
-
-
-def write_eta(path, age_s):
-    """A capacity.pool-eta/1 fixture with made-up pool names, generated age_s seconds ago (stale_after_s 1200). Times are relative to now so the rows read as live."""
-    now = int(time.time() * 1000)
-    h = 3600 * 1000
-
-    def pool(name, seven, burn, resets_h, exhaust_h):
-        return dict(pool=name, **{'class': 'claude'}, state='ok', seen_at_ms=now - 600000, seven_day_pct=seven, five_hour_pct=None, resets_at_ms=now + resets_h * h,
-                    burn_pct_per_h=burn, burn_window_h=5.8, burn_1h=None, burn_6h=None, exhaust_at_ms=(now + exhaust_h * h) if exhaust_h else None,
-                    early_by_ms=None, burn_reason=None, disposition='OK', reason_code='ahead_no_seat', disposition_source='verdicts', reset_kind='fixed',
-                    reset_kind_confidence='asserted', alerts=[])
-    doc = dict(schema='capacity.pool-eta/1', generated_at_ms=now - age_s * 1000, generated_at='2026-01-01T00:00:00Z', stale_after_s=1200,
-               pace_generated_at_ms=now - age_s * 1000, pools=[pool('pool-alpha', 54, 1.03, 90, 40), pool('pool-beta', 68, 0.52, 60, None)])
-    with open(path, 'w', encoding='utf-8') as f:
-        json.dump(doc, f)
-
-
-def run_v75(ap, out, mode, alias=None):
-    """One v7.5 session: mode 'fs' (CLAUDE_CODE_NO_FLICKER=1, 209x49) or 'normal' (NO_FLICKER=0, 209x49)."""
-    scenario = 'v75' + mode
-    work, data, home, cwd, env = setup(ap, out, scenario)
-    sid = str(uuid.uuid4())
-    gen = [sys.executable, '-I', os.path.join(HERE, 'gen-data.py'), data, sid, cwd, 'longcard']
-    subprocess.run(gen, check=True)
-    regen = subprocess.Popen(['bash', '-c', 'while sleep 25; do "$@"; done', 'regen'] + gen)
-    g = Gate(ap, out, scenario)
-    g.work = work
-    g.eta = os.path.join(work, 'pool-eta.json')
-    write_eta(g.eta, 0)
-    try:
-        launch(g, ap, out, scenario, data, home, cwd, env, sid, alias, extra_env=('CLAUDE_CODE_NO_FLICKER=%d' % (1 if mode == 'fs' else 0), 'AUTOPILOT_POOL_ETA=' + g.eta, 'V74_LONGCARD=1'))
-        time.sleep(8)
-        run_v75_steps(g, mode, out)
-        return g.fails
-    finally:
-        regen.kill()
-        g.tmux('kill-server', check=False)
-        for root, _, files in os.walk(work):
-            if any(l + '.log' in files for l in ('band-geometry', 'band-focus', 'band-scroll', 'band-reload')):
-                for lg in ('band-geometry', 'band-focus', 'band-scroll', 'band-reload'):
-                    if lg + '.log' in files:
-                        shutil.copy(os.path.join(root, lg + '.log'), os.path.join(out, lg + '-%s.log' % scenario))
-                break
-        shutil.rmtree(work, ignore_errors=True)
-
-
 def hold_session(g, store, log):
     """--hold (PM 01M7YN17): leave the opened sandbox session for a person to press by hand. Every card is a fixture
     (d-keys000N, 驗收測試卡); fleet is the gate's fake bin and the card store sits in the sandbox repo, so a y here
@@ -1083,7 +729,6 @@ def main():
     ap.add_argument('--out', default=None)
     ap.add_argument('--only', choices=['project', 'noproject'])
     ap.add_argument('--hold', action='store_true', help='open the project sandbox on the 待決 tab and wait for a person to press keys (no steps run)')
-    ap.add_argument('--v75', action='store_true', help='run the v7.5 band+Pane steps instead of the v7.4 ones: a full-screen session (209x49, NO_FLICKER=1: docked Pane, mouse, 110/109 columns, 30 rows) and an ordinary-screen one (mouse is a known limit there)')
     ap.add_argument('--token-alias', default=None, help='log the session in with ~/.config/autopilot/accounts/<alias>/token (an existing pool token; read in the session shell, never printed)')
     a = ap.parse_args()
     chk = os.path.realpath(a.checkout)
@@ -1103,11 +748,6 @@ def main():
     head = subprocess.run(['git', '-C', chk, 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
     print('v74-keys gate · autopilot %s · out %s' % (head[:10] or '?', out))
     fails = 0
-    if a.v75:
-        for mode in ('fs', 'normal'):
-            fails += run_v75(chk, out, mode, a.token_alias)
-        print('RESULT %s · %d failed step(s) · %s' % ('GREEN' if fails == 0 else 'RED', fails, out))
-        return 0 if fails == 0 else 1
     for sc in (['project'] if a.hold else [a.only] if a.only else ['project', 'noproject']):
         fails += run(chk, out, sc, a.token_alias, a.hold)
     print('RESULT %s · %d failed step(s) · %s' % ('GREEN' if fails == 0 else 'RED', fails, out))

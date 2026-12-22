@@ -85,7 +85,7 @@ cargo build --release          # release build → target/release/codeforge
 cargo check                    # fast type-check (no binary)
 cargo test                     # run tests
 cargo clippy                   # lint
-./scripts/lane-run.sh --scratch <dir> <mods-test|gate|dispatch|result>  # lane runner; --help lists path overrides and fixed logs
+./scripts/lane-run.sh --scratch <dir> <mods-test|dispatch|result>  # lane runner; --help lists path overrides and fixed logs
 ./scripts/check-all.sh         # THE merge gate (no hosted CI since G38): fmt, clippy --all-targets, test (flake guard), cjk-safe, quota-strings-parity (en.yaml mirror ↔ strings.ts, table in scripts/quota-strings-map.txt), contrast gate (scripts/contrast-check.js: real-theme ANSI goldens in scripts/contrast-fixtures — 文字≥4.5, 非文字UI≥3.0, 規則線豁免, CC chrome 依 scripts/contrast-exemptions.json 的 id＋理由豁免; self-test reverse probe built in), doc-drift, cargo deny, shellcheck, forge-stats plugin tests, trinity-import test, checkout guard (main clone stays on develop), public push guard (pre-push refuses any ref but develop/main to the public origin; no override since PM 01M8TG7F5H, refusals audited in the git dir), release archive hermetic test (B43), MSRV release smoke
 ./scripts/package.sh <target>  # release tarball + .sha256 named as install.sh downloads them (dist/); --cross, --max-glibc; reproducible
 ./scripts/repro-check.sh <target> # build HEAD twice at two paths; archives must match; --other-cargo-home = 2nd build under a different offline CARGO_HOME (B64)

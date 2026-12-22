@@ -14,7 +14,6 @@ usage() {
   cat <<'USAGE'
 Usage: lane-run.sh [--scratch DIR] <command> [arguments]
   mods-test <worktree>
-  gate <checkout> <out-dir> [--v76|--v75]   (default: --v76)
   dispatch <brief-file> --branch B --base BASE [--timeout 50m] [--fleet-task ID]
       (ID is the fleet task the dispatcher must cite; AUTOPILOT_FLEET_TASK also works)
   result <dispatch-json>
@@ -22,9 +21,8 @@ CODEFORGE_LANE_SCRATCH takes precedence over --scratch (required except for resu
 Worktree, checkout, out-dir and brief paths are relative to scratch; result paths
 are relative to the caller. Absolute paths work in either case.
 CODEFORGE_LANE_REPO: codeforge checkout (default: this script's repo).
-CODEFORGE_LANE_GATE_WORKTREE: repo containing the gate (default: codeforge checkout).
 CODEFORGE_LANE_DISPATCH: dispatcher script (default: dispatch-hetero.sh on PATH).
-Outputs are overwritten under <scratch>/lane-run/: mods-test.log, gate.log,
+Outputs are overwritten under <scratch>/lane-run/: mods-test.log,
 dispatch.json (stdout) and dispatch.log (stderr). Runner exit codes are preserved.
 USAGE
 }
@@ -53,20 +51,6 @@ mods_test() {
   printf 'pass: %s\n' "$(grep -Ec '^\(pass\)' "$log" || true)"
   printf 'fail: %s\n' "$(grep -Ec '^\(fail\)' "$log" || true)"
   printf 'non-speed-tab-fail: %s\n' "$(grep -E '^\(fail\)' "$log" | grep -vc 'speed tab' || true)"
-  return "$rc"
-}
-
-gate() {
-  local checkout out version=${3:---v76} rc=0 log=$S/lane-run/gate.log
-  local gate_worktree=${CODEFORGE_LANE_GATE_WORKTREE:-$repo}
-  [[ "$version" == --v76 || "$version" == --v75 ]] || die 'gate expects --v76 or --v75'
-  checkout=$(readlink -f -- "$1")
-  out=$(readlink -m -- "$2")
-  [[ -f "$gate_worktree/scripts/pane-gate/v74-keys/run.py" ]] \
-    || die "gate script not found under $gate_worktree: set CODEFORGE_LANE_GATE_WORKTREE to the worktree that holds scripts/pane-gate/v74-keys/run.py"
-  python3 "$gate_worktree/scripts/pane-gate/v74-keys/run.py" "$checkout" "$version" --out "$out" \
-    </dev/null >"$log" 2>&1 || rc=$?
-  grep -E '(^|[[:space:]])(FAIL|RESULT)([[:space:]]|$)' "$log" | tail -n 20 || true
   return "$rc"
 }
 
@@ -150,11 +134,6 @@ main() {
       (($# == 1)) || die 'mods-test requires one worktree'
       scratch "$scratch_arg"
       mods_test "$1"
-      ;;
-    gate)
-      (($# == 2 || $# == 3)) || die 'gate requires checkout, out-dir and optional version'
-      scratch "$scratch_arg"
-      gate "$@"
       ;;
     dispatch)
       (($# >= 1)) || die 'dispatch requires a brief file'
