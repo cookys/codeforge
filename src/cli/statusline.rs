@@ -136,6 +136,7 @@ pub fn run(ctx: &db::Context) -> Result<()> {
             crate::usage::autocollect::spawn_collect,
         );
         data.band_facts = read_band_facts(&live_base, raw_sid, now_ms);
+        data.tps = read_seat_tps(&live_base, raw_sid, now_ms);
     }
     let conn = ctx.open_db()?;
     let has_pet = LiveState::exists(&conn).unwrap_or(false);
@@ -389,6 +390,48 @@ struct BandFacts {
     cap_usd: Option<f64>,
 }
 
+/// Seat tok/s file older than this is not drawn (autopilot rewrites an idle file at most every 60 s).
+const SEAT_TPS_FRESH_MS: i64 = 90_000;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SeatTps {
+    tps: u64,
+    /// The rate includes prompt processing, so it is only a lower bound (drawn with `≥`).
+    floor: bool,
+}
+
+/// Read `<live_base>/seat-tps/<sanitized sid>.json` (autopilot `seatTpsTick`, untrusted):
+/// `{at_ms, main, sub, latest: {tps, floor, at_ms} | null}`. Drawn only when the file's own
+/// top-level `at_ms` is within `0..90 s` of `now_ms` and `latest.tps` is a finite number >= 0.
+fn read_seat_tps(base: &std::path::Path, raw_sid: &str, now_ms: i64) -> Option<SeatTps> {
+    if raw_sid.is_empty() {
+        return None;
+    }
+    let path = base.join("seat-tps").join(format!(
+        "{}.json",
+        crate::live::sanitize_session_id(raw_sid)
+    ));
+    if std::fs::metadata(&path).ok()?.len() > LIVE_JSON_MAX_BYTES {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).ok()?).ok()?;
+    let age = now_ms.checked_sub(v["at_ms"].as_i64()?)?;
+    if !(0..SEAT_TPS_FRESH_MS).contains(&age) {
+        return None;
+    }
+    let latest = v.get("latest")?;
+    let tps = latest["tps"]
+        .as_f64()
+        .filter(|t| t.is_finite() && *t >= 0.0)?;
+    if tps >= 1e9 {
+        return None;
+    }
+    Some(SeatTps {
+        tps: tps.round() as u64,
+        floor: latest["floor"].as_bool().unwrap_or(false),
+    })
+}
+
 /// Read `<live_base>/autopilot/band-facts/<sid>.json` (v1, untrusted).
 /// Valid only if it parses, `v == 1`, `session_id` equals `raw_sid`, size `<= 4096`, and age `< 30 s`.
 fn read_band_facts(base: &std::path::Path, raw_sid: &str, now_ms: i64) -> Option<BandFacts> {
@@ -460,6 +503,8 @@ struct StatusInput {
     mirror: Option<Vec<crate::usage::quota_mirror_read::QEntry>>,
     /// Autopilot band-facts for the compact top row and unified quota styling.
     band_facts: Option<BandFacts>,
+    /// This seat's latest tok/s from autopilot's `<live_base>/seat-tps/<sid>.json`; `None` = draw nothing.
+    tps: Option<SeatTps>,
     /// The session's own account's display org (e.g. "cookys"), from the login
     /// identity; `None` for no-login and override lanes. Names the bars when another
     /// pool is on the same row.
@@ -1023,6 +1068,7 @@ fn read_status_input() -> (StatusInput, serde_json::Value) {
                 names: Default::default(),
                 mirror: None,
                 band_facts: None,
+                tps: None,
                 branch: None,
             };
             return (input, v);
@@ -2025,7 +2071,18 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
     };
     let used = left_vis + facts_vis + right_vis;
     let pad = width.saturating_sub(used).max(2);
-    let line = format!("{left}{facts}{}{right}", " ".repeat(pad));
+    // The tok/s chip sits in the free gap only: it is the first thing to give way and never
+    // takes room from anything else (it needs 2 cells before and 2 after it).
+    let tps_text = data
+        .tps
+        .map(|t| format!("{}{} tok/s", if t.floor { "≥" } else { "" }, t.tps));
+    let gap = match &tps_text {
+        Some(t) if used + 4 + vis(t) <= width => {
+            format!("  {}{}", tc(t, REMAIN), " ".repeat(pad - 2 - vis(t)))
+        }
+        _ => " ".repeat(pad),
+    };
+    let line = format!("{left}{facts}{gap}{right}");
     writeln!(out, "{}", cut_to_width(&line, width))?;
     Ok(())
 }
@@ -2134,6 +2191,135 @@ mod tests {
             .lines()
             .map(str::to_string)
             .collect()
+    }
+
+    fn tps_file(base: &std::path::Path, name: &str, body: &str) {
+        let d = base.join("seat-tps");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join(name), body).unwrap();
+    }
+
+    #[test]
+    fn seat_tps_reads_fresh_and_rejects_the_rest() {
+        let t = tempfile::TempDir::new().unwrap();
+        let b = t.path();
+        let now = 1_800_000_000_000i64;
+        let doc = |at: i64, latest: &str| {
+            format!(r#"{{"at_ms":{at},"main":1.0,"sub":0.0,"latest":{latest}}}"#)
+        };
+        tps_file(
+            b,
+            "s1.json",
+            &doc(now - 5_000, r#"{"tps":107,"floor":true,"at_ms":1}"#),
+        );
+        assert_eq!(
+            read_seat_tps(b, "s1", now),
+            Some(SeatTps {
+                tps: 107,
+                floor: true
+            })
+        );
+        tps_file(
+            b,
+            "s2.json",
+            &doc(now - 1_000, r#"{"tps":42.4,"floor":false,"at_ms":1}"#),
+        );
+        assert_eq!(
+            read_seat_tps(b, "s2", now),
+            Some(SeatTps {
+                tps: 42,
+                floor: false
+            })
+        );
+        // 89 s draws, 91 s does not; a future stamp does not
+        tps_file(
+            b,
+            "a89.json",
+            &doc(now - 89_000, r#"{"tps":5,"floor":false}"#),
+        );
+        tps_file(
+            b,
+            "a91.json",
+            &doc(now - 91_000, r#"{"tps":5,"floor":false}"#),
+        );
+        tps_file(
+            b,
+            "fut.json",
+            &doc(now + 5_000, r#"{"tps":5,"floor":false}"#),
+        );
+        assert!(read_seat_tps(b, "a89", now).is_some());
+        assert!(read_seat_tps(b, "a91", now).is_none());
+        assert!(read_seat_tps(b, "fut", now).is_none());
+        // latest null, bad values, malformed, missing, empty sid
+        tps_file(b, "nul.json", &doc(now, "null"));
+        tps_file(b, "neg.json", &doc(now, r#"{"tps":-3}"#));
+        tps_file(b, "str.json", &doc(now, r#"{"tps":"9"}"#));
+        tps_file(b, "bad.json", "{not json");
+        for sid in ["nul", "neg", "str", "bad", "missing", ""] {
+            assert!(read_seat_tps(b, sid, now).is_none(), "{sid}");
+        }
+        // a hostile id is sanitized into the seat-tps dir and never reads outside it
+        std::fs::write(b.join("x.json"), doc(now, r#"{"tps":9}"#)).unwrap();
+        assert!(read_seat_tps(b, "../x", now).is_none());
+        tps_file(b, "___x.json", &doc(now, r#"{"tps":9}"#));
+        assert!(read_seat_tps(b, "../x", now).is_some());
+        // oversized file
+        tps_file(b, "big.json", &" ".repeat(5000));
+        assert!(read_seat_tps(b, "big", now).is_none());
+    }
+
+    #[test]
+    fn tps_chip_is_the_first_to_go_and_the_line_stays_one_row() {
+        let mk = || StatusInput {
+            model: Some("Opus 5.5".into()),
+            cwd: Some("/tmp/範例專案".into()),
+            version: Some("2.1.318".into()),
+            context_pct: Some(0.31),
+            five_hour_pct: Some(0.08),
+            five_hour_resets_at: Some(chrono::Utc::now().timestamp() + 1800),
+            seven_day_pct: Some(0.46),
+            seven_day_resets_at: Some(chrono::Utc::now().timestamp() + 5 * 86400),
+            ..Default::default()
+        };
+        let with = StatusInput {
+            tps: Some(SeatTps {
+                tps: 107,
+                floor: true,
+            }),
+            ..mk()
+        };
+        let base = mk();
+        let wide = compact_lines(&with, 300);
+        assert_eq!(wide.len(), 1);
+        assert!(wide[0].contains("≥107 tok/s"), "{wide:?}");
+        assert_eq!(vis(&wide[0]), 300);
+        let plain = StatusInput {
+            tps: Some(SeatTps {
+                tps: 42,
+                floor: false,
+            }),
+            ..mk()
+        };
+        assert!(compact_lines(&plain, 300)[0].contains(" 42 tok/s"));
+        assert!(!compact_lines(&base, 300)[0].contains("tok/s"));
+        // at every width: one row; with the chip, nothing the chipless line shows is lost;
+        // without it the line is identical to the chipless one (it took nothing from anyone)
+        let mut dropped_somewhere = false;
+        for w in 0..=300 {
+            let a = compact_lines(&with, w);
+            let b = compact_lines(&base, w);
+            assert_eq!(a.len(), 1, "width {w}");
+            assert!(vis(&a[0]) <= w, "width {w}");
+            if a[0].contains("tok/s") {
+                for part in b[0].split_whitespace() {
+                    assert!(a[0].contains(part), "width {w}: {part} lost: {a:?}");
+                }
+            } else {
+                dropped_somewhere = true;
+                assert_eq!(a[0], b[0], "width {w}");
+            }
+        }
+        assert!(dropped_somewhere);
     }
 
     #[test]
