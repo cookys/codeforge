@@ -14,7 +14,7 @@ usage() {
   cat <<'USAGE'
 Usage: lane-run.sh [--scratch DIR] <command> [arguments]
   mods-test <worktree>
-  gate <checkout> <out-dir> [--v76|--v75]   (default: --v76)
+  gate <checkout> <out-dir> [--v76]   (default: --v76)
   dispatch <brief-file> --branch B --base BASE [--timeout 50m] [--fleet-task ID]
       (ID is the fleet task the dispatcher must cite; AUTOPILOT_FLEET_TASK also works)
   result <dispatch-json>
@@ -59,7 +59,7 @@ mods_test() {
 gate() {
   local checkout out version=${3:---v76} rc=0 log=$S/lane-run/gate.log
   local gate_worktree=${CODEFORGE_LANE_GATE_WORKTREE:-$repo}
-  [[ "$version" == --v76 || "$version" == --v75 ]] || die 'gate expects --v76 or --v75'
+  [[ "$version" == --v76 ]] || die 'gate expects --v76'
   checkout=$(readlink -f -- "$1")
   out=$(readlink -m -- "$2")
   [[ -f "$gate_worktree/scripts/pane-gate/v74-keys/run.py" ]] \

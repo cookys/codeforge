@@ -105,11 +105,12 @@ run 0 gate gate 'work tree' 'gate output'
 contains 'RESULT GREEN'
 contains 'FAIL sample gate step'
 [[ "$output" != *'PASS hidden detail'* ]] || fail 'gate output was not summarized'
-TEST_VERSION=--v75 TEST_GATE_RC=9 run 9 gate gate 'work tree' 'gate output' --v75
+TEST_GATE_RC=9 run 9 gate gate 'work tree' 'gate output' --v76
 contains 'RESULT RED'
 run 0 gate gate 'work tree' 'gate output' --v76
 [[ "$output" != *'RESULT RED'* ]] || fail 'stale gate result'
 run 2 gate gate 'work tree' 'gate output' --invalid
+run 2 gate gate 'work tree' 'gate output' --v75
 run 2 gate gate 'work tree'
 CODEFORGE_LANE_GATE_WORKTREE="$T/missing" run 2 gate gate 'work tree' 'gate output'
 [[ "$output" == *'set CODEFORGE_LANE_GATE_WORKTREE'* ]] || fail 'missing gate script does not name the variable'
