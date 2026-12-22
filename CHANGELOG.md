@@ -7,7 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.10] - 2026-12-23
+
 ### Changed
+- Statusline: the version chip shows the running Claude Code version (stdin `version`) and `⬆ vLATEST` only when a newer one is installed (numeric compare); a reading the session carried counts as fresh even when its value did not change, and a stale reading keeps its last bars dimmed with an age tag; the pool is matched by the 7d window alone when stdin has no 5h reset time (no more `⚠` on 7d-only seats); the seat's tok/s is drawn from autopilot's `seat-tps` file (first chip to drop at a tight width).
+- Removed the retired `--v75` pane gate and the unused `lane-run.sh gate` subcommand.
 - forge-stats has one layout, the band (shared-TUI plan P1b): a stored `layout: pane` is migrated to `band` at session start without opening the pane, and `/forge-stats layout pane` is refused. `/forge-stats` still opens the full view on demand.
 
 ### Added
