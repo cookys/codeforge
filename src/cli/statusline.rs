@@ -703,6 +703,12 @@ fn record_quota_diag(
     } else {
         newest_seen_ms(five_hour.as_ref(), seven_day.as_ref())
     };
+    // This run's input carried a reading: it was received now, whether or not the value changed
+    // (the gate's old `at_ms` is when the value last CHANGED, which is not how long ago it was
+    // last read). The merge keeps ordering by `seen`; only the staleness clock uses this.
+    if has_limits_in && !carried {
+        data.reading_at_ms = Some(now_ms);
+    }
     let snap = Snapshot {
         alias: acct.alias.clone(),
         org: acct.org.clone(),
@@ -992,8 +998,7 @@ fn read_status_input() -> (StatusInput, serde_json::Value) {
                 .map(|s| s.to_string())
                 .or_else(claude_session_version);
             let latest_v = claude_latest_version();
-            let update_available = matches!((&session_v, &latest_v),
-                (Some(s), Some(l)) if version_newer(l, s));
+            let update_available = update_available(session_v.as_deref(), latest_v.as_deref());
 
             let input = StatusInput {
                 model,
@@ -1495,6 +1500,11 @@ fn version_key(v: &str) -> Vec<u64> {
         .collect()
 }
 
+/// An update is available only when the installed latest is numerically newer than the running one.
+fn update_available(running: Option<&str>, latest: Option<&str>) -> bool {
+    matches!((running, latest), (Some(r), Some(l)) if version_newer(l, r))
+}
+
 /// `a` is strictly newer than `b`, compared numerically (not as strings).
 fn version_newer(a: &str, b: &str) -> bool {
     version_key(a) > version_key(b)
@@ -1781,7 +1791,12 @@ fn stale_for_s(
     matched: Option<&crate::usage::quota::Snapshot>,
     now_ms: i64,
 ) -> Option<i64> {
-    let file = matched.and_then(|m| newest_seen_ms(m.five_hour.as_ref(), m.seven_day.as_ref()));
+    let file = matched.and_then(|m| {
+        newest_seen_ms(m.five_hour.as_ref(), m.seven_day.as_ref())
+            .into_iter()
+            .chain(m.observed_at_ms)
+            .max()
+    });
     let newest = own_at_ms.into_iter().chain(file).max()?;
     Some((now_ms - newest) / 1000).filter(|age| *age > STALE_AFTER_S)
 }
@@ -3117,6 +3132,96 @@ mod tests {
             (d.seven_day_pct, d.seven_day_resets_at),
             (Some(0.50), Some(now + 5_000))
         );
+    }
+
+    /// PM 01MAEBTZ: the same reading arriving every time for 3 hours (every stdin carries it) is
+    /// received, not stale: the clock is when the input last carried a reading, not when the value
+    /// last changed.
+    #[test]
+    fn an_unchanged_reading_received_every_time_for_three_hours_is_never_expired() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("codeforge/usage/quota");
+        let t0 = Q_NOW * 1000;
+        let hour = 3_600_000;
+        let week = Q_NOW + 3 * 86_400;
+        let mut org = ident("acct-aaaaaaaa", None);
+        org.org = Some("cookys".into());
+        for step in 0..=12 {
+            let at_ms = t0 + step * 15 * 60_000; // every 15 min, 3 h in all
+            let mut d = StatusInput {
+                seven_day_pct: Some(0.32),
+                seven_day_resets_at: Some(week),
+                ..Default::default()
+            };
+            record_quota(&mut d, &dir, Some(&org), "1a2b3c4d", "sess-1", at_ms);
+            let snaps = crate::usage::quota::read_all(&dir);
+            let matched = snaps.iter().find(|s| s.alias == "acct-aaaaaaaa");
+            d.stale_for_s = stale_for_s(d.reading_at_ms, matched, at_ms);
+            assert_eq!(d.stale_for_s, None, "step {step}");
+            let mut out = Vec::new();
+            render_line(&mut out, &d, 200).unwrap();
+            let plain = strip_ansi(&String::from_utf8(out).unwrap());
+            assert!(!plain.contains("過期"), "step {step}: {plain:?}");
+            assert!(plain.contains("32%"), "step {step}: {plain:?}");
+        }
+        let _ = hour;
+    }
+
+    /// The reverse: nothing received (the file's last observation is old) is expired, and the
+    /// file's `seen` being old does not matter while it keeps being observed.
+    #[test]
+    fn expired_only_when_nothing_was_received() {
+        let hour = 3_600_000;
+        let mut f = quota_snap("acct-a", 0.32, Q_NOW + 86_400);
+        f.seven_day.as_mut().unwrap().seen = Some(crate::usage::quota::Seen {
+            at_ms: 0,
+            session: "s".into(),
+        });
+        f.observed_at_ms = Some(4 * hour); // observed again, value unchanged since 0
+        assert_eq!(stale_for_s(None, Some(&f), 4 * hour + 1000), None);
+        f.observed_at_ms = Some(0);
+        assert_eq!(stale_for_s(None, Some(&f), 4 * hour), Some(4 * 3600));
+    }
+
+    /// An absent 5h window in stdin is not received: nothing is drawn for it (not filled from a
+    /// file) while the 7d one is.
+    #[test]
+    fn a_missing_five_hour_window_in_stdin_is_not_drawn() {
+        let file = quota_snap("acct-a", 0.32, Q_NOW + 86_400);
+        let mut d = StatusInput {
+            five_hour_pct: Some(0.59),
+            five_hour_resets_at: Some(Q_NOW + 100),
+            ..Default::default()
+        };
+        apply_own_reading(
+            &mut d,
+            (None, None, Some(0.32), Some(Q_NOW + 86_400)),
+            Some(&file),
+        );
+        assert_eq!(d.five_hour_pct, None);
+        assert_eq!(d.seven_day_pct, Some(0.32));
+        let mut out = Vec::new();
+        render_line(&mut out, &d, 200).unwrap();
+        assert!(!strip_ansi(&String::from_utf8(out).unwrap()).contains("5h"));
+    }
+
+    /// Operator screen 2026-12: running 2.1.354 while `claude --version` answers 2.1.340 must
+    /// never show an update arrow.
+    #[test]
+    fn an_older_latest_never_shows_the_update_arrow() {
+        assert!(!update_available(Some("2.1.354"), Some("2.1.340")));
+        assert!(update_available(Some("2.1.340"), Some("2.1.354")));
+        assert!(!update_available(None, Some("2.1.354")));
+        let d = StatusInput {
+            version: Some("2.1.354".into()),
+            latest_version: Some("2.1.340".into()),
+            update_available: update_available(Some("2.1.354"), Some("2.1.340")),
+            ..Default::default()
+        };
+        let mut out = Vec::new();
+        render_line(&mut out, &d, 200).unwrap();
+        let plain = strip_ansi(&String::from_utf8(out).unwrap());
+        assert!(plain.contains("v2.1.354") && !plain.contains('⬆') && !plain.contains("2.1.340"));
     }
 
     #[test]
