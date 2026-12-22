@@ -7,7 +7,7 @@ T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home"
 mkdir -p "$HOME"
-unset CODEFORGE_LANE_SCRATCH CODEFORGE_LANE_REPO CODEFORGE_LANE_GATE_WORKTREE CODEFORGE_LANE_DISPATCH
+unset CODEFORGE_LANE_SCRATCH CODEFORGE_LANE_REPO CODEFORGE_LANE_DISPATCH
 checks=0
 fail() { printf 'FAIL: %s\n%s\n' "$*" "${output:-}" >&2; exit 1; }
 run() {
@@ -81,39 +81,8 @@ contains 'fail: 0'
 [[ $(grep -Ec '^\(pass\)' "$CODEFORGE_LANE_SCRATCH/lane-run/mods-test.log") == 2 ]] || fail 'log accumulated'
 run 1 mods-test mods-test missing
 
-export CODEFORGE_LANE_GATE_WORKTREE="$T/gate tree"
-mkdir -p "$CODEFORGE_LANE_GATE_WORKTREE/scripts/pane-gate/v74-keys"
-cat >"$CODEFORGE_LANE_GATE_WORKTREE/scripts/pane-gate/v74-keys/run.py" <<'PY'
-import os
-from pathlib import Path
-import sys
-
-checkout, version, flag, out = sys.argv[1:]
-assert checkout == os.environ["TEST_WORKTREE"]
-assert version == os.environ.get("TEST_VERSION", "--v76")
-assert flag == "--out"
-assert Path.cwd() == Path(os.environ["CODEFORGE_LANE_SCRATCH"])
-assert Path(out).is_absolute()
-assert not sys.stdin.read()
-Path(out).mkdir(parents=True, exist_ok=True)
-print("PASS hidden detail")
-print("FAIL sample gate step")
-print("RESULT RED" if os.environ.get("TEST_GATE_RC") else "RESULT GREEN")
-sys.exit(int(os.environ.get("TEST_GATE_RC", "0")))
-PY
-run 0 gate gate 'work tree' 'gate output'
-contains 'RESULT GREEN'
-contains 'FAIL sample gate step'
-[[ "$output" != *'PASS hidden detail'* ]] || fail 'gate output was not summarized'
-TEST_GATE_RC=9 run 9 gate gate 'work tree' 'gate output' --v76
-contains 'RESULT RED'
-run 0 gate gate 'work tree' 'gate output' --v76
-[[ "$output" != *'RESULT RED'* ]] || fail 'stale gate result'
-run 2 gate gate 'work tree' 'gate output' --invalid
-run 2 gate gate 'work tree' 'gate output' --v75
-run 2 gate gate 'work tree'
-CODEFORGE_LANE_GATE_WORKTREE="$T/missing" run 2 gate gate 'work tree' 'gate output'
-[[ "$output" == *'set CODEFORGE_LANE_GATE_WORKTREE'* ]] || fail 'missing gate script does not name the variable'
+run 2 gate gate 'work tree' 'gate output'
+contains 'lane-run: unknown command: gate'
 
 export CODEFORGE_LANE_REPO="$T/codeforge repo"
 export CODEFORGE_LANE_DISPATCH="$T/bin/fake-dispatch"
