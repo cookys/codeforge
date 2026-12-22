@@ -994,7 +994,7 @@ fn read_status_input() -> (StatusInput, serde_json::Value) {
             // stdin `version` is what this very session runs; the /proc walk is the fallback.
             let session_v = v["version"]
                 .as_str()
-                .filter(|s| s.starts_with(|c: char| c.is_ascii_digit()))
+                .filter(|s| valid_version(s))
                 .map(|s| s.to_string())
                 .or_else(claude_session_version);
             let latest_v = claude_latest_version();
@@ -1449,7 +1449,7 @@ fn fmt_remaining_at(resets_at: i64, now_s: i64) -> String {
 fn extract_claude_ver(path: &str) -> Option<String> {
     let after = path.split("/versions/").nth(1)?;
     let ver = after.split('/').next()?;
-    if ver.starts_with(|c: char| c.is_ascii_digit()) {
+    if valid_version(ver) {
         Some(ver.to_string())
     } else {
         None
@@ -1487,6 +1487,23 @@ fn claude_session_version() -> Option<String> {
     None
 }
 
+/// The whole string is `^[0-9]+(\.[0-9]+)*([-+][0-9A-Za-z.+-]*)?$`: no whitespace, newline or
+/// escape can reach the one-line chip.
+fn valid_version(v: &str) -> bool {
+    let (core, tail) = match v.find(['-', '+']) {
+        Some(i) => (&v[..i], Some(&v[i + 1..])),
+        None => (v, None),
+    };
+    !core.is_empty()
+        && core
+            .split('.')
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        && tail.is_none_or(|t| {
+            t.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b'-'))
+        })
+}
+
 /// Numeric dotted-version key; a non-numeric part (e.g. a `-beta` suffix) reads as 0.
 fn version_key(v: &str) -> Vec<u64> {
     v.split('.')
@@ -1515,7 +1532,7 @@ fn highest_installed_version(dir: &std::path::Path) -> Option<String> {
     std::fs::read_dir(dir)
         .ok()?
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
-        .filter(|n| n.starts_with(|c: char| c.is_ascii_digit()))
+        .filter(|n| valid_version(n))
         .max_by_key(|n| version_key(n))
 }
 
@@ -1541,7 +1558,7 @@ fn claude_latest_version() -> Option<String> {
             let t = t.strip_suffix(" (Claude Code)").unwrap_or(t);
             t.to_string()
         })
-        .filter(|s| !s.is_empty() && s.starts_with(|c: char| c.is_ascii_digit()))
+        .filter(|s| valid_version(s))
 }
 
 fn git_branch() -> Option<String> {
@@ -3088,6 +3105,46 @@ mod tests {
         let mut wide = Vec::new();
         render_line(&mut wide, &d, 200).unwrap();
         assert!(strip_ansi(&String::from_utf8(wide).unwrap()).contains("v2.1.341 ⬆ v2.1.354"));
+    }
+
+    #[test]
+    fn a_version_with_a_newline_space_or_escape_is_refused_and_the_line_stays_one() {
+        for ok in ["2.1.354", "2.1.354-beta.1", "10.0.0+build5"] {
+            assert!(valid_version(ok), "{ok}");
+        }
+        for bad in [
+            "2.1.354\nextra",
+            "2.1.354 extra",
+            "2.1.354\x1b[31m",
+            "2.1.354\r",
+            "",
+            "v2.1",
+            "2..1",
+            "2.1.3-\n",
+        ] {
+            assert!(!valid_version(bad), "{bad:?}");
+        }
+        // an installed dir name with a newline never wins; a bad /proc path is no version
+        let t = tempfile::tempdir().unwrap();
+        for v in ["2.1.9", "2.9.9\nx"] {
+            std::fs::create_dir(t.path().join(v)).unwrap();
+        }
+        assert_eq!(
+            highest_installed_version(t.path()).as_deref(),
+            Some("2.1.9")
+        );
+        assert_eq!(extract_claude_ver("/a/versions/2.1.3\nx/claude"), None);
+        // the chip rendered from a refused stdin version falls back and stays one line
+        let d = StatusInput {
+            version: None,
+            latest_version: Some("2.1.9".into()),
+            ..Default::default()
+        };
+        let mut out = Vec::new();
+        render_line(&mut out, &d, 200).unwrap();
+        let line = String::from_utf8(out).unwrap();
+        assert_eq!(line.trim_end_matches('\n').matches('\n').count(), 0);
+        assert!(strip_ansi(&line).contains("v2.1.9"));
     }
 
     #[test]
