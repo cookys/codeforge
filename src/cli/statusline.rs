@@ -2354,6 +2354,53 @@ mod tests {
     }
 
     #[test]
+    fn seven_day_only_stdin_with_a_unique_named_match_prints_the_pool_without_warning() {
+        use crate::usage::quota::{matched_account, Snapshot, Window};
+        let snap = |alias: &str, org: &str, seven_at: i64| Snapshot {
+            alias: alias.into(),
+            org: Some(org.into()),
+            org_id: None,
+            email: None,
+            root: None,
+            written_at_ms: 0,
+            auth_state: None,
+            identity_tier: None,
+            observed_at_ms: None,
+            five_hour: None,
+            seven_day: Some(Window {
+                pct: 0.81,
+                resets_at: seven_at,
+                seen: None,
+            }),
+            seen_sessions: vec![],
+        };
+        let matched = matched_account(
+            vec![
+                snap("acct-singularaion", "singularaion", 8_000_000),
+                snap("acct-personal", "personal", 9_000_000),
+            ],
+            None,
+            Some(9_000_000),
+            None,
+        );
+        let data = StatusInput {
+            model: Some("Opus 5.5".into()),
+            cwd: Some("/tmp/p".into()),
+            seven_day_pct: Some(0.81),
+            seven_day_resets_at: Some(9_000_000),
+            own_org: Some("cookys".into()),
+            own_pool: matched.and_then(|s| s.org),
+            ..Default::default()
+        };
+        let line = &compact_lines(&data, 200)[0];
+        assert!(line.contains("personal"), "{line:?}");
+        assert!(
+            !line.contains('⚠') && !line.contains(POOL_UNCONFIRMED),
+            "{line:?}"
+        );
+    }
+
+    #[test]
     fn own_bars_name_the_pool_the_reset_times_matched_not_the_login_files() {
         // PM 01M9DHV1PE rule A: login file says cookys, the reset times matched personal
         let data = StatusInput {

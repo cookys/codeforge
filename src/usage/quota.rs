@@ -686,7 +686,8 @@ pub fn collapse_duplicates(snaps: Vec<Snapshot>) -> (Vec<Snapshot>, Vec<Duplicat
 /// PM 01M9DHV1PE (rule A): which account's pool a session's own `rate_limits` belong to,
 /// judged by the reset times alone. The login file on disk can name another account than the
 /// token the process holds (a `/login` after the session started), so the alias the statusline
-/// derives from it is not proof of the pool. Both stdin reset times must be present and lie
+/// derives from it is not proof of the pool. Both stdin reset times must be present (a seat whose
+/// stdin has only `seven_day` is matched on that window alone; neither time gives `None`) and lie
 /// within [`SAME_WINDOW_S`] of BOTH windows of exactly one snapshot (duplicates of one account
 /// collapsed first) and that snapshot must name its org; one window matching, two accounts
 /// matching, or an unnamed org all give `None`, which the caller shows as "not confirmed".
@@ -698,12 +699,14 @@ pub fn matched_account(
     seven_at: Option<i64>,
     session: Option<&str>,
 ) -> Option<Snapshot> {
-    let (five_at, seven_at) = (five_at?, seven_at?);
+    // A seat whose stdin carries only `seven_day` matches on that window alone; both reset
+    // times missing is never confirmed.
+    let seven_at = seven_at?;
     let near = |a: i64, w: &Option<Window>| matches!(w, Some(w) if (a - w.resets_at).abs() < SAME_WINDOW_S);
     let (snaps, _) = collapse_duplicates(snaps);
     let mut hits: Vec<Snapshot> = snaps
         .into_iter()
-        .filter(|s| near(five_at, &s.five_hour) && near(seven_at, &s.seven_day))
+        .filter(|s| five_at.is_none_or(|f| near(f, &s.five_hour)) && near(seven_at, &s.seven_day))
         .collect();
     if hits.len() <= 1 {
         return hits.pop();
@@ -734,7 +737,8 @@ pub fn matched_account(
         _ => false,
     };
     let twin = |o: &Snapshot| {
-        close(&o.five_hour, &hits[only].five_hour) && close(&o.seven_day, &hits[only].seven_day)
+        (five_at.is_none() || close(&o.five_hour, &hits[only].five_hour))
+            && close(&o.seven_day, &hits[only].seven_day)
     };
     let all_twins = hits
         .iter()
@@ -1759,16 +1763,43 @@ mod tests {
     fn a_missing_stdin_window_or_an_unnamed_org_is_not_confirmed() {
         let snaps = vec![pool("acct-a", Some("personal"), 1_000_000, 9_000_000)];
         assert_eq!(
-            matched_account(snaps.clone(), None, Some(9_000_000), None).and_then(|s| s.org),
+            matched_account(snaps.clone(), Some(1_000_000), None, None).and_then(|s| s.org),
             None
         );
-        assert_eq!(
-            matched_account(snaps, Some(1_000_000), None, None).and_then(|s| s.org),
-            None
-        );
+        assert_eq!(matched_account(snaps, None, None, None), None);
         let unnamed = vec![pool("acct-a", None, 1_000_000, 9_000_000)];
         assert_eq!(
             matched_account(unnamed, Some(1_000_000), Some(9_000_000), None).and_then(|s| s.org),
+            None
+        );
+    }
+
+    #[test]
+    fn seven_day_only_stdin_matches_one_named_account() {
+        let snaps = vec![
+            pool("acct-a", Some("personal"), 1_000_000, 9_000_000),
+            pool("acct-b", Some("work"), 1_000_000, 8_000_000),
+        ];
+        let got = matched_account(snaps, None, Some(9_000_000), None);
+        assert_eq!(got.and_then(|s| s.org).as_deref(), Some("personal"));
+    }
+
+    #[test]
+    fn seven_day_only_stdin_matching_two_named_accounts_is_not_confirmed() {
+        let snaps = vec![
+            pool("acct-a", Some("personal"), 1_000_000, 9_000_000),
+            pool("acct-b", Some("work"), 2_000_000, 9_000_000),
+        ];
+        assert_eq!(matched_account(snaps, None, Some(9_000_000), None), None);
+    }
+
+    #[test]
+    fn seven_day_only_stdin_matching_nothing_or_an_unnamed_org_is_not_confirmed() {
+        let snaps = vec![pool("acct-a", Some("personal"), 1_000_000, 9_000_000)];
+        assert_eq!(matched_account(snaps, None, Some(5_000_000), None), None);
+        let unnamed = vec![pool("acct-a", None, 1_000_000, 9_000_000)];
+        assert_eq!(
+            matched_account(unnamed, None, Some(9_000_000), None).and_then(|s| s.org),
             None
         );
     }
