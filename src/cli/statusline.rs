@@ -106,7 +106,15 @@ pub fn run(ctx: &db::Context) -> Result<()> {
             tie_break_session(&session),
         );
         data.own_pool = matched.as_ref().and_then(|s| s.org.clone());
+        // what the merge with this login's file left on the bars, before stdin's own values
+        let disk_render = (
+            data.five_hour_pct,
+            data.five_hour_resets_at,
+            data.seven_day_pct,
+            data.seven_day_resets_at,
+        );
         apply_own_reading(&mut data, stdin_reading, matched.as_ref());
+        adopt_fresher_disk_windows(&mut data, disk_render, now_ms / 1000);
         data.stale_for_s = stale_for_s(data.reading_at_ms, matched.as_ref(), now_ms);
         data.names = crate::usage::names::load_default();
         // G40: once `<live_dir>/quota/` exists the mirror is the only source on this row (design 7 rule 7).
@@ -695,6 +703,12 @@ fn record_quota_diag(
     } else {
         newest_seen_ms(five_hour.as_ref(), seven_day.as_ref())
     };
+    // This run's input carried a reading: it was received now, whether or not the value changed
+    // (the gate's old `at_ms` is when the value last CHANGED, which is not how long ago it was
+    // last read). The merge keeps ordering by `seen`; only the staleness clock uses this.
+    if has_limits_in && !carried {
+        data.reading_at_ms = Some(now_ms);
+    }
     let snap = Snapshot {
         alias: acct.alias.clone(),
         org: acct.org.clone(),
@@ -977,10 +991,14 @@ fn read_status_input() -> (StatusInput, serde_json::Value) {
 
             // Compute version info once — avoids triple subprocess spawn.
             // session_v: running CC version from /proc tree; latest_v: from `claude --version`
-            let session_v = claude_session_version();
+            // stdin `version` is what this very session runs; the /proc walk is the fallback.
+            let session_v = v["version"]
+                .as_str()
+                .filter(|s| valid_version(s))
+                .map(|s| s.to_string())
+                .or_else(claude_session_version);
             let latest_v = claude_latest_version();
-            let update_available = matches!((&session_v, &latest_v),
-                (Some(s), Some(l)) if s != l);
+            let update_available = update_available(session_v.as_deref(), latest_v.as_deref());
 
             let input = StatusInput {
                 model,
@@ -1431,7 +1449,7 @@ fn fmt_remaining_at(resets_at: i64, now_s: i64) -> String {
 fn extract_claude_ver(path: &str) -> Option<String> {
     let after = path.split("/versions/").nth(1)?;
     let ver = after.split('/').next()?;
-    if ver.starts_with(|c: char| c.is_ascii_digit()) {
+    if valid_version(ver) {
         Some(ver.to_string())
     } else {
         None
@@ -1469,9 +1487,64 @@ fn claude_session_version() -> Option<String> {
     None
 }
 
-/// Version of the Claude binary on disk — follows symlink to latest installed.
-/// Output format: "2.1.107 (Claude Code)" → strip → "2.1.107"
+/// The whole string is `^[0-9]+(\.[0-9]+)*([-+][0-9A-Za-z.+-]*)?$`: no whitespace, newline or
+/// escape can reach the one-line chip.
+fn valid_version(v: &str) -> bool {
+    let (core, tail) = match v.find(['-', '+']) {
+        Some(i) => (&v[..i], Some(&v[i + 1..])),
+        None => (v, None),
+    };
+    !core.is_empty()
+        && core
+            .split('.')
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        && tail.is_none_or(|t| {
+            t.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b'-'))
+        })
+}
+
+/// Numeric dotted-version key; a non-numeric part (e.g. a `-beta` suffix) reads as 0.
+fn version_key(v: &str) -> Vec<u64> {
+    v.split('.')
+        .map(|p| {
+            p.chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect::<String>()
+                .parse()
+                .unwrap_or(0)
+        })
+        .collect()
+}
+
+/// An update is available only when the installed latest is numerically newer than the running one.
+fn update_available(running: Option<&str>, latest: Option<&str>) -> bool {
+    matches!((running, latest), (Some(r), Some(l)) if version_newer(l, r))
+}
+
+/// `a` is strictly newer than `b`, compared numerically (not as strings).
+fn version_newer(a: &str, b: &str) -> bool {
+    version_key(a) > version_key(b)
+}
+
+/// Highest semver directory name under `<dir>` (Claude Code keeps every installed version there).
+fn highest_installed_version(dir: &std::path::Path) -> Option<String> {
+    std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| valid_version(n))
+        .max_by_key(|n| version_key(n))
+}
+
+/// Latest installed Claude version: the highest dir in `~/.local/share/claude/versions`,
+/// else `claude --version` (output "2.1.107 (Claude Code)").
 fn claude_latest_version() -> Option<String> {
+    if let Some(home) = std::env::var_os("HOME") {
+        let dir = std::path::Path::new(&home).join(".local/share/claude/versions");
+        if let Some(v) = highest_installed_version(&dir) {
+            return Some(v);
+        }
+    }
     std::process::Command::new("claude")
         .arg("--version")
         .output()
@@ -1485,7 +1558,7 @@ fn claude_latest_version() -> Option<String> {
             let t = t.strip_suffix(" (Claude Code)").unwrap_or(t);
             t.to_string()
         })
-        .filter(|s| !s.is_empty() && s.starts_with(|c: char| c.is_ascii_digit()))
+        .filter(|s| valid_version(s))
 }
 
 fn git_branch() -> Option<String> {
@@ -1555,6 +1628,32 @@ fn usage_bare(label: &str, pct: f64, remain: Option<String>, contract: &Contract
         tc(&pct_num, (r, g, b)),
         remain_part,
     )
+}
+
+/// Age as minutes under an hour, else hours.
+fn fmt_age(age_s: i64) -> String {
+    if age_s < 3600 {
+        format!("{}分鐘", (age_s / 60).max(1))
+    } else {
+        format!("{}小時", age_s / 3600)
+    }
+}
+
+/// A last-known bar of a stale reading: all dim, no countdown; a window past its reset time
+/// shows a dash instead of a percentage.
+fn usage_stale(
+    label: &str,
+    pct: f64,
+    resets_at: Option<i64>,
+    now_s: i64,
+    contract: &Contract,
+) -> String {
+    if resets_at.is_some_and(|at| at <= now_s) {
+        return format!("{} {}", tc(label, REMAIN), tc("─", REMAIN));
+    }
+    let bar = strip_ansi(&colored_bar(pct, 6, contract));
+    let text = format!("{label} {bar} {}", fmt_pct(pct, contract));
+    tc(&text, REMAIN)
 }
 
 // ─── Position-based renderer ──────────────────────────────────────────────────
@@ -1649,6 +1748,27 @@ fn apply_own_reading(
     }
 }
 
+/// An idle seat re-sends the reading of its last call; once that window's reset time has passed
+/// and another session of the same login has filed a live window, the bars take the file's
+/// window instead of the idle seat's dead one (the merge already refused to let the dead window
+/// replace the live one). A window that has not passed is never replaced.
+fn adopt_fresher_disk_windows(
+    data: &mut StatusInput,
+    disk: (Option<f64>, Option<i64>, Option<f64>, Option<i64>),
+    now_s: i64,
+) {
+    let dead = |at: Option<i64>| at.is_some_and(|at| at <= now_s);
+    let live = |at: Option<i64>| at.is_some_and(|at| at > now_s);
+    if dead(data.five_hour_resets_at) && live(disk.1) {
+        data.five_hour_pct = disk.0;
+        data.five_hour_resets_at = disk.1;
+    }
+    if dead(data.seven_day_resets_at) && live(disk.3) {
+        data.seven_day_pct = disk.2;
+        data.seven_day_resets_at = disk.3;
+    }
+}
+
 /// A reading older than this is shown as expired instead of as a percentage.
 const STALE_AFTER_S: i64 = 2 * 3600;
 
@@ -1688,7 +1808,12 @@ fn stale_for_s(
     matched: Option<&crate::usage::quota::Snapshot>,
     now_ms: i64,
 ) -> Option<i64> {
-    let file = matched.and_then(|m| newest_seen_ms(m.five_hour.as_ref(), m.seven_day.as_ref()));
+    let file = matched.and_then(|m| {
+        newest_seen_ms(m.five_hour.as_ref(), m.seven_day.as_ref())
+            .into_iter()
+            .chain(m.observed_at_ms)
+            .max()
+    });
     let newest = own_at_ms.into_iter().chain(file).max()?;
     Some((now_ms - newest) / 1000).filter(|age| *age > STALE_AFTER_S)
 }
@@ -1785,30 +1910,27 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
         (format!(" {}", tc(&ab_str, AHEAD_BEHIND)), 1 + vis(&ab_str))
     };
 
-    let (ver_str, ver_vis) = render_version(data, delim_c);
+    let (full_ver_str, full_ver_vis) = render_version(data, delim_c, true);
+    let (plain_ver_str, plain_ver_vis) = render_version(data, delim_c, false);
 
     // Usage bars (5h / 7d / ctx), built first: they reserve their room before cwd and branch.
     let mut usage_parts: Vec<String> = Vec::new();
-    let fresh = data.stale_for_s.is_none();
+    // A stale reading keeps its last-known bars, dimmed, behind an age tag; a window whose reset
+    // time has already passed is another window now, so it shows no percentage.
+    let now_s = chrono::Utc::now().timestamp();
     if let Some(age) = data.stale_for_s {
-        let text = format!("讀數過期 {}小時前", age / 3600);
-        usage_parts.push(tc(&text, REMAIN));
+        usage_parts.push(tc(&format!("讀數過期 {}前", fmt_age(age)), REMAIN));
     }
-    if let Some(pct) = data.five_hour_pct.filter(|_| fresh) {
-        usage_parts.push(usage_bare(
-            "5h",
-            pct,
-            data.five_hour_resets_at.map(fmt_remaining),
-            contract,
-        ));
-    }
-    if let Some(pct) = data.seven_day_pct.filter(|_| fresh) {
-        usage_parts.push(usage_bare(
-            "7d",
-            pct,
-            data.seven_day_resets_at.map(fmt_remaining),
-            contract,
-        ));
+    for (label, pct, at) in [
+        ("5h", data.five_hour_pct, data.five_hour_resets_at),
+        ("7d", data.seven_day_pct, data.seven_day_resets_at),
+    ] {
+        let Some(pct) = pct else { continue };
+        if data.stale_for_s.is_some() {
+            usage_parts.push(usage_stale(label, pct, at, now_s, contract));
+        } else {
+            usage_parts.push(usage_bare(label, pct, at.map(fmt_remaining), contract));
+        }
     }
     // A session that has had a reply (ctx above zero) but no `rate_limits` has no percentage
     // source: say so, with the token count, so an empty row is not read as 0% (PM 01M9E32YHC).
@@ -1861,7 +1983,6 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
     // truncates the hints, never the bars.
     let facts_avail = width.saturating_sub(left_vis + 2 + usage_bars_vis + 1);
     let (facts, facts_vis) = fit_band_facts(&facts_pieces, facts_avail);
-    let now_s = chrono::Utc::now().timestamp();
     // The hint segment counts its own ` · ` prefix; one cell separates it from the bars.
     let hint_room = width.saturating_sub(left_vis + facts_vis + 2 + usage_bars_vis + 1);
     let hints = quota_segment(
@@ -1879,9 +2000,18 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
     };
     // Version trails the right block (operator via PM 01M8VVB0A9); dropped whole before
     // anything is cut, so a tight width loses the version first and the bars last.
-    let with_ver = ver_vis > 0
-        && left_vis + facts_vis + 3 + ver_vis + hint_block_vis + usage_bars_vis
-            <= width.saturating_sub(2);
+    // tight width: the `⬆ vLATEST` suffix goes first, then the whole chip
+    let ver_fits = |vv: usize| {
+        vv > 0
+            && left_vis + facts_vis + 3 + vv + hint_block_vis + usage_bars_vis
+                <= width.saturating_sub(2)
+    };
+    let (ver_str, ver_vis) = if ver_fits(full_ver_vis) {
+        (full_ver_str, full_ver_vis)
+    } else {
+        (plain_ver_str, plain_ver_vis)
+    };
+    let with_ver = ver_fits(ver_vis);
     let (right, right_vis) = if with_ver {
         (
             format!("{hint_block}{usage_bars}   {ver_str}"),
@@ -1948,27 +2078,26 @@ fn render_model(model: &Option<String>, color: Rgb) -> (String, usize) {
 
 /// Format CC version chip. Returns (rendered ansi, visible width). Empty when
 /// neither version nor latest_version resolved (e.g. running outside Claude).
-fn render_version(data: &StatusInput, dim_c: Rgb) -> (String, usize) {
+fn render_version(data: &StatusInput, dim_c: Rgb, with_update: bool) -> (String, usize) {
     if data.version.is_none() && data.latest_version.is_none() {
         return (String::new(), 0);
     }
-    if data.update_available {
-        let latest = data
-            .latest_version
-            .as_deref()
-            .map(|v| format!("v{}", v))
-            .unwrap_or_else(|| "—".to_string());
-        let s = format!("{} {}", tc_bold("⬆", UPDATE_C), tc(&latest, UPDATE_C));
-        (s, 2 + vis(&latest))
-    } else {
-        let cur = data
-            .version
-            .as_deref()
-            .map(|v| format!("v{}", v))
-            .unwrap_or_else(|| "—".to_string());
-        let s = tc(&cur, dim_c);
-        (s, vis(&cur))
+    // always the running version; `⬆ vLATEST` is appended only when a newer one is installed
+    let cur = data
+        .version
+        .as_deref()
+        .or(data.latest_version.as_deref())
+        .map(|v| format!("v{}", v))
+        .unwrap_or_else(|| "—".to_string());
+    let mut s = tc(&cur, dim_c);
+    let mut w = vis(&cur);
+    if data.update_available && with_update {
+        if let Some(latest) = data.latest_version.as_deref().map(|v| format!("v{}", v)) {
+            s = format!("{s} {} {}", tc_bold("⬆", UPDATE_C), tc(&latest, UPDATE_C));
+            w += 3 + vis(&latest);
+        }
     }
+    (s, w)
 }
 
 #[cfg(test)]
@@ -2914,22 +3043,260 @@ mod tests {
     }
 
     #[test]
-    fn an_old_reading_says_expired_and_shows_no_percentage() {
+    fn an_old_reading_keeps_dim_last_known_bars_with_an_age_tag() {
         let hour = 3_600_000;
         assert_eq!(stale_for_s(Some(0), None, 2 * hour), None);
         assert_eq!(stale_for_s(Some(0), None, 17 * hour), Some(17 * 3600));
         assert_eq!(stale_for_s(None, None, 17 * hour), None);
+        assert_eq!(fmt_age(1800), "30分鐘");
+        assert_eq!(fmt_age(17 * 3600), "17小時");
+        let far = chrono::Utc::now().timestamp() + 86_400;
         let mut out = Vec::new();
         let data = StatusInput {
             stale_for_s: Some(17 * 3600),
             five_hour_pct: Some(0.07),
-            seven_day_pct: Some(0.01),
+            five_hour_resets_at: Some(chrono::Utc::now().timestamp() - 60),
+            seven_day_pct: Some(0.41),
+            seven_day_resets_at: Some(far),
             ..Default::default()
         };
         render_line(&mut out, &data, 200).unwrap();
         let line = String::from_utf8(out).unwrap();
-        assert!(line.contains("讀數過期 17小時前"), "{line:?}");
-        assert!(!line.contains("7%") && !line.contains("1%"), "{line:?}");
+        let plain = strip_ansi(&line);
+        assert!(plain.contains("讀數過期 17小時前"), "{plain:?}");
+        // 7d still drawn with its last-known value, one line only
+        assert!(plain.contains("41%"), "{plain:?}");
+        assert!(!plain.contains('\n') || plain.trim_end().lines().count() == 1);
+        // the 5h window already reset: no percentage
+        assert!(!plain.contains("7%"), "{plain:?}");
+        assert!(plain.contains("5h ─"), "{plain:?}");
+    }
+
+    #[test]
+    fn version_compare_is_numeric_and_the_chip_shows_running_then_latest() {
+        assert!(version_newer("2.1.354", "2.1.341"));
+        assert!(version_newer("2.1.100", "2.1.99"));
+        assert!(!version_newer("2.1.341", "2.1.354"));
+        assert!(!version_newer("2.1.354", "2.1.354"));
+        let chip = |version: &str, latest: &str| {
+            let d = StatusInput {
+                version: Some(version.into()),
+                latest_version: Some(latest.into()),
+                update_available: version_newer(latest, version),
+                ..Default::default()
+            };
+            let (s, w) = render_version(&d, DELIM, true);
+            let p = strip_ansi(&s);
+            assert_eq!(vis(&p), w);
+            p
+        };
+        assert_eq!(chip("2.1.341", "2.1.354"), "v2.1.341 ⬆ v2.1.354");
+        assert_eq!(chip("2.1.354", "2.1.354"), "v2.1.354");
+        // running newer than the highest installed: no arrow
+        assert_eq!(chip("2.1.360", "2.1.354"), "v2.1.360");
+        let d = StatusInput {
+            version: Some("2.1.341".into()),
+            latest_version: Some("2.1.354".into()),
+            update_available: true,
+            ..Default::default()
+        };
+        assert_eq!(strip_ansi(&render_version(&d, DELIM, false).0), "v2.1.341");
+        // tight width: the suffix goes first, the plain chip stays while it fits
+        let mut wide = Vec::new();
+        render_line(&mut wide, &d, 200).unwrap();
+        assert!(strip_ansi(&String::from_utf8(wide).unwrap()).contains("v2.1.341 ⬆ v2.1.354"));
+    }
+
+    #[test]
+    fn a_version_with_a_newline_space_or_escape_is_refused_and_the_line_stays_one() {
+        for ok in ["2.1.354", "2.1.354-beta.1", "10.0.0+build5"] {
+            assert!(valid_version(ok), "{ok}");
+        }
+        for bad in [
+            "2.1.354\nextra",
+            "2.1.354 extra",
+            "2.1.354\x1b[31m",
+            "2.1.354\r",
+            "",
+            "v2.1",
+            "2..1",
+            "2.1.3-\n",
+        ] {
+            assert!(!valid_version(bad), "{bad:?}");
+        }
+        // an installed dir name with a newline never wins; a bad /proc path is no version
+        let t = tempfile::tempdir().unwrap();
+        for v in ["2.1.9", "2.9.9\nx"] {
+            std::fs::create_dir(t.path().join(v)).unwrap();
+        }
+        assert_eq!(
+            highest_installed_version(t.path()).as_deref(),
+            Some("2.1.9")
+        );
+        assert_eq!(extract_claude_ver("/a/versions/2.1.3\nx/claude"), None);
+        // the chip rendered from a refused stdin version falls back and stays one line
+        let d = StatusInput {
+            version: None,
+            latest_version: Some("2.1.9".into()),
+            ..Default::default()
+        };
+        let mut out = Vec::new();
+        render_line(&mut out, &d, 200).unwrap();
+        let line = String::from_utf8(out).unwrap();
+        assert_eq!(line.trim_end_matches('\n').matches('\n').count(), 0);
+        assert!(strip_ansi(&line).contains("v2.1.9"));
+    }
+
+    #[test]
+    fn the_highest_installed_dir_wins_by_number_not_by_string() {
+        let t = tempfile::tempdir().unwrap();
+        for v in ["2.1.99", "2.1.100", "2.1.9"] {
+            std::fs::create_dir(t.path().join(v)).unwrap();
+        }
+        assert_eq!(
+            highest_installed_version(t.path()).as_deref(),
+            Some("2.1.100")
+        );
+        assert_eq!(highest_installed_version(&t.path().join("none")), None);
+    }
+
+    #[test]
+    fn an_idle_seat_with_a_dead_window_takes_the_live_one_from_the_login_file() {
+        let now = 1_000_000;
+        let mut d = StatusInput {
+            five_hour_pct: Some(0.90),
+            five_hour_resets_at: Some(now - 100),
+            seven_day_pct: Some(0.50),
+            seven_day_resets_at: Some(now + 5_000),
+            ..Default::default()
+        };
+        adopt_fresher_disk_windows(
+            &mut d,
+            (
+                Some(0.04),
+                Some(now + 18_000),
+                Some(0.60),
+                Some(now + 9_000),
+            ),
+            now,
+        );
+        assert_eq!(
+            (d.five_hour_pct, d.five_hour_resets_at),
+            (Some(0.04), Some(now + 18_000))
+        );
+        // the 7d window of the seat is still running: untouched
+        assert_eq!(
+            (d.seven_day_pct, d.seven_day_resets_at),
+            (Some(0.50), Some(now + 5_000))
+        );
+    }
+
+    /// PM 01MAEBTZ: the same reading arriving every time for 3 hours (every stdin carries it) is
+    /// received, not stale: the clock is when the input last carried a reading, not when the value
+    /// last changed.
+    #[test]
+    fn an_unchanged_reading_received_every_time_for_three_hours_is_never_expired() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("codeforge/usage/quota");
+        let t0 = Q_NOW * 1000;
+        let hour = 3_600_000;
+        let week = Q_NOW + 3 * 86_400;
+        let mut org = ident("acct-aaaaaaaa", None);
+        org.org = Some("cookys".into());
+        for step in 0..=12 {
+            let at_ms = t0 + step * 15 * 60_000; // every 15 min, 3 h in all
+            let mut d = StatusInput {
+                seven_day_pct: Some(0.32),
+                seven_day_resets_at: Some(week),
+                ..Default::default()
+            };
+            record_quota(&mut d, &dir, Some(&org), "1a2b3c4d", "sess-1", at_ms);
+            let snaps = crate::usage::quota::read_all(&dir);
+            let matched = snaps.iter().find(|s| s.alias == "acct-aaaaaaaa");
+            d.stale_for_s = stale_for_s(d.reading_at_ms, matched, at_ms);
+            assert_eq!(d.stale_for_s, None, "step {step}");
+            let mut out = Vec::new();
+            render_line(&mut out, &d, 200).unwrap();
+            let plain = strip_ansi(&String::from_utf8(out).unwrap());
+            assert!(!plain.contains("過期"), "step {step}: {plain:?}");
+            assert!(plain.contains("32%"), "step {step}: {plain:?}");
+        }
+        let _ = hour;
+    }
+
+    /// The reverse: nothing received (the file's last observation is old) is expired, and the
+    /// file's `seen` being old does not matter while it keeps being observed.
+    #[test]
+    fn expired_only_when_nothing_was_received() {
+        let hour = 3_600_000;
+        let mut f = quota_snap("acct-a", 0.32, Q_NOW + 86_400);
+        f.seven_day.as_mut().unwrap().seen = Some(crate::usage::quota::Seen {
+            at_ms: 0,
+            session: "s".into(),
+        });
+        f.observed_at_ms = Some(4 * hour); // observed again, value unchanged since 0
+        assert_eq!(stale_for_s(None, Some(&f), 4 * hour + 1000), None);
+        f.observed_at_ms = Some(0);
+        assert_eq!(stale_for_s(None, Some(&f), 4 * hour), Some(4 * 3600));
+    }
+
+    /// An absent 5h window in stdin is not received: nothing is drawn for it (not filled from a
+    /// file) while the 7d one is.
+    #[test]
+    fn a_missing_five_hour_window_in_stdin_is_not_drawn() {
+        let file = quota_snap("acct-a", 0.32, Q_NOW + 86_400);
+        let mut d = StatusInput {
+            five_hour_pct: Some(0.59),
+            five_hour_resets_at: Some(Q_NOW + 100),
+            ..Default::default()
+        };
+        apply_own_reading(
+            &mut d,
+            (None, None, Some(0.32), Some(Q_NOW + 86_400)),
+            Some(&file),
+        );
+        assert_eq!(d.five_hour_pct, None);
+        assert_eq!(d.seven_day_pct, Some(0.32));
+        let mut out = Vec::new();
+        render_line(&mut out, &d, 200).unwrap();
+        assert!(!strip_ansi(&String::from_utf8(out).unwrap()).contains("5h"));
+    }
+
+    /// Operator screen 2026-12: running 2.1.354 while `claude --version` answers 2.1.340 must
+    /// never show an update arrow.
+    #[test]
+    fn an_older_latest_never_shows_the_update_arrow() {
+        assert!(!update_available(Some("2.1.354"), Some("2.1.340")));
+        assert!(update_available(Some("2.1.340"), Some("2.1.354")));
+        assert!(!update_available(None, Some("2.1.354")));
+        let d = StatusInput {
+            version: Some("2.1.354".into()),
+            latest_version: Some("2.1.340".into()),
+            update_available: update_available(Some("2.1.354"), Some("2.1.340")),
+            ..Default::default()
+        };
+        let mut out = Vec::new();
+        render_line(&mut out, &d, 200).unwrap();
+        let plain = strip_ansi(&String::from_utf8(out).unwrap());
+        assert!(plain.contains("v2.1.354") && !plain.contains('⬆') && !plain.contains("2.1.340"));
+    }
+
+    #[test]
+    fn two_seats_of_one_account_read_the_same_seven_day_figure_inside_a_window() {
+        let at = Q_NOW + 86_400;
+        let file = quota_snap("acct-a", 0.96, at);
+        let mine = |pct: f64, at: i64| {
+            let mut d = StatusInput::default();
+            apply_own_reading(&mut d, (None, None, Some(pct), Some(at)), Some(&file));
+            d.seven_day_pct
+        };
+        // an idle seat (90 %) and the busy one (96 %) both show the file's higher value
+        assert_eq!(mine(0.90, at), Some(0.96));
+        assert_eq!(mine(0.96, at), Some(0.96));
+        // a seat above the file keeps its own
+        assert_eq!(mine(0.97, at), Some(0.97));
+        // another window is not lifted by the old window's high value
+        assert_eq!(mine(0.03, at + 7 * 86_400), Some(0.03));
     }
 
     #[test]
