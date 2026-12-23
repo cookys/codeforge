@@ -33,6 +33,14 @@ pub struct Timeline {
 }
 
 impl Timeline {
+    /// When `alias` became the current login (the last entry), or `None` when it is not the last.
+    pub fn current_since_ms(&self, alias: &str) -> Option<i64> {
+        self.entries
+            .last()
+            .filter(|e| e.alias == alias)
+            .map(|e| e.since_ms)
+    }
+
     /// The alias whose `since_ms` is the greatest one that is still `<= t_ms`.
     /// `None` when `t_ms` precedes every entry (or the timeline is empty).
     pub fn alias_at(&self, t_ms: i64) -> Option<&str> {
@@ -129,9 +137,8 @@ pub enum SessionGate {
     Carry,
     /// No entry, same alias, or a new fingerprint: merge as usual.
     Merge,
-    /// The session has no established entry on this alias (none, expired, or only held) and
-    /// the reading's reset times do not fit the alias's own windows: it may belong to the
-    /// login this process started with. Nothing is written until a new response arrives.
+    /// No entry for this session and no evidence the reading is this alias's: it may belong to
+    /// the login this process started with. Nothing is recorded or written.
     Hold,
 }
 
@@ -169,8 +176,6 @@ struct SessionSeen {
     alias: String,
     fp: String,
     at_ms: i64,
-    /// Recorded by a [`SessionGate::Hold`]: this fingerprint was seen but never filed.
-    held: bool,
 }
 
 /// Decide the session gate and, on [`SessionGate::Merge`], record `{alias, fp, at_ms}`
@@ -214,10 +219,10 @@ pub fn session_gate_at(
 /// (B124 / PM 01M9CP30). While `foreign` holds the session stays bound to its old alias:
 /// Carry, entry unchanged.
 ///
-/// `fits()`: true when this reading's reset times match the alias's own windows. A session with
-/// no established entry on the alias (no entry, or one a Hold left) whose reading does not fit
-/// gets [`SessionGate::Hold`] and a held entry; the next fingerprint on that alias is a new
-/// response and merges. A fitting reading, or a session already established, merges as before.
+/// `evidence()`: true when something says this reading is the alias's own (its reset times fit the
+/// alias's file, the process started under this login, or the lane is pinned). A session with
+/// no entry and no evidence gets [`SessionGate::Hold`]: nothing is recorded or filed, and a new
+/// fingerprint alone does not change that. A session with an entry merges as before.
 #[allow(clippy::too_many_arguments)]
 pub fn session_gate_at_with(
     dir: &Path,
@@ -227,7 +232,7 @@ pub fn session_gate_at_with(
     fp: &str,
     now_ms: i64,
     foreign: &dyn Fn(&str) -> bool,
-    fits: &dyn Fn() -> bool,
+    evidence: &dyn Fn() -> bool,
 ) -> Result<(SessionGate, Option<i64>)> {
     if !usable_session(session) || !valid_alias(alias) || !clean_fp(fp) {
         return Ok((SessionGate::Merge, None));
@@ -244,25 +249,10 @@ pub fn session_gate_at_with(
             return Ok((SessionGate::Carry, None));
         }
     }
-    let unestablished = match sessions.get(session) {
-        None => true,
-        Some(prev) => prev.held && prev.alias == alias && prev.fp == fp,
-    };
-    if unestablished && !fits() {
-        let first = sessions.get(session).map(|p| p.at_ms);
-        if first.is_none() {
-            sessions.insert(
-                session.to_string(),
-                SessionSeen {
-                    alias: alias.to_string(),
-                    fp: fp.to_string(),
-                    at_ms: now_ms,
-                    held: true,
-                },
-            );
-            prune_sessions(&mut sessions, now_ms, session);
-            write_json(dir, &name, &sessions_json(&sessions))?;
-        }
+    // No entry on this session (never filed, or expired): nothing says the reading is this
+    // alias's. Without evidence it is held, and nothing is recorded, so a new fingerprint alone
+    // never promotes it (a process that outlived a login switch keeps getting new responses).
+    if !sessions.contains_key(session) && !evidence() {
         return Ok((SessionGate::Hold, None));
     }
     let read_at = match sessions.get(session) {
@@ -273,7 +263,7 @@ pub fn session_gate_at_with(
     // same alias and fingerprint is not a change: leave `at_ms` and skip the write
     let changed = !matches!(
         sessions.get(session),
-        Some(prev) if prev.alias == alias && prev.fp == fp && !prev.held
+        Some(prev) if prev.alias == alias && prev.fp == fp
     );
     if changed {
         sessions.insert(
@@ -282,7 +272,6 @@ pub fn session_gate_at_with(
                 alias: alias.to_string(),
                 fp: fp.to_string(),
                 at_ms: now_ms,
-                held: false,
             },
         );
         prune_sessions(&mut sessions, now_ms, session);
@@ -464,11 +453,10 @@ fn sessions_json(map: &BTreeMap<String, SessionSeen>) -> Value {
         if !valid_alias(&e.alias) || !clean_fp(&e.fp) {
             continue;
         }
-        let mut o = json!({"alias": e.alias, "fp": e.fp, "at_ms": e.at_ms});
-        if e.held {
-            o["held"] = json!(true);
-        }
-        sessions.insert(k.clone(), o);
+        sessions.insert(
+            k.clone(),
+            json!({"alias": e.alias, "fp": e.fp, "at_ms": e.at_ms}),
+        );
     }
     json!({"sessions": sessions})
 }
@@ -549,11 +537,7 @@ fn parse_sessions(buf: &[u8]) -> Option<BTreeMap<String, SessionSeen>> {
             return None;
         }
         let o = item.as_object()?;
-        let held = match o.get("held") {
-            None => false,
-            Some(h) => h.as_bool()?,
-        };
-        if o.len() != 3 + usize::from(o.contains_key("held"))
+        if o.len() != 3
             || !o.contains_key("alias")
             || !o.contains_key("fp")
             || !o.contains_key("at_ms")
@@ -572,7 +556,6 @@ fn parse_sessions(buf: &[u8]) -> Option<BTreeMap<String, SessionSeen>> {
                 alias: alias.to_string(),
                 fp: fp.to_string(),
                 at_ms,
-                held,
             },
         );
     }

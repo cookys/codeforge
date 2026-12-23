@@ -62,6 +62,12 @@ pub fn run(ctx: &db::Context) -> Result<()> {
             data.seven_day_pct,
             data.seven_day_resets_at,
         );
+        data.session_started_ms = raw["transcript_path"]
+            .as_str()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .and_then(|m| m.created().ok())
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as i64);
         let (others, skip) = if pin {
             record_quota_diag(
                 &mut data,
@@ -498,6 +504,8 @@ struct StatusInput {
     /// The session gate held this reading back (see `logins::SessionGate::Hold`): it is not
     /// drawn as a percentage, the row says [`READING_UNVERIFIED`].
     reading_unverified: bool,
+    /// When this session began (its transcript file's birth); `None` when unknown.
+    session_started_ms: Option<i64>,
     five_hour_pct: Option<f64>,
     five_hour_resets_at: Option<i64>,
     seven_day_pct: Option<f64>,
@@ -587,8 +595,9 @@ fn record_quota_with(
     record_quota_diag(data, dir, acct, root, session, now_ms, pin).0
 }
 
-/// True when a stdin reading's reset time matches one of `alias`'s own windows on disk
-/// (within `SAME_WINDOW_S`); a missing snapshot or window never matches.
+/// True when every window a stdin reading carries matches `alias`'s own window on disk (within
+/// `SAME_WINDOW_S`). A window the reading lacks is no contradiction; one it carries that the file
+/// lacks or dates differently is. A reading with no window, or a missing snapshot, never fits.
 fn reading_fits(
     dir: &std::path::Path,
     alias: &str,
@@ -598,8 +607,13 @@ fn reading_fits(
     let Some(s) = read_own(dir, alias) else {
         return false;
     };
-    let near = |a: Option<i64>, w: &Option<crate::usage::quota::Window>| matches!((a, w), (Some(a), Some(w)) if (a - w.resets_at).abs() < SAME_WINDOW_S);
-    near(five_at, &s.five_hour) || near(seven_at, &s.seven_day)
+    let near = |a: i64, w: &Option<crate::usage::quota::Window>| {
+        w.as_ref()
+            .is_some_and(|w| (a - w.resets_at).abs() < SAME_WINDOW_S)
+    };
+    (five_at.is_some() || seven_at.is_some())
+        && five_at.is_none_or(|a| near(a, &s.five_hour))
+        && seven_at.is_none_or(|a| near(a, &s.seven_day))
 }
 
 /// True when a stdin reading's reset times match the `prev` account's snapshot and not the
@@ -679,12 +693,13 @@ fn record_quota_diag(
         return (read_others(dir, "", now_ms), Some(SKIP_NO_LOGIN));
     };
     // a pinned lane must not append itself to the root's login timeline
+    let mut login_since_ms: Option<i64> = None;
     if let Some(parent) = dir.parent() {
         if crate::usage::quota::is_hash8(root) && crate::usage::alias::valid_alias(&acct.alias) {
             if pin {
                 let _ = logins::pin_session(parent, root, session, &acct.alias, now_ms);
-            } else {
-                let _ = logins::observe(parent, root, &acct.alias, now_ms);
+            } else if let Ok(t) = logins::observe(parent, root, &acct.alias, now_ms) {
+                login_since_ms = t.current_since_ms(&acct.alias);
             }
         }
     }
@@ -706,11 +721,20 @@ fn record_quota_diag(
                 let reading = (data.five_hour_resets_at, data.seven_day_resets_at);
                 reading_is_foreign(dir, prev, &acct.alias, reading)
             };
+            // Evidence the reading is this account's own: a pinned lane (the account is the
+            // env's, no login to switch), every carried window dated like this account's file,
+            // or a process that began after this login took over (its transcript is newer than
+            // the login's first sighting, less a grace for the first run's own observation).
+            // A changed percentage is none: a process that outlived a switch keeps getting new
+            // responses of the old account.
             let fits = || {
-                reading_fits(
+                pin || reading_fits(
                     dir,
                     &acct.alias,
                     (data.five_hour_resets_at, data.seven_day_resets_at),
+                ) || matches!(
+                    (data.session_started_ms, login_since_ms),
+                    (Some(started), Some(since)) if started >= since - LOGIN_GRACE_MS
                 )
             };
             match logins::session_gate_at_with(
@@ -1091,6 +1115,7 @@ fn read_status_input() -> (StatusInput, serde_json::Value) {
                 reading_at_ms: None,
                 stale_for_s: None,
                 reading_unverified: false,
+                session_started_ms: None,
                 own_org: None,
                 own_pool: None,
                 cwd: v["cwd"]
@@ -1922,6 +1947,10 @@ fn stale_for_s(
 /// both must match exactly one account file. When they do not, the login org is shown
 /// with a warning mark (`cookys⚠`) if it is known; only a missing org stays unconfirmed.
 const POOL_UNCONFIRMED: &str = "池名待確認";
+
+/// How far before the login's first sighting a process may have begun and still count as begun
+/// under that login (the sighting is the new process's own first statusline run).
+const LOGIN_GRACE_MS: i64 = 120_000;
 
 /// Drawn in place of the bars while the session gate holds a reading back.
 const READING_UNVERIFIED: &str = "讀數待查";
@@ -3650,6 +3679,8 @@ mod tests {
         // a new response on the same account is merged: no skip reason
         let mut next = limits();
         next.seven_day_pct = Some(0.76);
+        // a new response alone is no evidence; a process begun under this login is
+        next.session_started_ms = Some(now_ms);
         let (_, why) = record_quota_diag(
             &mut next,
             &dir,
@@ -3679,17 +3710,22 @@ mod tests {
     // ── a process that outlives a login switch (fleet 01MAHMVW37Q0KXVBYRAZ1HJ5XE) ──
     // Raw `record_quota_diag` throughout: no seeded session entry, the real first-reading gate.
 
+    type Win = Option<(f64, i64)>;
+
     fn hold_run(
         dir: &std::path::Path,
         alias: &str,
         sess: &str,
-        pct: f64,
-        at: i64,
+        (five, seven): (Win, Win),
+        started: Option<i64>,
         now_ms: i64,
     ) -> (StatusInput, Option<&'static str>) {
         let mut d = StatusInput {
-            seven_day_pct: Some(pct),
-            seven_day_resets_at: Some(at),
+            five_hour_pct: five.map(|w| w.0),
+            five_hour_resets_at: five.map(|w| w.1),
+            seven_day_pct: seven.map(|w| w.0),
+            seven_day_resets_at: seven.map(|w| w.1),
+            session_started_ms: started,
             ..Default::default()
         };
         let (_, why) = record_quota_diag(
@@ -3705,6 +3741,10 @@ mod tests {
         (d, why)
     }
 
+    fn seven(pct: f64, at: i64) -> (Win, Win) {
+        (None, Some((pct, at)))
+    }
+
     fn file_text(dir: &std::path::Path, alias: &str) -> Option<String> {
         std::fs::read_to_string(dir.join(format!("{alias}.json"))).ok()
     }
@@ -3716,8 +3756,9 @@ mod tests {
     }
 
     /// The process started on A (7d 32 %, window T1); the login file now says B and the
-    /// session record is gone (expired). The old reading must not reach B's file, whether B
-    /// has its own record (kept byte for byte) or none (not created), and the row says 讀數待查.
+    /// session record is gone (expired). Every A response, however its percentage moves, must
+    /// stay out of B's file: B with its own record keeps it byte for byte, B with none gets no
+    /// file. The row says 讀數待查. A process begun under B's login does file (the start).
     #[test]
     fn an_expired_session_record_after_a_login_switch_files_nothing_under_the_new_account() {
         let (t1, t_b) = (Q_NOW + 86400, Q_NOW + 6 * 86400);
@@ -3726,67 +3767,115 @@ mod tests {
             let dir = base.path().join("codeforge/usage/quota");
             let now_ms = Q_NOW * 1000;
             if b_has_record {
-                // B's own window, written by its own session
-                let (_, why) = hold_run(&dir, "acct-b", "sess-y", 0.76, t_b, now_ms);
-                assert_eq!(why, Some(SKIP_UNVERIFIED));
-                let (_, why) = hold_run(&dir, "acct-b", "sess-y", 0.77, t_b, now_ms + 1_000);
+                // B's own record, written by a process begun under B's login
+                let (_, why) = hold_run(
+                    &dir,
+                    "acct-b",
+                    "sess-y",
+                    seven(0.76, t_b),
+                    Some(now_ms),
+                    now_ms,
+                );
                 assert_eq!(why, None);
             }
             let before = file_text(&dir, "acct-b");
             assert_eq!(before.is_some(), b_has_record);
-            // sess-x was on A (its record is older than MAX_AGE_MS: no entry any more); A's 32 % / T1
+            // sess-x began on A long ago (no transcript evidence); its entry expired
             let late = now_ms + crate::usage::quota::MAX_AGE_MS + 5_000;
-            let (d, why) = hold_run(&dir, "acct-b", "sess-x", 0.32, t1, late);
-            assert_eq!(why, Some(SKIP_UNVERIFIED), "b_has_record={b_has_record}");
-            assert_eq!(
-                file_text(&dir, "acct-b"),
-                before,
-                "B's file must not change"
+            let old = Some(now_ms - 86_400_000);
+            for (i, pct) in [0.32, 0.33, 0.35].into_iter().enumerate() {
+                let at = late + 1_000 * i as i64;
+                let (d, why) = hold_run(&dir, "acct-b", "sess-x", seven(pct, t1), old, at);
+                assert_eq!(why, Some(SKIP_UNVERIFIED), "b={b_has_record} i={i}");
+                assert_eq!(
+                    file_text(&dir, "acct-b"),
+                    before,
+                    "B's file must not change"
+                );
+                let line = row_of(&d);
+                assert!(line.contains(READING_UNVERIFIED), "{line:?}");
+                assert!(!line.contains("32%"), "{line:?}");
+            }
+            if b_has_record {
+                // B's own response in B's window fits B's file: filed
+                let (_, why) = hold_run(
+                    &dir,
+                    "acct-b",
+                    "sess-x",
+                    seven(0.80, t_b),
+                    old,
+                    late + 9_000,
+                );
+                assert_eq!(why, None);
+            }
+            // a new process under B's login (transcript newer than the login's first sighting)
+            let (_, why) = hold_run(
+                &dir,
+                "acct-b",
+                "sess-z",
+                seven(0.05, t_b),
+                Some(late),
+                late + 10_000,
             );
-            let line = row_of(&d);
-            assert!(line.contains(READING_UNVERIFIED), "{line:?}");
-            assert!(!line.contains("32%"), "{line:?}");
-            // the same stale reading again (idle redraw) stays held
-            let (_, why) = hold_run(&dir, "acct-b", "sess-x", 0.32, t1, late + 1_000);
-            assert_eq!(why, Some(SKIP_UNVERIFIED));
-            assert_eq!(file_text(&dir, "acct-b"), before);
-            // B's own new response (new fingerprint, B's window) is filed normally
-            let (_, why) = hold_run(&dir, "acct-b", "sess-x", 0.05, t_b, late + 2_000);
-            assert_eq!(why, None, "b_has_record={b_has_record}");
+            assert_eq!(why, None);
             let v: serde_json::Value =
                 serde_json::from_str(&file_text(&dir, "acct-b").unwrap()).unwrap();
             assert_eq!(v["seven_day"]["resets_at"], t_b);
         }
     }
 
-    /// Regression: a session whose reset time matches the account's window files as before, and
-    /// a held session whose reading later fits is filed.
+    /// Regression and the all-windows rule: a reading whose carried windows all match the
+    /// account's file is filed without evidence of a start; one matching on 5h but not on 7d is
+    /// held; a window the reading lacks is no contradiction.
     #[test]
-    fn a_reading_that_fits_the_accounts_window_is_filed_without_a_hold() {
+    fn a_reading_is_filed_only_when_every_window_it_carries_fits_the_accounts_file() {
         let base = tempfile::tempdir().unwrap();
         let dir = base.path().join("codeforge/usage/quota");
         let now_ms = Q_NOW * 1000;
-        let at = Q_NOW + 86400;
-        let _ = hold_run(&dir, "acct-a", "sess-1", 0.40, at, now_ms);
-        let _ = hold_run(&dir, "acct-a", "sess-1", 0.41, at, now_ms + 1_000);
-        // a brand-new session of the same account, same window (within SAME_WINDOW_S)
-        let (d, why) = hold_run(&dir, "acct-a", "sess-2", 0.45, at + 30, now_ms + 2_000);
+        let (f, w) = (Q_NOW + 3600, Q_NOW + 86400);
+        let old = Some(now_ms - 86_400_000);
+        let (_, why) = hold_run(
+            &dir,
+            "acct-a",
+            "sess-1",
+            (Some((0.2, f)), Some((0.4, w))),
+            Some(now_ms),
+            now_ms,
+        );
+        assert_eq!(why, None);
+        // both windows fit (within SAME_WINDOW_S)
+        let (d, why) = hold_run(
+            &dir,
+            "acct-a",
+            "sess-2",
+            (Some((0.21, f + 30)), Some((0.45, w + 30))),
+            old,
+            now_ms + 1_000,
+        );
         assert_eq!(why, None);
         assert!(!d.reading_unverified);
-        let v: serde_json::Value =
-            serde_json::from_str(&file_text(&dir, "acct-a").unwrap()).unwrap();
-        assert_eq!(v["seven_day"]["pct"], 0.45);
-        // a reset time off by a full window does not fit: held, file untouched
-        let before = file_text(&dir, "acct-a");
+        // only the 7d window carried, and it fits
         let (_, why) = hold_run(
             &dir,
             "acct-a",
             "sess-3",
-            0.99,
-            at + 5 * 86400,
+            seven(0.46, w),
+            old,
+            now_ms + 2_000,
+        );
+        assert_eq!(why, None);
+        // 5h fits, 7d is another window: held, file untouched
+        let before = file_text(&dir, "acct-a");
+        let (d, why) = hold_run(
+            &dir,
+            "acct-a",
+            "sess-4",
+            (Some((0.99, f)), Some((0.99, w + 5 * 86400))),
+            old,
             now_ms + 3_000,
         );
         assert_eq!(why, Some(SKIP_UNVERIFIED));
+        assert!(row_of(&d).contains(READING_UNVERIFIED));
         assert_eq!(file_text(&dir, "acct-a"), before);
     }
 
