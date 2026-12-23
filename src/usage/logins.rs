@@ -249,10 +249,13 @@ pub fn session_gate_at_with(
             return Ok((SessionGate::Carry, None));
         }
     }
-    // No entry on this session (never filed, or expired): nothing says the reading is this
-    // alias's. Without evidence it is held, and nothing is recorded, so a new fingerprint alone
-    // never promotes it (a process that outlived a login switch keeps getting new responses).
-    if !sessions.contains_key(session) && !evidence() {
+    // No entry on this session (never filed, or expired), or an entry bound to another alias
+    // that the Carry test above did not catch: nothing says the reading is this alias's. Without
+    // evidence it is held, the binding stays as it was and nothing is recorded, so a new
+    // fingerprint alone never promotes it (a process that outlived a login switch keeps getting
+    // new responses, a window can roll on one side only).
+    let bound_here = sessions.get(session).is_some_and(|p| p.alias == alias);
+    if !bound_here && !evidence() {
         return Ok((SessionGate::Hold, None));
     }
     let read_at = match sessions.get(session) {

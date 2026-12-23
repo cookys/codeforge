@@ -89,7 +89,7 @@ pub fn run(ctx: &db::Context) -> Result<()> {
                 false,
             )
         };
-        data.reading_unverified = skip == Some(SKIP_UNVERIFIED);
+        data.reading_unverified = skip_is_unverified(skip);
         quota_skip = skip;
         quota_dups =
             crate::usage::quota::collapse_duplicates(crate::usage::quota::read_all(&quota_dir))
@@ -595,9 +595,10 @@ fn record_quota_with(
     record_quota_diag(data, dir, acct, root, session, now_ms, pin).0
 }
 
-/// True when every window a stdin reading carries matches `alias`'s own window on disk (within
-/// `SAME_WINDOW_S`). A window the reading lacks is no contradiction; one it carries that the file
-/// lacks or dates differently is. A reading with no window, or a missing snapshot, never fits.
+/// True when a stdin reading agrees with `alias`'s file: every window it carries that the file also
+/// has is dated alike (within `SAME_WINDOW_S`), and at least one such window exists. A carried
+/// window the file has not recorded is unknown, not a contradiction; one the file dates
+/// differently is. A missing snapshot, or no window in common, never fits.
 fn reading_fits(
     dir: &std::path::Path,
     alias: &str,
@@ -607,13 +608,13 @@ fn reading_fits(
     let Some(s) = read_own(dir, alias) else {
         return false;
     };
-    let near = |a: i64, w: &Option<crate::usage::quota::Window>| {
-        w.as_ref()
-            .is_some_and(|w| (a - w.resets_at).abs() < SAME_WINDOW_S)
+    // Some(true) = same window, Some(false) = another window, None = nothing to compare
+    let cmp = |a: Option<i64>, w: &Option<crate::usage::quota::Window>| match (a, w) {
+        (Some(a), Some(w)) => Some((a - w.resets_at).abs() < SAME_WINDOW_S),
+        _ => None,
     };
-    (five_at.is_some() || seven_at.is_some())
-        && five_at.is_none_or(|a| near(a, &s.five_hour))
-        && seven_at.is_none_or(|a| near(a, &s.seven_day))
+    let (f, d) = (cmp(five_at, &s.five_hour), cmp(seven_at, &s.seven_day));
+    f != Some(false) && d != Some(false) && (f.is_some() || d.is_some())
 }
 
 /// True when a stdin reading's reset times match the `prev` account's snapshot and not the
@@ -639,6 +640,12 @@ pub const SKIP_SESSION_CARRY: &str = "session_carry_other_alias";
 pub const SKIP_UNVERIFIED: &str = "session_unverified";
 pub const SKIP_NO_ORG_ID: &str = "merge_refused_no_org_id";
 pub const SKIP_MERGE_ERROR: &str = "merge_error";
+
+/// A run that filed nothing because the reading is not known to be this login's: the row says so
+/// instead of drawing a cached bar for it (a Carry is the old account's reading, a Hold unknown).
+fn skip_is_unverified(skip: Option<&str>) -> bool {
+    matches!(skip, Some(SKIP_UNVERIFIED) | Some(SKIP_SESSION_CARRY))
+}
 
 /// Same as [`record_quota_with`], plus the reason nothing was written (see `SKIP_*`).
 fn record_quota_diag(
@@ -723,8 +730,8 @@ fn record_quota_diag(
             };
             // Evidence the reading is this account's own: a pinned lane (the account is the
             // env's, no login to switch), every carried window dated like this account's file,
-            // or a process that began after this login took over (its transcript is newer than
-            // the login's first sighting, less a grace for the first run's own observation).
+            // or a process that began after this login took over (its transcript, created at the
+            // first message, is not older than the login's first sighting: no grace).
             // A changed percentage is none: a process that outlived a switch keeps getting new
             // responses of the old account.
             let fits = || {
@@ -734,7 +741,7 @@ fn record_quota_diag(
                     (data.five_hour_resets_at, data.seven_day_resets_at),
                 ) || matches!(
                     (data.session_started_ms, login_since_ms),
-                    (Some(started), Some(since)) if started >= since - LOGIN_GRACE_MS
+                    (Some(started), Some(since)) if started >= since
                 )
             };
             match logins::session_gate_at_with(
@@ -1947,10 +1954,6 @@ fn stale_for_s(
 /// both must match exactly one account file. When they do not, the login org is shown
 /// with a warning mark (`cookys⚠`) if it is known; only a missing org stays unconfirmed.
 const POOL_UNCONFIRMED: &str = "池名待確認";
-
-/// How far before the login's first sighting a process may have begun and still count as begun
-/// under that login (the sighting is the new process's own first statusline run).
-const LOGIN_GRACE_MS: i64 = 120_000;
 
 /// Drawn in place of the bars while the session gate holds a reading back.
 const READING_UNVERIFIED: &str = "讀數待查";
@@ -3737,7 +3740,7 @@ mod tests {
             now_ms,
             false,
         );
-        d.reading_unverified = why == Some(SKIP_UNVERIFIED);
+        d.reading_unverified = skip_is_unverified(why);
         (d, why)
     }
 
@@ -3877,6 +3880,129 @@ mod tests {
         assert_eq!(why, Some(SKIP_UNVERIFIED));
         assert!(row_of(&d).contains(READING_UNVERIFIED));
         assert_eq!(file_text(&dir, "acct-a"), before);
+    }
+
+    /// An entry bound to A is not rebound to B on a new fingerprint alone: A's 5h window rolls
+    /// while its 7d is unchanged, the reading fits neither file, and without evidence it is held
+    /// with the binding and B's file untouched.
+    #[test]
+    fn a_session_bound_to_another_account_is_not_rebound_without_evidence() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("codeforge/usage/quota");
+        let now_ms = Q_NOW * 1000;
+        let (f1, f2, w_a, w_b) = (
+            Q_NOW + 3600,
+            Q_NOW + 18000,
+            Q_NOW + 86400,
+            Q_NOW + 6 * 86400,
+        );
+        let old = Some(now_ms - 86_400_000);
+        let both = |p: f64, f: i64, w: i64| (Some((p, f)), Some((p, w)));
+        let (_, why) = hold_run(
+            &dir,
+            "acct-a",
+            "sess-x",
+            both(0.3, f1, w_a),
+            Some(now_ms),
+            now_ms,
+        );
+        assert_eq!(why, None);
+        let (_, why) = hold_run(
+            &dir,
+            "acct-b",
+            "sess-y",
+            both(0.1, f2, w_b),
+            Some(now_ms + 1_000),
+            now_ms + 1_000,
+        );
+        assert_eq!(why, None);
+        let b_before = file_text(&dir, "acct-b");
+        let sessions = dir.parent().unwrap().join("sessions-1a2b3c4d.json");
+        let bound_before = std::fs::read_to_string(&sessions).unwrap();
+        assert!(bound_before.contains("acct-a"), "{bound_before}");
+        // login is B now; sess-x (still A's token) reports a new 5h window, same 7d
+        let (d, why) = hold_run(
+            &dir,
+            "acct-b",
+            "sess-x",
+            both(0.4, f2, w_a),
+            old,
+            now_ms + 5_000,
+        );
+        assert_eq!(why, Some(SKIP_UNVERIFIED));
+        assert!(row_of(&d).contains(READING_UNVERIFIED));
+        assert_eq!(file_text(&dir, "acct-b"), b_before);
+        assert_eq!(std::fs::read_to_string(&sessions).unwrap(), bound_before);
+    }
+
+    /// No grace: a process whose transcript predates the login's first sighting is held even
+    /// 30 s before the switch; a process whose first screen (no rate_limits) made the sighting
+    /// and whose transcript came with its first message is filed.
+    #[test]
+    fn only_a_transcript_not_older_than_the_logins_first_sighting_counts_as_begun_under_it() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("codeforge/usage/quota");
+        let t = Q_NOW * 1000;
+        let t_b = Q_NOW + 6 * 86400;
+        let none = (None, None);
+        // A was the login before
+        let _ = hold_run(&dir, "acct-a", "sess-x", none, None, t - 100_000);
+        // the new process's first screen sights B (no reading yet)
+        let _ = hold_run(&dir, "acct-b", "sess-n", none, None, t);
+        // the old process (transcript 30 s before the switch) answers with a response
+        let (_, why) = hold_run(
+            &dir,
+            "acct-b",
+            "sess-x",
+            seven(0.3, t_b - 86400 * 5),
+            Some(t - 30_000),
+            t + 20_000,
+        );
+        assert_eq!(why, Some(SKIP_UNVERIFIED));
+        assert!(file_text(&dir, "acct-b").is_none());
+        // the new process: transcript created by its first message after the first screen
+        let (_, why) = hold_run(
+            &dir,
+            "acct-b",
+            "sess-n",
+            seven(0.05, t_b),
+            Some(t + 5_000),
+            t + 20_000,
+        );
+        assert_eq!(why, None);
+        assert!(file_text(&dir, "acct-b").is_some());
+    }
+
+    /// A session filed under A, the login now B, the same reading redrawn: it is the old
+    /// account's, so the row says 讀數待查 instead of a cached bar.
+    #[test]
+    fn a_carried_reading_says_unverified_instead_of_drawing_a_bar() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("codeforge/usage/quota");
+        let now_ms = Q_NOW * 1000;
+        let at = Q_NOW + 86400;
+        let _ = hold_run(
+            &dir,
+            "acct-a",
+            "sess-x",
+            seven(0.32, at),
+            Some(now_ms),
+            now_ms,
+        );
+        let (d, why) = hold_run(
+            &dir,
+            "acct-b",
+            "sess-x",
+            seven(0.32, at),
+            Some(now_ms),
+            now_ms + 5_000,
+        );
+        assert_eq!(why, Some(SKIP_SESSION_CARRY));
+        assert!(d.reading_unverified);
+        let line = row_of(&d);
+        assert!(line.contains(READING_UNVERIFIED), "{line:?}");
+        assert!(!line.contains("32%"), "{line:?}");
+        assert!(file_text(&dir, "acct-b").is_none());
     }
 
     /// A quota reset keeps the window's reset time and drops the percentage. The session that calls
