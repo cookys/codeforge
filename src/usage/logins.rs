@@ -33,6 +33,14 @@ pub struct Timeline {
 }
 
 impl Timeline {
+    /// When `alias` became the current login (the last entry), or `None` when it is not the last.
+    pub fn current_since_ms(&self, alias: &str) -> Option<i64> {
+        self.entries
+            .last()
+            .filter(|e| e.alias == alias)
+            .map(|e| e.since_ms)
+    }
+
     /// The alias whose `since_ms` is the greatest one that is still `<= t_ms`.
     /// `None` when `t_ms` precedes every entry (or the timeline is empty).
     pub fn alias_at(&self, t_ms: i64) -> Option<&str> {
@@ -129,6 +137,9 @@ pub enum SessionGate {
     Carry,
     /// No entry, same alias, or a new fingerprint: merge as usual.
     Merge,
+    /// No entry for this session and no evidence the reading is this alias's: it may belong to
+    /// the login this process started with. Nothing is recorded or written.
+    Hold,
 }
 
 /// The four raw rate-limit fields (5h pct, 5h resets_at, 7d pct, 7d resets_at) in one string.
@@ -198,7 +209,17 @@ pub fn session_gate_at(
     fp: &str,
     now_ms: i64,
 ) -> Result<(SessionGate, Option<i64>)> {
-    session_gate_at_with(dir, root, session, alias, fp, now_ms, &|_| false)
+    session_gate_at_with(
+        dir,
+        root,
+        session,
+        alias,
+        fp,
+        now_ms,
+        &|_| false,
+        &|| true,
+        &|| false,
+    )
 }
 
 /// [`session_gate_at`] plus `foreign(prev_alias)`: true when this reading's windows are the
@@ -207,6 +228,13 @@ pub fn session_gate_at(
 /// has a new fingerprint, so the fingerprint test alone files them under the new alias
 /// (B124 / PM 01M9CP30). While `foreign` holds the session stays bound to its old alias:
 /// Carry, entry unchanged.
+///
+/// `evidence()`: true when something says this reading is the alias's own (its reset times fit the
+/// alias's file, the process started under this login, or the lane is pinned). A session with
+/// no entry and no evidence gets [`SessionGate::Hold`]: nothing is recorded or filed, and a new
+/// fingerprint alone does not change that. A session already bound to this alias merges unless
+/// `contradicts()` (a carried window dated differently from a live window in the alias's file).
+#[allow(clippy::too_many_arguments)]
 pub fn session_gate_at_with(
     dir: &Path,
     root: &str,
@@ -215,6 +243,8 @@ pub fn session_gate_at_with(
     fp: &str,
     now_ms: i64,
     foreign: &dyn Fn(&str) -> bool,
+    evidence: &dyn Fn() -> bool,
+    contradicts: &dyn Fn() -> bool,
 ) -> Result<(SessionGate, Option<i64>)> {
     if !usable_session(session) || !valid_alias(alias) || !clean_fp(fp) {
         return Ok((SessionGate::Merge, None));
@@ -230,6 +260,20 @@ pub fn session_gate_at_with(
         if prev.alias != alias && (prev.fp == fp || foreign(&prev.alias)) {
             return Ok((SessionGate::Carry, None));
         }
+    }
+    // No entry on this session (never filed, or expired), or an entry bound to another alias
+    // that the Carry test above did not catch: nothing says the reading is this alias's. Without
+    // evidence it is held, the binding stays as it was and nothing is recorded, so a new
+    // fingerprint alone never promotes it (a process that outlived a login switch keeps getting
+    // new responses, a window can roll on one side only).
+    let bound_here = sessions.get(session).is_some_and(|p| p.alias == alias);
+    if !bound_here && !evidence() {
+        return Ok((SessionGate::Hold, None));
+    }
+    // A session already bound here still cannot file a window that plainly disagrees with one the
+    // file knows and that has not ended (an expired or rolled window is no disagreement).
+    if bound_here && contradicts() {
+        return Ok((SessionGate::Hold, None));
     }
     let read_at = match sessions.get(session) {
         Some(prev) if prev.alias == alias && prev.fp == fp => Some(prev.at_ms.min(now_ms)),
@@ -254,6 +298,32 @@ pub fn session_gate_at_with(
         write_json(dir, &name, &sessions_json(&sessions))?;
     }
     Ok((SessionGate::Merge, read_at))
+}
+
+/// Test fixture: file an established (not held) entry for a session that has none, so a test of
+/// the merge itself does not start from the first-reading hold.
+#[cfg(test)]
+pub fn establish_session(dir: &Path, root: &str, session: &str, alias: &str, now_ms: i64) {
+    let Ok(name) = state_file("sessions", root) else {
+        return;
+    };
+    let known = match load_bytes(&dir.join(&name), SESSION_MAX_BYTES) {
+        Ok(Loaded::Data(buf)) => parse_sessions(&buf).is_some_and(|m| m.contains_key(session)),
+        _ => false,
+    };
+    if !known {
+        let _ = session_gate_at_with(
+            dir,
+            root,
+            session,
+            alias,
+            "seed",
+            now_ms,
+            &|_| false,
+            &|| true,
+            &|| false,
+        );
+    }
 }
 
 /// The pin of a token lane without an override alias. `collect` files its requests as
