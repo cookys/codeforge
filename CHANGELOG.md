@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.11] - 2026-12-24
+
+### Fixed
+- statusline:換登入後舊行程的用量不再寫到新帳號名下;沒有該帳號證據(視窗對不上、行程早於登入)就不寫並印「讀數待查」。
+
+### Changed
+- 帶入 0.0.10 之後的 tok/s 底列與池名配對修正的正式安裝版。
+
 ## [0.0.10] - 2026-12-23
 
 ### Changed
