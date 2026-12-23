@@ -209,7 +209,17 @@ pub fn session_gate_at(
     fp: &str,
     now_ms: i64,
 ) -> Result<(SessionGate, Option<i64>)> {
-    session_gate_at_with(dir, root, session, alias, fp, now_ms, &|_| false, &|| true)
+    session_gate_at_with(
+        dir,
+        root,
+        session,
+        alias,
+        fp,
+        now_ms,
+        &|_| false,
+        &|| true,
+        &|| false,
+    )
 }
 
 /// [`session_gate_at`] plus `foreign(prev_alias)`: true when this reading's windows are the
@@ -222,7 +232,8 @@ pub fn session_gate_at(
 /// `evidence()`: true when something says this reading is the alias's own (its reset times fit the
 /// alias's file, the process started under this login, or the lane is pinned). A session with
 /// no entry and no evidence gets [`SessionGate::Hold`]: nothing is recorded or filed, and a new
-/// fingerprint alone does not change that. A session with an entry merges as before.
+/// fingerprint alone does not change that. A session already bound to this alias merges unless
+/// `contradicts()` (a carried window dated differently from a live window in the alias's file).
 #[allow(clippy::too_many_arguments)]
 pub fn session_gate_at_with(
     dir: &Path,
@@ -233,6 +244,7 @@ pub fn session_gate_at_with(
     now_ms: i64,
     foreign: &dyn Fn(&str) -> bool,
     evidence: &dyn Fn() -> bool,
+    contradicts: &dyn Fn() -> bool,
 ) -> Result<(SessionGate, Option<i64>)> {
     if !usable_session(session) || !valid_alias(alias) || !clean_fp(fp) {
         return Ok((SessionGate::Merge, None));
@@ -256,6 +268,11 @@ pub fn session_gate_at_with(
     // new responses, a window can roll on one side only).
     let bound_here = sessions.get(session).is_some_and(|p| p.alias == alias);
     if !bound_here && !evidence() {
+        return Ok((SessionGate::Hold, None));
+    }
+    // A session already bound here still cannot file a window that plainly disagrees with one the
+    // file knows and that has not ended (an expired or rolled window is no disagreement).
+    if bound_here && contradicts() {
         return Ok((SessionGate::Hold, None));
     }
     let read_at = match sessions.get(session) {
@@ -304,6 +321,7 @@ pub fn establish_session(dir: &Path, root: &str, session: &str, alias: &str, now
             now_ms,
             &|_| false,
             &|| true,
+            &|| false,
         );
     }
 }

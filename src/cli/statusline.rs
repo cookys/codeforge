@@ -617,6 +617,23 @@ fn reading_fits(
     f != Some(false) && d != Some(false) && (f.is_some() || d.is_some())
 }
 
+/// True when a stdin reading carries a window that the `alias` file also has, still running at
+/// `now_s`, dated apart by `SAME_WINDOW_S` or more. A window the file has already closed is not
+/// a contradiction: the next window of a normal roll has another reset time.
+fn reading_contradicts(
+    dir: &std::path::Path,
+    alias: &str,
+    (five_at, seven_at): (Option<i64>, Option<i64>),
+    now_s: i64,
+) -> bool {
+    use crate::usage::quota::{read_own, SAME_WINDOW_S};
+    let Some(s) = read_own(dir, alias) else {
+        return false;
+    };
+    let apart = |a: Option<i64>, w: &Option<crate::usage::quota::Window>| matches!((a, w), (Some(a), Some(w)) if w.resets_at > now_s && (a - w.resets_at).abs() >= SAME_WINDOW_S);
+    apart(five_at, &s.five_hour) || apart(seven_at, &s.seven_day)
+}
+
 /// True when a stdin reading's reset times match the `prev` account's snapshot and not the
 /// `own` account's: the reading belongs to `prev`. A reset time matches within `SAME_WINDOW_S`;
 /// a missing snapshot or window never matches.
@@ -753,6 +770,14 @@ fn record_quota_diag(
                 now_ms,
                 &foreign,
                 &fits,
+                &|| {
+                    reading_contradicts(
+                        dir,
+                        &acct.alias,
+                        (data.five_hour_resets_at, data.seven_day_resets_at),
+                        now_ms / 1000,
+                    )
+                },
             ) {
                 Ok((SessionGate::Carry, _)) => true,
                 Ok((SessionGate::Hold, _)) => {
@@ -4003,6 +4028,53 @@ mod tests {
         assert!(line.contains(READING_UNVERIFIED), "{line:?}");
         assert!(!line.contains("32%"), "{line:?}");
         assert!(file_text(&dir, "acct-b").is_none());
+    }
+
+    /// A session already bound to this account still holds a reading whose live 7d window the
+    /// file dates 5 days differently; a window that has ended and rolled is filed as usual.
+    #[test]
+    fn a_bound_session_holds_a_reading_that_contradicts_a_live_window_but_files_a_normal_roll() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("codeforge/usage/quota");
+        let now_ms = Q_NOW * 1000;
+        let (f, w) = (Q_NOW + 3600, Q_NOW + 86400);
+        let both = |p: f64, f: i64, w: i64| (Some((p, f)), Some((p, w)));
+        let (_, why) = hold_run(
+            &dir,
+            "acct-a",
+            "sess-1",
+            both(0.2, f, w),
+            Some(now_ms),
+            now_ms,
+        );
+        assert_eq!(why, None);
+        // sess-1 is bound to acct-a; 5h same, 7d five days off and still live in the file
+        let before = file_text(&dir, "acct-a");
+        let (d, why) = hold_run(
+            &dir,
+            "acct-a",
+            "sess-1",
+            both(0.9, f, w + 5 * 86400),
+            None,
+            now_ms + 1_000,
+        );
+        assert_eq!(why, Some(SKIP_UNVERIFIED));
+        assert!(row_of(&d).contains(READING_UNVERIFIED));
+        assert_eq!(file_text(&dir, "acct-a"), before);
+        // the 5h window ends and rolls: the file's old window is past, the new reset time differs
+        let later = now_ms + 4_000_000;
+        let (_, why) = hold_run(
+            &dir,
+            "acct-a",
+            "sess-1",
+            both(0.05, f + 18_000, w),
+            None,
+            later,
+        );
+        assert_eq!(why, None);
+        let v: serde_json::Value =
+            serde_json::from_str(&file_text(&dir, "acct-a").unwrap()).unwrap();
+        assert_eq!(v["five_hour"]["resets_at"], f + 18_000);
     }
 
     /// A quota reset keeps the window's reset time and drops the percentage. The session that calls
