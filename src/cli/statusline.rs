@@ -83,6 +83,7 @@ pub fn run(ctx: &db::Context) -> Result<()> {
                 false,
             )
         };
+        data.reading_unverified = skip == Some(SKIP_UNVERIFIED);
         quota_skip = skip;
         quota_dups =
             crate::usage::quota::collapse_duplicates(crate::usage::quota::read_all(&quota_dir))
@@ -105,7 +106,10 @@ pub fn run(ctx: &db::Context) -> Result<()> {
             stdin_reading.3,
             tie_break_session(&session),
         );
-        data.own_pool = matched.as_ref().and_then(|s| s.org.clone());
+        data.own_pool = matched
+            .as_ref()
+            .and_then(|s| s.org.clone())
+            .filter(|_| !data.reading_unverified);
         // what the merge with this login's file left on the bars, before stdin's own values
         let disk_render = (
             data.five_hour_pct,
@@ -491,6 +495,9 @@ struct StatusInput {
     reading_at_ms: Option<i64>,
     /// Set when that reading, and the matched account's, are older than [`STALE_AFTER_S`].
     stale_for_s: Option<i64>,
+    /// The session gate held this reading back (see `logins::SessionGate::Hold`): it is not
+    /// drawn as a percentage, the row says [`READING_UNVERIFIED`].
+    reading_unverified: bool,
     five_hour_pct: Option<f64>,
     five_hour_resets_at: Option<i64>,
     seven_day_pct: Option<f64>,
@@ -570,7 +577,29 @@ fn record_quota_with(
     now_ms: i64,
     pin: bool,
 ) -> Vec<crate::usage::quota::Snapshot> {
+    // most tests are about the merge, not the first-reading hold: start from an established session
+    let resets = (data.five_hour_resets_at, data.seven_day_resets_at);
+    if let (Some(parent), Some(a)) = (dir.parent(), acct) {
+        if !reading_fits(dir, &a.alias, resets) {
+            crate::usage::logins::establish_session(parent, root, session, &a.alias, now_ms);
+        }
+    }
     record_quota_diag(data, dir, acct, root, session, now_ms, pin).0
+}
+
+/// True when a stdin reading's reset time matches one of `alias`'s own windows on disk
+/// (within `SAME_WINDOW_S`); a missing snapshot or window never matches.
+fn reading_fits(
+    dir: &std::path::Path,
+    alias: &str,
+    (five_at, seven_at): (Option<i64>, Option<i64>),
+) -> bool {
+    use crate::usage::quota::{read_own, SAME_WINDOW_S};
+    let Some(s) = read_own(dir, alias) else {
+        return false;
+    };
+    let near = |a: Option<i64>, w: &Option<crate::usage::quota::Window>| matches!((a, w), (Some(a), Some(w)) if (a - w.resets_at).abs() < SAME_WINDOW_S);
+    near(five_at, &s.five_hour) || near(seven_at, &s.seven_day)
 }
 
 /// True when a stdin reading's reset times match the `prev` account's snapshot and not the
@@ -582,14 +611,7 @@ fn reading_is_foreign(
     own: &str,
     (five_at, seven_at): (Option<i64>, Option<i64>),
 ) -> bool {
-    use crate::usage::quota::{read_own, SAME_WINDOW_S};
-    let matches = |alias: &str| {
-        let Some(s) = read_own(dir, alias) else {
-            return false;
-        };
-        let near = |a: Option<i64>, w: &Option<crate::usage::quota::Window>| matches!((a, w), (Some(a), Some(w)) if (a - w.resets_at).abs() < SAME_WINDOW_S);
-        near(five_at, &s.five_hour) || near(seven_at, &s.seven_day)
-    };
+    let matches = |alias: &str| reading_fits(dir, alias, (five_at, seven_at));
     matches(prev) && !matches(own)
 }
 
@@ -600,6 +622,7 @@ pub const SKIP_NO_RATE_LIMITS: &str = "no_rate_limits";
 pub const SKIP_NO_LOGIN: &str = "no_login";
 pub const SKIP_INVALID_ALIAS: &str = "invalid_alias";
 pub const SKIP_SESSION_CARRY: &str = "session_carry_other_alias";
+pub const SKIP_UNVERIFIED: &str = "session_unverified";
 pub const SKIP_NO_ORG_ID: &str = "merge_refused_no_org_id";
 pub const SKIP_MERGE_ERROR: &str = "merge_error";
 
@@ -670,6 +693,7 @@ fn record_quota_diag(
     let has_limits_in = data.five_hour_pct.is_some() && data.five_hour_resets_at.is_some()
         || data.seven_day_pct.is_some() && data.seven_day_resets_at.is_some();
     let mut read_at_ms: Option<i64> = None;
+    let mut held = false;
     let carried = has_limits_in
         && dir.parent().is_some_and(|parent| {
             let fp = logins::rate_fingerprint(
@@ -682,6 +706,13 @@ fn record_quota_diag(
                 let reading = (data.five_hour_resets_at, data.seven_day_resets_at);
                 reading_is_foreign(dir, prev, &acct.alias, reading)
             };
+            let fits = || {
+                reading_fits(
+                    dir,
+                    &acct.alias,
+                    (data.five_hour_resets_at, data.seven_day_resets_at),
+                )
+            };
             match logins::session_gate_at_with(
                 parent,
                 root,
@@ -690,8 +721,13 @@ fn record_quota_diag(
                 &fp,
                 now_ms,
                 &foreign,
+                &fits,
             ) {
                 Ok((SessionGate::Carry, _)) => true,
+                Ok((SessionGate::Hold, _)) => {
+                    held = true;
+                    false
+                }
                 Ok((SessionGate::Merge, at)) => {
                     read_at_ms = at;
                     false
@@ -784,7 +820,11 @@ fn record_quota_diag(
             .collect(),
     };
     let skip: Option<&'static str>;
-    if carried {
+    if held {
+        // not this process's own account, or not known to be: nothing is filed, nothing drawn
+        data.reading_at_ms = None;
+        skip = Some(SKIP_UNVERIFIED);
+    } else if carried {
         skip = Some(SKIP_SESSION_CARRY);
         apply_disk_quota(data, dir, &acct.alias, now_ms);
     } else if !has_limits {
@@ -1050,6 +1090,7 @@ fn read_status_input() -> (StatusInput, serde_json::Value) {
                 context_tokens,
                 reading_at_ms: None,
                 stale_for_s: None,
+                reading_unverified: false,
                 own_org: None,
                 own_pool: None,
                 cwd: v["cwd"]
@@ -1882,6 +1923,8 @@ fn stale_for_s(
 /// with a warning mark (`cookys⚠`) if it is known; only a missing org stays unconfirmed.
 const POOL_UNCONFIRMED: &str = "池名待確認";
 
+/// Drawn in place of the bars while the session gate holds a reading back.
+const READING_UNVERIFIED: &str = "讀數待查";
 const NO_PCT_SOURCE: &str = "無百分比來源";
 
 /// The sanitized session id as a pool tie-breaker; an empty raw id sanitizes to "unknown",
@@ -1967,11 +2010,16 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
     if let Some(age) = data.stale_for_s {
         usage_parts.push(tc(&format!("讀數過期 {}前", fmt_age(age)), REMAIN));
     }
+    if data.reading_unverified {
+        usage_parts.push(tc(READING_UNVERIFIED, REMAIN));
+    }
     for (label, pct, at) in [
         ("5h", data.five_hour_pct, data.five_hour_resets_at),
         ("7d", data.seven_day_pct, data.seven_day_resets_at),
     ] {
-        let Some(pct) = pct else { continue };
+        let Some(pct) = pct.filter(|_| !data.reading_unverified) else {
+            continue;
+        };
         if data.stale_for_s.is_some() {
             usage_parts.push(usage_stale(label, pct, at, now_s, contract));
         } else {
@@ -3587,7 +3635,7 @@ mod tests {
         let (_, why) =
             record_quota_diag(&mut limits(), &dir, None, "1a2b3c4d", "s1", now_ms, false);
         assert_eq!(why, Some(SKIP_NO_LOGIN));
-        // a reading is merged: no skip reason
+        // the first reading of a session with no file to match is held, not filed
         let (_, why) = record_quota_diag(
             &mut limits(),
             &dir,
@@ -3597,12 +3645,26 @@ mod tests {
             now_ms,
             false,
         );
+        assert_eq!(why, Some(SKIP_UNVERIFIED));
+        assert!(!dir.join("acct-a.json").exists());
+        // a new response on the same account is merged: no skip reason
+        let mut next = limits();
+        next.seven_day_pct = Some(0.76);
+        let (_, why) = record_quota_diag(
+            &mut next,
+            &dir,
+            Some(&a),
+            "1a2b3c4d",
+            "s2",
+            now_ms + 500,
+            false,
+        );
         assert_eq!(why, None);
         assert!(dir.join("acct-a.json").exists());
         // same session, same reading, now under another alias: the pre-switch carry-over
         let b = ident("acct-b", None);
         let (_, why) = record_quota_diag(
-            &mut limits(),
+            &mut next,
             &dir,
             Some(&b),
             "1a2b3c4d",
@@ -3612,6 +3674,120 @@ mod tests {
         );
         assert_eq!(why, Some(SKIP_SESSION_CARRY));
         assert!(!dir.join("acct-b.json").exists());
+    }
+
+    // ── a process that outlives a login switch (fleet 01MAHMVW37Q0KXVBYRAZ1HJ5XE) ──
+    // Raw `record_quota_diag` throughout: no seeded session entry, the real first-reading gate.
+
+    fn hold_run(
+        dir: &std::path::Path,
+        alias: &str,
+        sess: &str,
+        pct: f64,
+        at: i64,
+        now_ms: i64,
+    ) -> (StatusInput, Option<&'static str>) {
+        let mut d = StatusInput {
+            seven_day_pct: Some(pct),
+            seven_day_resets_at: Some(at),
+            ..Default::default()
+        };
+        let (_, why) = record_quota_diag(
+            &mut d,
+            dir,
+            Some(&ident(alias, None)),
+            "1a2b3c4d",
+            sess,
+            now_ms,
+            false,
+        );
+        d.reading_unverified = why == Some(SKIP_UNVERIFIED);
+        (d, why)
+    }
+
+    fn file_text(dir: &std::path::Path, alias: &str) -> Option<String> {
+        std::fs::read_to_string(dir.join(format!("{alias}.json"))).ok()
+    }
+
+    fn row_of(d: &StatusInput) -> String {
+        let mut out = Vec::new();
+        render_line(&mut out, d, 120).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    /// The process started on A (7d 32 %, window T1); the login file now says B and the
+    /// session record is gone (expired). The old reading must not reach B's file, whether B
+    /// has its own record (kept byte for byte) or none (not created), and the row says 讀數待查.
+    #[test]
+    fn an_expired_session_record_after_a_login_switch_files_nothing_under_the_new_account() {
+        let (t1, t_b) = (Q_NOW + 86400, Q_NOW + 6 * 86400);
+        for b_has_record in [true, false] {
+            let base = tempfile::tempdir().unwrap();
+            let dir = base.path().join("codeforge/usage/quota");
+            let now_ms = Q_NOW * 1000;
+            if b_has_record {
+                // B's own window, written by its own session
+                let (_, why) = hold_run(&dir, "acct-b", "sess-y", 0.76, t_b, now_ms);
+                assert_eq!(why, Some(SKIP_UNVERIFIED));
+                let (_, why) = hold_run(&dir, "acct-b", "sess-y", 0.77, t_b, now_ms + 1_000);
+                assert_eq!(why, None);
+            }
+            let before = file_text(&dir, "acct-b");
+            assert_eq!(before.is_some(), b_has_record);
+            // sess-x was on A (its record is older than MAX_AGE_MS: no entry any more); A's 32 % / T1
+            let late = now_ms + crate::usage::quota::MAX_AGE_MS + 5_000;
+            let (d, why) = hold_run(&dir, "acct-b", "sess-x", 0.32, t1, late);
+            assert_eq!(why, Some(SKIP_UNVERIFIED), "b_has_record={b_has_record}");
+            assert_eq!(
+                file_text(&dir, "acct-b"),
+                before,
+                "B's file must not change"
+            );
+            let line = row_of(&d);
+            assert!(line.contains(READING_UNVERIFIED), "{line:?}");
+            assert!(!line.contains("32%"), "{line:?}");
+            // the same stale reading again (idle redraw) stays held
+            let (_, why) = hold_run(&dir, "acct-b", "sess-x", 0.32, t1, late + 1_000);
+            assert_eq!(why, Some(SKIP_UNVERIFIED));
+            assert_eq!(file_text(&dir, "acct-b"), before);
+            // B's own new response (new fingerprint, B's window) is filed normally
+            let (_, why) = hold_run(&dir, "acct-b", "sess-x", 0.05, t_b, late + 2_000);
+            assert_eq!(why, None, "b_has_record={b_has_record}");
+            let v: serde_json::Value =
+                serde_json::from_str(&file_text(&dir, "acct-b").unwrap()).unwrap();
+            assert_eq!(v["seven_day"]["resets_at"], t_b);
+        }
+    }
+
+    /// Regression: a session whose reset time matches the account's window files as before, and
+    /// a held session whose reading later fits is filed.
+    #[test]
+    fn a_reading_that_fits_the_accounts_window_is_filed_without_a_hold() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("codeforge/usage/quota");
+        let now_ms = Q_NOW * 1000;
+        let at = Q_NOW + 86400;
+        let _ = hold_run(&dir, "acct-a", "sess-1", 0.40, at, now_ms);
+        let _ = hold_run(&dir, "acct-a", "sess-1", 0.41, at, now_ms + 1_000);
+        // a brand-new session of the same account, same window (within SAME_WINDOW_S)
+        let (d, why) = hold_run(&dir, "acct-a", "sess-2", 0.45, at + 30, now_ms + 2_000);
+        assert_eq!(why, None);
+        assert!(!d.reading_unverified);
+        let v: serde_json::Value =
+            serde_json::from_str(&file_text(&dir, "acct-a").unwrap()).unwrap();
+        assert_eq!(v["seven_day"]["pct"], 0.45);
+        // a reset time off by a full window does not fit: held, file untouched
+        let before = file_text(&dir, "acct-a");
+        let (_, why) = hold_run(
+            &dir,
+            "acct-a",
+            "sess-3",
+            0.99,
+            at + 5 * 86400,
+            now_ms + 3_000,
+        );
+        assert_eq!(why, Some(SKIP_UNVERIFIED));
+        assert_eq!(file_text(&dir, "acct-a"), before);
     }
 
     /// A quota reset keeps the window's reset time and drops the percentage. The session that calls

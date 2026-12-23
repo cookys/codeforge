@@ -129,6 +129,10 @@ pub enum SessionGate {
     Carry,
     /// No entry, same alias, or a new fingerprint: merge as usual.
     Merge,
+    /// The session has no established entry on this alias (none, expired, or only held) and
+    /// the reading's reset times do not fit the alias's own windows: it may belong to the
+    /// login this process started with. Nothing is written until a new response arrives.
+    Hold,
 }
 
 /// The four raw rate-limit fields (5h pct, 5h resets_at, 7d pct, 7d resets_at) in one string.
@@ -165,6 +169,8 @@ struct SessionSeen {
     alias: String,
     fp: String,
     at_ms: i64,
+    /// Recorded by a [`SessionGate::Hold`]: this fingerprint was seen but never filed.
+    held: bool,
 }
 
 /// Decide the session gate and, on [`SessionGate::Merge`], record `{alias, fp, at_ms}`
@@ -198,7 +204,7 @@ pub fn session_gate_at(
     fp: &str,
     now_ms: i64,
 ) -> Result<(SessionGate, Option<i64>)> {
-    session_gate_at_with(dir, root, session, alias, fp, now_ms, &|_| false)
+    session_gate_at_with(dir, root, session, alias, fp, now_ms, &|_| false, &|| true)
 }
 
 /// [`session_gate_at`] plus `foreign(prev_alias)`: true when this reading's windows are the
@@ -207,6 +213,12 @@ pub fn session_gate_at(
 /// has a new fingerprint, so the fingerprint test alone files them under the new alias
 /// (B124 / PM 01M9CP30). While `foreign` holds the session stays bound to its old alias:
 /// Carry, entry unchanged.
+///
+/// `fits()`: true when this reading's reset times match the alias's own windows. A session with
+/// no established entry on the alias (no entry, or one a Hold left) whose reading does not fit
+/// gets [`SessionGate::Hold`] and a held entry; the next fingerprint on that alias is a new
+/// response and merges. A fitting reading, or a session already established, merges as before.
+#[allow(clippy::too_many_arguments)]
 pub fn session_gate_at_with(
     dir: &Path,
     root: &str,
@@ -215,6 +227,7 @@ pub fn session_gate_at_with(
     fp: &str,
     now_ms: i64,
     foreign: &dyn Fn(&str) -> bool,
+    fits: &dyn Fn() -> bool,
 ) -> Result<(SessionGate, Option<i64>)> {
     if !usable_session(session) || !valid_alias(alias) || !clean_fp(fp) {
         return Ok((SessionGate::Merge, None));
@@ -231,6 +244,27 @@ pub fn session_gate_at_with(
             return Ok((SessionGate::Carry, None));
         }
     }
+    let unestablished = match sessions.get(session) {
+        None => true,
+        Some(prev) => prev.held && prev.alias == alias && prev.fp == fp,
+    };
+    if unestablished && !fits() {
+        let first = sessions.get(session).map(|p| p.at_ms);
+        if first.is_none() {
+            sessions.insert(
+                session.to_string(),
+                SessionSeen {
+                    alias: alias.to_string(),
+                    fp: fp.to_string(),
+                    at_ms: now_ms,
+                    held: true,
+                },
+            );
+            prune_sessions(&mut sessions, now_ms, session);
+            write_json(dir, &name, &sessions_json(&sessions))?;
+        }
+        return Ok((SessionGate::Hold, None));
+    }
     let read_at = match sessions.get(session) {
         Some(prev) if prev.alias == alias && prev.fp == fp => Some(prev.at_ms.min(now_ms)),
         Some(_) => Some(now_ms),
@@ -239,7 +273,7 @@ pub fn session_gate_at_with(
     // same alias and fingerprint is not a change: leave `at_ms` and skip the write
     let changed = !matches!(
         sessions.get(session),
-        Some(prev) if prev.alias == alias && prev.fp == fp
+        Some(prev) if prev.alias == alias && prev.fp == fp && !prev.held
     );
     if changed {
         sessions.insert(
@@ -248,12 +282,38 @@ pub fn session_gate_at_with(
                 alias: alias.to_string(),
                 fp: fp.to_string(),
                 at_ms: now_ms,
+                held: false,
             },
         );
         prune_sessions(&mut sessions, now_ms, session);
         write_json(dir, &name, &sessions_json(&sessions))?;
     }
     Ok((SessionGate::Merge, read_at))
+}
+
+/// Test fixture: file an established (not held) entry for a session that has none, so a test of
+/// the merge itself does not start from the first-reading hold.
+#[cfg(test)]
+pub fn establish_session(dir: &Path, root: &str, session: &str, alias: &str, now_ms: i64) {
+    let Ok(name) = state_file("sessions", root) else {
+        return;
+    };
+    let known = match load_bytes(&dir.join(&name), SESSION_MAX_BYTES) {
+        Ok(Loaded::Data(buf)) => parse_sessions(&buf).is_some_and(|m| m.contains_key(session)),
+        _ => false,
+    };
+    if !known {
+        let _ = session_gate_at_with(
+            dir,
+            root,
+            session,
+            alias,
+            "seed",
+            now_ms,
+            &|_| false,
+            &|| true,
+        );
+    }
 }
 
 /// The pin of a token lane without an override alias. `collect` files its requests as
@@ -404,10 +464,11 @@ fn sessions_json(map: &BTreeMap<String, SessionSeen>) -> Value {
         if !valid_alias(&e.alias) || !clean_fp(&e.fp) {
             continue;
         }
-        sessions.insert(
-            k.clone(),
-            json!({"alias": e.alias, "fp": e.fp, "at_ms": e.at_ms}),
-        );
+        let mut o = json!({"alias": e.alias, "fp": e.fp, "at_ms": e.at_ms});
+        if e.held {
+            o["held"] = json!(true);
+        }
+        sessions.insert(k.clone(), o);
     }
     json!({"sessions": sessions})
 }
@@ -488,7 +549,11 @@ fn parse_sessions(buf: &[u8]) -> Option<BTreeMap<String, SessionSeen>> {
             return None;
         }
         let o = item.as_object()?;
-        if o.len() != 3
+        let held = match o.get("held") {
+            None => false,
+            Some(h) => h.as_bool()?,
+        };
+        if o.len() != 3 + usize::from(o.contains_key("held"))
             || !o.contains_key("alias")
             || !o.contains_key("fp")
             || !o.contains_key("at_ms")
@@ -507,6 +572,7 @@ fn parse_sessions(buf: &[u8]) -> Option<BTreeMap<String, SessionSeen>> {
                 alias: alias.to_string(),
                 fp: fp.to_string(),
                 at_ms,
+                held,
             },
         );
     }
