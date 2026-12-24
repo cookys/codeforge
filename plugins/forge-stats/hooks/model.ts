@@ -261,8 +261,41 @@ export function rgbHex(rgb: readonly number[]): string | null {
 }
 
 // ---- the fleet summary (PM G33; TUI guideline §2.2) ----
-// autopilot's live mod publishes `autopilot.fleet` (its fleet.ts FleetSummary, `v: 1`) in `$.state`; this mod only reads it. Anything else (no autopilot, another `v`,
-// a wrong shape) is no summary: the fleet part is not drawn.
+// autopilot atomically writes `${AUTOPILOT_HOME:-~/.autopilot}/state/fleet.json` (schema "autopilot.fleet/1": its fleet.ts FleetSummary, `v: 1`, plus `schema`); this mod only
+// reads that file, never the old `autopilot.fleet` atom. Anything else (no file, unreadable, bad JSON, another schema or `v`, a wrong shape) is no summary: the fleet part is not drawn.
+export const FLEET_SCHEMA = 'autopilot.fleet/1'
+export const FLEET_FILE_MAX_BYTES = 256 * 1024
+/** `<AUTOPILOT_HOME or ~/.autopilot>/state/fleet.json`; null when neither is known. */
+export function fleetSummaryFilePath(env: { AUTOPILOT_HOME?: string; HOME?: string }): string | null {
+  const root = env.AUTOPILOT_HOME ? env.AUTOPILOT_HOME : env.HOME ? env.HOME.replace(/\/+$/, '') + '/.autopilot' : null
+  return root === null ? null : root.replace(/\/+$/, '') + '/state/fleet.json'
+}
+/** The file's text as a summary: null for no text, bad JSON, a missing or other `schema`, or a body `parseFleet` refuses. */
+export function parseFleetFile(text: string | null): FleetSummary | null {
+  if (text === null) return null
+  let doc: unknown
+  try {
+    doc = JSON.parse(text)
+  } catch {
+    return null
+  }
+  if (typeof doc !== 'object' || doc === null || (doc as Record<string, unknown>).schema !== FLEET_SCHEMA) return null
+  return parseFleet(doc)
+}
+/** Read and parse the file; a missing, linked, oversized or unreadable file is no summary. */
+export async function readFleetFile(
+  fs: { stat: (p: string) => Promise<{ isLink: boolean; kind: string; size: number } | undefined>; read: (p: string) => Promise<unknown> },
+  path: string,
+): Promise<FleetSummary | null> {
+  try {
+    const st = await fs.stat(path)
+    if (st === undefined || st.isLink || st.kind !== 'file' || st.size > FLEET_FILE_MAX_BYTES) return null
+    const text = await fs.read(path)
+    return typeof text === 'string' ? parseFleetFile(text) : null
+  } catch {
+    return null
+  }
+}
 export type FleetCounts = { needYou: number; failed: number; stuck: number; running: number; waiting: number }
 export type FleetSummary = { v: 1; fetchedMs: number | null; error: string | null; totals: FleetCounts }
 const COUNT_KEYS = ['needYou', 'failed', 'stuck', 'running', 'waiting'] as const
