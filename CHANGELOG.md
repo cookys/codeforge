@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.12] - 2026-12-24
+
+### Fixed
+- usage:帳號設定目錄本身是連結時仍收得到用量;來源收到 0 列時印一行來源與原因。
+- statusline:池名對到唯一帳號檔但沒有組織名時,用帳號編號查本機對照表(`CODEFORGE_POOL_ALIAS_FILE`),查不到就印帳號編號,不再印「池名待確認」。
+
 ## [0.0.11] - 2026-12-24
 
 ### Fixed
