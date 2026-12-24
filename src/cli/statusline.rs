@@ -114,8 +114,13 @@ pub fn run(ctx: &db::Context) -> Result<()> {
         );
         data.own_pool = matched
             .as_ref()
-            .and_then(|s| s.org.clone())
+            .map(|s| {
+                s.org
+                    .clone()
+                    .unwrap_or_else(|| pool_label_for_alias(&s.alias))
+            })
             .filter(|_| !data.reading_unverified);
+        data.own_alias_label = acct.as_ref().map(|a| pool_label_for_alias(&a.alias));
         // what the merge with this login's file left on the bars, before stdin's own values
         let disk_render = (
             data.five_hour_pct,
@@ -527,6 +532,9 @@ struct StatusInput {
     /// The org of the one account file whose two windows match this session's stdin reset
     /// times (`quota::matched_account`); `None` = not confirmed.
     own_pool: Option<String>,
+    /// Pool label for an account that names no org: the name the local alias table gives its
+    /// alias, else the alias itself. Last resort before "not confirmed".
+    own_alias_label: Option<String>,
 }
 
 // ─── G36 per-account quota (doc/plans/2026-11-03-usage-collector.md §2–3) ─────
@@ -1150,6 +1158,7 @@ fn read_status_input() -> (StatusInput, serde_json::Value) {
                 session_started_ms: None,
                 own_org: None,
                 own_pool: None,
+                own_alias_label: None,
                 cwd: v["cwd"]
                     .as_str()
                     .or_else(|| v["workspace"]["current_dir"].as_str())
@@ -2007,9 +2016,36 @@ fn own_pool_label(data: &StatusInput) -> std::borrow::Cow<'_, str> {
         std::borrow::Cow::Borrowed(pool)
     } else if let Some(org) = data.own_org.as_deref() {
         std::borrow::Cow::Owned(format!("{org}⚠"))
+    } else if let Some(label) = data.own_alias_label.as_deref() {
+        std::borrow::Cow::Borrowed(label)
     } else {
         std::borrow::Cow::Borrowed(POOL_UNCONFIRMED)
     }
+}
+
+/// Env var naming the local pool alias table (TSV: pool name, token file, account alias).
+const POOL_ALIAS_ENV: &str = "CODEFORGE_POOL_ALIAS_FILE";
+
+/// The pool name the local alias table gives `alias` (third column), `None` when the table is
+/// unset, missing, unreadable or has no such row. Only columns 1 and 3 are used; column 2 (a
+/// token file path) is never opened. Lines starting with `#` and blank lines are skipped.
+fn pool_name_from_table(text: &str, alias: &str) -> Option<String> {
+    text.lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+        .find_map(|l| {
+            let mut c = l.split('\t');
+            let (name, _path, acct) = (c.next()?, c.next()?, c.next()?);
+            (acct.trim() == alias && !name.trim().is_empty()).then(|| name.trim().to_string())
+        })
+}
+
+/// Table name for `alias`, or the alias itself; never fails and never blocks.
+fn pool_label_for_alias(alias: &str) -> String {
+    std::env::var(POOL_ALIAS_ENV)
+        .ok()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| pool_name_from_table(&t, alias))
+        .unwrap_or_else(|| alias.to_string())
 }
 
 fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Result<()> {
@@ -2692,6 +2728,37 @@ mod tests {
     }
 
     #[test]
+    fn pool_alias_table_maps_alias_to_name_and_ignores_the_path_column() {
+        let t = "# pool\ttoken\talias\n\npool-x\t/nonexistent/tok\tacct-00000001\npool-y\t/nope\tacct-00000002\n";
+        assert_eq!(
+            pool_name_from_table(t, "acct-00000001").as_deref(),
+            Some("pool-x")
+        );
+        assert_eq!(pool_name_from_table(t, "acct-00000003"), None);
+        assert_eq!(
+            pool_name_from_table("#pool-z\t/p\tacct-00000009\n", "acct-00000009"),
+            None
+        );
+    }
+
+    #[test]
+    fn pool_label_for_alias_uses_table_else_alias_and_survives_a_missing_file() {
+        // the only test touching the env var; sequential inside one test
+        let dir = std::env::temp_dir().join(format!("cf-pool-alias-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("t.tsv");
+        std::fs::write(&f, "pool-x\t/nonexistent\tacct-00000001\n").unwrap();
+        std::env::set_var(POOL_ALIAS_ENV, &f);
+        assert_eq!(pool_label_for_alias("acct-00000001"), "pool-x");
+        assert_eq!(pool_label_for_alias("acct-00000002"), "acct-00000002");
+        std::env::set_var(POOL_ALIAS_ENV, dir.join("missing.tsv"));
+        assert_eq!(pool_label_for_alias("acct-00000001"), "acct-00000001");
+        std::env::remove_var(POOL_ALIAS_ENV);
+        assert_eq!(pool_label_for_alias("acct-00000001"), "acct-00000001");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn own_bars_name_the_pool_the_reset_times_matched_not_the_login_files() {
         // PM 01M9DHV1PE rule A: login file says cookys, the reset times matched personal
         let data = StatusInput {
@@ -2739,6 +2806,11 @@ mod tests {
         data.own_pool = None;
         let line = &compact_lines(&data, 200)[0];
         assert!(line.contains(POOL_UNCONFIRMED), "{line:?}");
+        data.own_alias_label = Some("acct-00000001".into());
+        let line = &compact_lines(&data, 200)[0];
+        assert!(line.contains("acct-00000001"), "{line:?}");
+        assert!(!line.contains(POOL_UNCONFIRMED), "{line:?}");
+        data.own_alias_label = None;
         data.own_org = Some("cookys".into());
         data.own_pool = Some("personal".into());
         let line = &compact_lines(&data, 200)[0];
