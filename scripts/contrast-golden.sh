@@ -22,7 +22,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 AUTOPILOT_CHECKOUT="${AUTOPILOT_CHECKOUT:-${HOME}/projects/autopilot}"
-CODEFORGE_BIN="${CODEFORGE_BIN:-${REPO_ROOT}/target/debug/codeforge}"
+CODEFORGE_BIN="${CODEFORGE_BIN:-${CARGO_TARGET_DIR:-${REPO_ROOT}/target}/debug/codeforge}"
 OUT_DIR="${GOLDEN_OUT:-}"
 THEME="both"
 DETERMINISM=0

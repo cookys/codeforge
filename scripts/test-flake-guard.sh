@@ -13,14 +13,14 @@
 # A clean first run leaves no log behind.
 #
 # Env:
-#   FLAKE_LOG   where flakes are recorded (default: target/flaky-tests.log)
+#   FLAKE_LOG   where flakes are recorded (default: ${CARGO_TARGET_DIR:-target}/flaky-tests.log)
 set -uo pipefail
 
 cd "$(dirname "$0")/.."
 
 cmd=("$@")
 [ "${#cmd[@]}" -eq 0 ] && cmd=(cargo)
-log="${FLAKE_LOG:-target/flaky-tests.log}"
+log="${FLAKE_LOG:-${CARGO_TARGET_DIR:-target}/flaky-tests.log}"
 dir="$(dirname "$log")"
 stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 head_sha="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"

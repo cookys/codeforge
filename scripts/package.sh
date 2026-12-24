@@ -5,7 +5,7 @@
 #                        [--cross] [--max-glibc <x.y>]
 #
 # --cross        build with `cross` in a container (old glibc, other architectures), into its own
-#                target dir (target/cross) so a native build of the same triple is never packed.
+#                target dir (<target dir>/cross) so a native build of the same triple is never packed.
 # --max-glibc    refuse a binary that needs a newer glibc than <x.y> (readelf's GLIBC_ versions).
 #
 # Produces, in <out> (default: dist):
@@ -53,7 +53,7 @@ tool=cargo
 target_dir="${CARGO_TARGET_DIR:-target}"
 if [ "$use_cross" = 1 ]; then
   tool=cross
-  target_dir="target/cross"
+  target_dir="${CARGO_TARGET_DIR:-target}/cross"
   export CARGO_TARGET_DIR="$target_dir"
   if [ -z "${CROSS_CONTAINER_ENGINE:-}" ] && ! command -v docker >/dev/null 2>&1; then
     export CROSS_CONTAINER_ENGINE=podman
