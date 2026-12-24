@@ -24,7 +24,7 @@ set -euo pipefail
 
 BASE_URL="${MNEMOS_INGEST_URL:-http://127.0.0.1:8845}"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BIN="${CODEFORGE_BIN:-$REPO_ROOT/target/debug/codeforge}"
+BIN="${CODEFORGE_BIN:-${CARGO_TARGET_DIR:-$REPO_ROOT/target}/debug/codeforge}"
 
 pass() { printf '  \033[32m✓\033[0m %s\n' "$*"; }
 fail() { printf '  \033[31m✗ FAIL:\033[0m %s\n' "$*" >&2; exit 1; }

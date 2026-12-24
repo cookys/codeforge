@@ -2,7 +2,7 @@
 # The merge gate. There is no hosted CI (PM G38 retired .github/workflows after v0.0.9).
 #
 # Runs, in order: pinned fmt check → clippy -D warnings → cargo test (through the flake guard:
-# a failed test is rerun once; one that then passes is recorded in target/flaky-tests.log and
+# a failed test is rerun once; one that then passes is recorded in $CARGO_TARGET_DIR/flaky-tests.log and
 # named on stderr, never hidden) → forge-stats plugin tests (when claude is on PATH)
 # → cjk-safe → doc-drift → cargo deny (licenses) → shellcheck
 # install.sh and the checkout guard → checkout-guard test → release smoke (the x86_64-unknown-linux-gnu tarball built with the MSRV toolchain
@@ -30,9 +30,17 @@ unset $(git rev-parse --local-env-vars)
 
 cd "$(dirname "$0")/.."
 
-# Each clone/worktree builds into its own target/: with a host-wide shared target dir, a test binary
+# Each clone/worktree builds into its own target dir: with a host-wide shared target dir, a test binary
 # keeps the CARGO_MANIFEST_DIR of a removed worktree and reads fixtures from it (2026-12-04).
-export CARGO_TARGET_DIR="$PWD/target"
+# Default: <clone>/target. CODEFORGE_TARGET_ROOT=<dir> moves the output out of the repo (small root
+# disk): <dir>/<first 12 hex of sha256 of this clone's `pwd -P`>, still one dir per clone/worktree.
+if [ -n "${CODEFORGE_TARGET_ROOT:-}" ]; then
+  CARGO_TARGET_DIR="$CODEFORGE_TARGET_ROOT/$(pwd -P | sha256sum | cut -c1-12)"
+  mkdir -p "$CARGO_TARGET_DIR"
+else
+  CARGO_TARGET_DIR="$PWD/target"
+fi
+export CARGO_TARGET_DIR
 
 WITH_WSL=1
 for arg in "$@"; do
