@@ -116,6 +116,7 @@ fn name_of(p: &Path) -> &str {
 
 /// The transcript files of a root, exactly the plan's globs; no symlinked dir is entered and
 /// no symlinked or special file is taken.
+#[cfg(test)]
 pub fn sources(root: &Root) -> Vec<PathBuf> {
     sources_diag(root).0
 }

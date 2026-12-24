@@ -2395,7 +2395,7 @@ fn collect_empty_source_names_source_and_reason() {
     let cfg = e._tmp.path().join("cfg2");
     std::fs::create_dir_all(&cfg).unwrap();
     symlink(other.join("actual"), cfg.join("projects")).unwrap();
-    let rs = roots(&[cfg.clone()], None);
+    let rs = roots(std::slice::from_ref(&cfg), None);
     let (files, note) = sources_diag(&rs[0]);
     assert!(files.is_empty());
     let note = note.unwrap();
