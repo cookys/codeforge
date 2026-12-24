@@ -85,9 +85,16 @@ fn real_dir(p: &Path) -> bool {
 /// parent (`/home -> /usr/home`) must keep collecting.
 pub fn real_dir_chain(p: &Path) -> bool {
     let mut prefix = PathBuf::new();
-    p.components().all(|part| {
+    let n = p.components().count();
+    p.components().enumerate().all(|(i, part)| {
         prefix.push(part);
-        real_dir(&prefix)
+        // the config dir itself may be a link to a directory (one level only; roots() then
+        // canonicalizes it, so everything inside is still walked without following links)
+        if i + 1 == n {
+            std::fs::metadata(&prefix).is_ok_and(|m| m.is_dir())
+        } else {
+            real_dir(&prefix)
+        }
     })
 }
 
@@ -110,6 +117,45 @@ fn name_of(p: &Path) -> &str {
 /// The transcript files of a root, exactly the plan's globs; no symlinked dir is entered and
 /// no symlinked or special file is taken.
 pub fn sources(root: &Root) -> Vec<PathBuf> {
+    sources_diag(root).0
+}
+
+/// [`sources`] plus, when it finds no file, one line saying which source and why.
+pub fn sources_diag(root: &Root) -> (Vec<PathBuf>, Option<String>) {
+    let out = sources_inner(root);
+    let note = out.is_empty().then(|| empty_reason(root));
+    (out, note)
+}
+
+fn empty_reason(root: &Root) -> String {
+    let (label, base) = match root.kind {
+        Kind::Claude => ("Claude", root.dir.join("projects")),
+        Kind::Codex => ("Codex", root.dir.join("sessions")),
+    };
+    let why = match std::fs::symlink_metadata(&base) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => "目錄不存在".to_string(),
+        Err(e) => format!("讀不到（{e}）"),
+        Ok(m) if m.file_type().is_symlink() => "是連結，不跟".to_string(),
+        Ok(m) if !m.file_type().is_dir() => "不是目錄".to_string(),
+        Ok(_) => match std::fs::read_dir(&base) {
+            Err(e) => format!("讀不到（{e}）"),
+            Ok(it) => {
+                let links = it
+                    .filter_map(|e| e.ok())
+                    .filter(|e| e.file_type().is_ok_and(|t| t.is_symlink()))
+                    .count();
+                if links > 0 {
+                    format!("沒有轉錄檔（其中 {links} 個子項是連結，不跟）")
+                } else {
+                    "沒有轉錄檔".to_string()
+                }
+            }
+        },
+    };
+    format!("{label} 來源「{}」收到 0 列：{why}", base.display())
+}
+
+fn sources_inner(root: &Root) -> Vec<PathBuf> {
     let mut out = Vec::new();
     match root.kind {
         Kind::Claude => {
@@ -972,6 +1018,8 @@ pub fn root_alias(
 pub struct Report {
     pub files: usize,
     pub skipped: usize,
+    /// One line per source that yielded nothing (shown unless `--quiet`).
+    pub notes: Vec<String>,
 }
 
 /// Collect every root. A file that fails is skipped (its transaction rolls back) and the
@@ -1017,7 +1065,9 @@ pub fn collect_with_logins(
         } else {
             None
         };
-        for path in sources(root) {
+        let (paths, note) = sources_diag(root);
+        rep.notes.extend(note);
+        for path in paths {
             match collect_file(
                 conn,
                 &path,

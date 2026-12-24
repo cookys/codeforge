@@ -919,15 +919,11 @@ fn collect_dirs_symlink_roots_and_projects_are_skipped() {
     ));
     std::fs::remove_dir_all(&e.cfg).unwrap();
     symlink(&other, &e.cfg).unwrap();
-    let stderr = assert_collect_ok(collect_cli(&e, &[], None));
-    assert!(stderr.contains("讀了 0 個轉錄檔"), "{stderr}");
-    let (conn, _) = store::open(&store::usage_dir(&e.data)).unwrap();
-    assert_eq!(remembered_claude_dirs(&conn).unwrap(), vec![e.cfg.clone()]);
+    // the config dir itself may be a link (one level): it is followed, nothing inside is
     let slash = PathBuf::from(format!("{}/", e.cfg.display()));
     let via_parent = e.cfg.join("../other");
-    assert!(![e.cfg.clone(), slash, via_parent]
-        .iter()
-        .any(|d| real_dir_chain(d)));
+    assert!(real_dir_chain(&e.cfg) && real_dir_chain(&slash));
+    assert!(!real_dir_chain(&via_parent));
 
     // Even a projects link pointing inside its real root must not be followed.
     std::fs::rename(other.join("projects"), other.join("actual")).unwrap();
@@ -2347,4 +2343,77 @@ fn unusable_transcript_stem_stores_null_and_is_absent_from_sessions_export() {
     assert_eq!(rows[0]["session"], "sess-good");
     let text = v.to_string();
     assert!(!text.contains("foo.bar"), "bad stem leaked: {text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn collect_config_dir_symlink_yields_same_rows_as_direct() {
+    use std::os::unix::fs::symlink;
+    let e = env();
+    let real = e._tmp.path().join("real");
+    write(
+        &real.join("projects/p/s.jsonl"),
+        &recent_claude("req_cfglink", 70, 7),
+    );
+    let direct = e._tmp.path().join("direct");
+    write(
+        &direct.join("projects/p/s.jsonl"),
+        &recent_claude("req_cfglink", 70, 7),
+    );
+    let link = e._tmp.path().join("link");
+    symlink(&real, &link).unwrap();
+    assert!(real_dir_chain(&link));
+    let count = |dir: &Path| {
+        let rs = roots(&[dir.to_path_buf()], None);
+        sources(&rs[0]).len()
+    };
+    assert!(count(&link) > 0);
+    assert_eq!(count(&link), count(&real));
+    // and the collector reads the same rows through the link as directly
+    let rows = |dir: &Path| {
+        let e = env();
+        let (mut conn, _) = store::open(&store::usage_dir(&e.data)).unwrap();
+        let rs = roots(&[dir.to_path_buf()], None);
+        collect(&mut conn, &rs, &[], chrono::Utc::now().timestamp_millis()).unwrap();
+        totals(&conn)
+    };
+    assert_eq!(rows(&link), rows(&real));
+    assert!(rows(&link).1 > 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn collect_empty_source_names_source_and_reason() {
+    use std::os::unix::fs::symlink;
+    let e = env();
+    // projects is a link: not followed, and the note says so
+    let other = e._tmp.path().join("other");
+    write(
+        &other.join("actual/p/s.jsonl"),
+        &recent_claude("req_note", 10, 1),
+    );
+    let cfg = e._tmp.path().join("cfg2");
+    std::fs::create_dir_all(&cfg).unwrap();
+    symlink(other.join("actual"), cfg.join("projects")).unwrap();
+    let rs = roots(&[cfg.clone()], None);
+    let (files, note) = sources_diag(&rs[0]);
+    assert!(files.is_empty());
+    let note = note.unwrap();
+    assert!(
+        note.contains("Claude") && note.contains("projects"),
+        "{note}"
+    );
+    assert!(note.contains("連結"), "{note}");
+    // empty projects dir: says there is no transcript
+    let empty = e._tmp.path().join("cfg3");
+    std::fs::create_dir_all(empty.join("projects")).unwrap();
+    let rs = roots(&[empty], None);
+    assert!(sources_diag(&rs[0]).1.unwrap().contains("沒有轉錄檔"));
+    // CLI: printed unless --quiet, never on stdout
+    let out = collect_cli(&e, &["--claude-dir", cfg.to_str().unwrap()], None);
+    let stderr = assert_collect_ok(out);
+    assert!(
+        stderr.contains("收到 0 列") && stderr.contains("連結"),
+        "{stderr}"
+    );
 }
