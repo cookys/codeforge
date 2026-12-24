@@ -310,6 +310,9 @@ fn collect_and_summarize(
         eprintln!("codeforge usage: 有 {dropped} 份本機配額快照不合規格，已略過（見 summary.json 的 dropped_accounts）");
     }
     if !quiet {
+        for n in &rep.notes {
+            eprintln!("codeforge usage: {n}");
+        }
         eprintln!(
             "codeforge usage: 讀了 {} 個轉錄檔（略過 {}）",
             rep.files, rep.skipped
