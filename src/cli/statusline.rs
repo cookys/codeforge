@@ -634,9 +634,7 @@ fn reading_fits(
     };
     // Some(true) = same window, Some(false) = another window, None = nothing to compare
     let cmp = |a: Option<i64>, w: &Option<crate::usage::quota::Window>| match (a, w) {
-        (Some(a), Some(w)) if w.resets_at > now_s => {
-            Some((a - w.resets_at).abs() < SAME_WINDOW_S)
-        }
+        (Some(a), Some(w)) if w.resets_at > now_s => Some((a - w.resets_at).abs() < SAME_WINDOW_S),
         _ => None,
     };
     let (f, d) = (cmp(five_at, &s.five_hour), cmp(seven_at, &s.seven_day));
@@ -5357,6 +5355,163 @@ mod tests {
         let narrow = strip_ansi(&quota_segment(&data, Q_NOW, 12, false, &c));
         assert!(narrow.is_empty() || narrow.contains("work"), "{narrow:?}");
     }
+
+    // ── evidence for long-lived / resumed sessions (fleet 01MANMK82SVW9S469WMQ0WX97H) ──
+
+    fn snap_with(alias: &str, five: Option<i64>, seven: i64) -> crate::usage::quota::Snapshot {
+        let win = |at: i64| crate::usage::quota::Window {
+            pct: 0.3,
+            resets_at: at,
+            seen: None,
+        };
+        let mut s = quota_snap(alias, 0.3, seven);
+        s.five_hour = five.map(win);
+        s
+    }
+
+    /// One run of session `s1` with a 5h+7d reading; `(transcript_born, process_start)` are the
+    /// two start-time evidences.
+    fn gate_run(
+        dir: &std::path::Path,
+        alias: &str,
+        five_at: i64,
+        seven_at: i64,
+        (born, proc_start): (Option<i64>, Option<i64>),
+        now_ms: i64,
+    ) -> Option<&'static str> {
+        let mut d = StatusInput {
+            five_hour_pct: Some(0.5),
+            five_hour_resets_at: Some(five_at),
+            seven_day_pct: Some(0.5),
+            seven_day_resets_at: Some(seven_at),
+            session_started_ms: born,
+            process_started_ms: proc_start,
+            ..Default::default()
+        };
+        record_quota_diag(
+            &mut d,
+            dir,
+            Some(&ident(alias, None)),
+            "1a2b3c4d",
+            "s1",
+            now_ms,
+            false,
+        )
+        .1
+    }
+
+    fn gate_setup(file: crate::usage::quota::Snapshot) -> (tempfile::TempDir, std::path::PathBuf) {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("codeforge/usage/quota");
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::usage::quota::merge_snapshot_with_warn(&dir, &file, None).unwrap();
+        (base, dir)
+    }
+
+    // T1: the file's old 5h window ended, the 7d window matches: the reading fits and is filed
+    #[test]
+    fn an_ended_five_hour_window_in_the_file_does_not_block_a_matching_seven_day() {
+        let now_ms = Q_NOW * 1000;
+        let (_b, dir) = gate_setup(snap_with("acct-a", Some(Q_NOW - 3600), Q_NOW + 86_400));
+        let usage = dir.parent().unwrap();
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-a", now_ms - 10_000).unwrap();
+        let why = gate_run(
+            &dir,
+            "acct-a",
+            Q_NOW + 7200,
+            Q_NOW + 86_400,
+            (None, None),
+            now_ms,
+        );
+        assert_eq!(why, None);
+    }
+
+    // T2: a live 7d window dated differently is a contradiction
+    #[test]
+    fn a_live_seven_day_mismatch_is_not_written() {
+        let now_ms = Q_NOW * 1000;
+        let (_b, dir) = gate_setup(snap_with("acct-a", Some(Q_NOW - 3600), Q_NOW + 86_400));
+        let usage = dir.parent().unwrap();
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-a", now_ms - 10_000).unwrap();
+        let why = gate_run(
+            &dir,
+            "acct-a",
+            Q_NOW + 7200,
+            Q_NOW + 3 * 86_400,
+            (None, None),
+            now_ms,
+        );
+        assert_eq!(why, Some(SKIP_UNVERIFIED));
+    }
+
+    // T4: both windows of the file ended: nothing in common is live, no fit
+    #[test]
+    fn both_file_windows_ended_is_not_written() {
+        let now_ms = Q_NOW * 1000;
+        let (_b, dir) = gate_setup(snap_with("acct-a", Some(Q_NOW - 3600), Q_NOW - 60));
+        let usage = dir.parent().unwrap();
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-a", now_ms - 10_000).unwrap();
+        let why = gate_run(
+            &dir,
+            "acct-a",
+            Q_NOW + 7200,
+            Q_NOW + 86_400,
+            (None, None),
+            now_ms,
+        );
+        assert_eq!(why, Some(SKIP_UNVERIFIED));
+    }
+
+    /// Session `s1` bound to acct-a (file kept), login switched to acct-b 10 s before now.
+    fn switched_login() -> (tempfile::TempDir, std::path::PathBuf, Vec<u8>) {
+        let now_ms = Q_NOW * 1000;
+        let (b, dir) = gate_setup(snap_with("acct-a", None, Q_NOW + 86_400));
+        let usage = dir.parent().unwrap();
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-a", now_ms - 100_000).unwrap();
+        crate::usage::logins::establish_session(usage, "1a2b3c4d", "s1", "acct-a", now_ms - 50_000);
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-b", now_ms - 10_000).unwrap();
+        let a_before = std::fs::read(dir.join("acct-a.json")).unwrap();
+        (b, dir, a_before)
+    }
+
+    // T3 + T6: login changed, the process is older than the login (old transcript too)
+    #[test]
+    fn a_process_older_than_the_login_change_is_not_written() {
+        let now_ms = Q_NOW * 1000;
+        let (_b, dir, a_before) = switched_login();
+        let old = Some(now_ms - 60_000);
+        let why = gate_run(
+            &dir,
+            "acct-b",
+            Q_NOW + 7200,
+            Q_NOW + 5 * 86_400,
+            (old, old),
+            now_ms,
+        );
+        assert!(why.is_some(), "{why:?}");
+        assert!(!dir.join("acct-b.json").exists());
+        assert_eq!(std::fs::read(dir.join("acct-a.json")).unwrap(), a_before);
+    }
+
+    // T5: login changed, then the same session id was restarted: the transcript is old, the
+    // process is newer than the login: rebinds to acct-b and writes
+    #[test]
+    fn a_restarted_process_of_an_old_session_rebinds_to_the_new_login() {
+        let now_ms = Q_NOW * 1000;
+        let (_b, dir, a_before) = switched_login();
+        let (born, proc_start) = (Some(now_ms - 60_000), Some(now_ms - 5_000));
+        let why = gate_run(
+            &dir,
+            "acct-b",
+            Q_NOW + 7200,
+            Q_NOW + 5 * 86_400,
+            (born, proc_start),
+            now_ms,
+        );
+        assert_eq!(why, None);
+        assert!(dir.join("acct-b.json").exists());
+        assert_eq!(std::fs::read(dir.join("acct-a.json")).unwrap(), a_before);
+    }
 }
 
 #[cfg(test)]
@@ -5573,127 +5728,5 @@ mod theme_tests {
         let bad = failing(&apply_theme(&sample_line(), detection_off), WHITE, 3.0);
         assert!(!bad.is_empty(), "the light check found nothing to fail");
         assert!(bad.contains(&MODEL_C), "{bad:?}");
-    }
-
-    // ── evidence for long-lived / resumed sessions (fleet 01MANMK82SVW9S469WMQ0WX97H) ──
-
-    fn snap_with(alias: &str, five: Option<i64>, seven: i64) -> crate::usage::quota::Snapshot {
-        let win = |at: i64| crate::usage::quota::Window {
-            pct: 0.3,
-            resets_at: at,
-            seen: None,
-        };
-        let mut s = quota_snap(alias, 0.3, seven);
-        s.five_hour = five.map(win);
-        s
-    }
-
-    /// One run of session `s1` with a 5h+7d reading; `(transcript_born, process_start)` are the
-    /// two start-time evidences.
-    fn gate_run(
-        dir: &std::path::Path,
-        alias: &str,
-        five_at: i64,
-        seven_at: i64,
-        (born, proc_start): (Option<i64>, Option<i64>),
-        now_ms: i64,
-    ) -> Option<&'static str> {
-        let mut d = StatusInput {
-            five_hour_pct: Some(0.5),
-            five_hour_resets_at: Some(five_at),
-            seven_day_pct: Some(0.5),
-            seven_day_resets_at: Some(seven_at),
-            session_started_ms: born,
-            process_started_ms: proc_start,
-            ..Default::default()
-        };
-        record_quota_diag(
-            &mut d,
-            dir,
-            Some(&ident(alias, None)),
-            "1a2b3c4d",
-            "s1",
-            now_ms,
-            false,
-        )
-        .1
-    }
-
-    fn gate_setup(file: crate::usage::quota::Snapshot) -> (tempfile::TempDir, std::path::PathBuf) {
-        let base = tempfile::tempdir().unwrap();
-        let dir = base.path().join("codeforge/usage/quota");
-        std::fs::create_dir_all(&dir).unwrap();
-        crate::usage::quota::merge_snapshot_with_warn(&dir, &file, None).unwrap();
-        (base, dir)
-    }
-
-    // T1: the file's old 5h window ended, the 7d window matches: the reading fits and is filed
-    #[test]
-    fn an_ended_five_hour_window_in_the_file_does_not_block_a_matching_seven_day() {
-        let now_ms = Q_NOW * 1000;
-        let (_b, dir) = gate_setup(snap_with("acct-a", Some(Q_NOW - 3600), Q_NOW + 86_400));
-        let usage = dir.parent().unwrap();
-        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-a", now_ms - 10_000).unwrap();
-        let why = gate_run(&dir, "acct-a", Q_NOW + 7200, Q_NOW + 86_400, (None, None), now_ms);
-        assert_eq!(why, None);
-    }
-
-    // T2: a live 7d window dated differently is a contradiction
-    #[test]
-    fn a_live_seven_day_mismatch_is_not_written() {
-        let now_ms = Q_NOW * 1000;
-        let (_b, dir) = gate_setup(snap_with("acct-a", Some(Q_NOW - 3600), Q_NOW + 86_400));
-        let usage = dir.parent().unwrap();
-        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-a", now_ms - 10_000).unwrap();
-        let why = gate_run(&dir, "acct-a", Q_NOW + 7200, Q_NOW + 3 * 86_400, (None, None), now_ms);
-        assert_eq!(why, Some(SKIP_UNVERIFIED));
-    }
-
-    // T4: both windows of the file ended: nothing in common is live, no fit
-    #[test]
-    fn both_file_windows_ended_is_not_written() {
-        let now_ms = Q_NOW * 1000;
-        let (_b, dir) = gate_setup(snap_with("acct-a", Some(Q_NOW - 3600), Q_NOW - 60));
-        let usage = dir.parent().unwrap();
-        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-a", now_ms - 10_000).unwrap();
-        let why = gate_run(&dir, "acct-a", Q_NOW + 7200, Q_NOW + 86_400, (None, None), now_ms);
-        assert_eq!(why, Some(SKIP_UNVERIFIED));
-    }
-
-    /// Session `s1` bound to acct-a (file kept), login switched to acct-b 10 s before now.
-    fn switched_login() -> (tempfile::TempDir, std::path::PathBuf, Vec<u8>) {
-        let now_ms = Q_NOW * 1000;
-        let (b, dir) = gate_setup(snap_with("acct-a", None, Q_NOW + 86_400));
-        let usage = dir.parent().unwrap();
-        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-a", now_ms - 100_000).unwrap();
-        crate::usage::logins::establish_session(usage, "1a2b3c4d", "s1", "acct-a", now_ms - 50_000);
-        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-b", now_ms - 10_000).unwrap();
-        let a_before = std::fs::read(dir.join("acct-a.json")).unwrap();
-        (b, dir, a_before)
-    }
-
-    // T3 + T6: login changed, the process is older than the login (old transcript too)
-    #[test]
-    fn a_process_older_than_the_login_change_is_not_written() {
-        let now_ms = Q_NOW * 1000;
-        let (_b, dir, a_before) = switched_login();
-        let old = Some(now_ms - 60_000);
-        let why = gate_run(&dir, "acct-b", Q_NOW + 7200, Q_NOW + 5 * 86_400, (old, old), now_ms);
-        assert!(why.is_some(), "{why:?}");
-        assert!(!dir.join("acct-b.json").exists());
-        assert_eq!(std::fs::read(dir.join("acct-a.json")).unwrap(), a_before);
-    }
-
-    // T5: login changed, then the same session id was restarted: the transcript is old, the
-    // process is newer than the login: rebinds to acct-b and writes
-    #[test]
-    fn a_restarted_process_of_an_old_session_rebinds_to_the_new_login() {
-        let now_ms = Q_NOW * 1000;
-        let (_b, dir, a_before) = switched_login();
-        let (born, proc_start) = (Some(now_ms - 60_000), Some(now_ms - 5_000));
-        let why = gate_run(&dir, "acct-b", Q_NOW + 7200, Q_NOW + 5 * 86_400, (born, proc_start), now_ms);
-        assert_eq!(why, None);
-        assert!(dir.join("acct-b.json").exists());
-        assert_eq!(std::fs::read(dir.join("acct-a.json")).unwrap(), a_before);
     }
 }

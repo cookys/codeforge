@@ -145,7 +145,11 @@ mod tests {
         assert_eq!(claude_start_ms_at(t.path(), 300, 100), Some(1_001_000));
         let t = tree();
         proc(t.path(), 100, 1, "MainThread", 200);
-        std::fs::write(t.path().join("100/cmdline"), b"/home/u/.local/bin/claude\0--x\0").unwrap();
+        std::fs::write(
+            t.path().join("100/cmdline"),
+            b"/home/u/.local/bin/claude\0--x\0",
+        )
+        .unwrap();
         proc(t.path(), 300, 100, "codeforge", 900);
         assert_eq!(claude_start_ms_at(t.path(), 300, 100), Some(1_002_000));
     }
@@ -190,6 +194,9 @@ mod tests {
         }
         proc(t.path(), 1000, 2, "codeforge", 10);
         assert_eq!(claude_start_ms_at(t.path(), 1000, 100), None);
-        assert_eq!(claude_start_ms_at(Path::new("/nonexistent-proc"), 1, 100), None);
+        assert_eq!(
+            claude_start_ms_at(Path::new("/nonexistent-proc"), 1, 100),
+            None
+        );
     }
 }
