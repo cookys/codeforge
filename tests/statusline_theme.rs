@@ -36,7 +36,7 @@ fn foregrounds(out: &str) -> Vec<(u8, u8, u8)> {
 }
 
 fn run(envs: &[(&str, &str)]) -> String {
-    let tmp = tempfile::TempDir::new().unwrap();
+    let tmp = tempfile::Builder::new().prefix("cf-it-").tempdir_in("/dev/shm").unwrap();
     let p = tmp.path();
     for d in ["home", "proj", "data", "live"] {
         std::fs::create_dir_all(p.join(d)).unwrap();

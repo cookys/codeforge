@@ -288,9 +288,12 @@ impl Snapshot {
             "five_hour": window_json(&self.five_hour),
             "seven_day": window_json(&self.seven_day),
         });
-        if let Some(id) = self.org_id.as_ref().filter(|i| !i.is_empty()) {
-            v["org_id"] = json!(id);
-        }
+        // Always present: the id when known, else an explicit null (unknown). Never another
+        // account's id; a reader treats null like a missing key.
+        v["org_id"] = match self.org_id.as_ref().filter(|i| !i.is_empty()) {
+            Some(id) => json!(id),
+            None => Value::Null,
+        };
         if let Some(state) = self.auth_state {
             v["auth_state"] = json!(state);
         }
@@ -1159,11 +1162,11 @@ mod tests {
     }
 
     #[test]
-    fn org_id_is_written_verbatim_and_omitted_when_absent_or_empty() {
+    fn org_id_is_written_verbatim_and_null_when_absent_or_empty() {
         let mut s = snap("acct-a", NOW_MS, Some((0.32, NOW_S + 60)), None);
-        assert!(s.to_json().get("org_id").is_none());
+        assert!(s.to_json().get("org_id").is_some_and(|v| v.is_null()));
         s.org_id = Some(String::new());
-        assert!(s.to_json().get("org_id").is_none());
+        assert!(s.to_json().get("org_id").is_some_and(|v| v.is_null()));
         s.org_id = Some("0f3c2a1e-aaaa-bbbb-cccc-1234567890ab".into());
         let dir = tempfile::tempdir().unwrap();
         merge_snapshot(dir.path(), &s).unwrap();

@@ -31,7 +31,7 @@ fn unicode_width_rules() {
 
 #[test]
 fn statusline_cjk_fits_at_requested_widths() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::Builder::new().prefix("cf-it-").tempdir_in("/dev/shm").unwrap();
     let project = tmp.path().join("專案（測試）mixed中文");
     for dir in [
         project.clone(),

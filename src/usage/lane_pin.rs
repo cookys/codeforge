@@ -20,23 +20,24 @@ pub struct LanePin {
 
 /// Decide whether this process is a token lane.
 ///
-/// Returns `None` when there is no accepted override alias and the token env is
-/// absent (or empty). Otherwise returns the Claude config dir and the override
-/// alias when set. Only the token env's **presence** is checked; its value is
-/// never read. Pure: callers pass env values in so tests never mutate process env.
+/// Returns `None` when the token env is absent (or empty): a login-type process is whatever
+/// it actually logged in as, and an alias in its environment is never an identity (it may be
+/// stale or set wrong at seat start; the reading would land in another account's file).
+/// Otherwise returns the Claude config dir and the override alias when accepted. Only the
+/// token env's **presence** is checked; its value is never read. Pure: callers pass env
+/// values in so tests never mutate process env.
 pub fn lane_pin(
     alias_raw: Option<&str>,
     token_present: bool,
     env_config_dir: Option<&str>,
     home: &Path,
 ) -> Option<LanePin> {
-    let override_alias = override_from(alias_raw);
-    if override_alias.is_none() && !token_present {
+    if !token_present {
         return None;
     }
     Some(LanePin {
         config_dir: claude_config_dir(env_config_dir, home),
-        override_alias,
+        override_alias: override_from(alias_raw),
     })
 }
 
@@ -125,12 +126,14 @@ mod tests {
         assert_eq!(lane_pin(Some("acct-BAD"), false, None, home), None);
         // empty token presence flag with no alias
         assert_eq!(lane_pin(Some("not-an-acct-hex"), false, None, home), None);
+        // a valid alias without a token is not a pin: the login is the identity
+        assert_eq!(lane_pin(Some("acct-aaaa1111"), false, None, home), None);
     }
 
     #[test]
     fn lane_pin_returns_config_dir_and_override() {
         let home = Path::new("/home/t");
-        let got = lane_pin(Some("acct-0123abcd"), false, Some("/x/cfg"), home).unwrap();
+        let got = lane_pin(Some("acct-0123abcd"), true, Some("/x/cfg"), home).unwrap();
         assert_eq!(got.config_dir, PathBuf::from("/x/cfg"));
         assert_eq!(got.override_alias.as_deref(), Some("acct-0123abcd"));
         let tok = lane_pin(None, true, None, home).unwrap();
@@ -144,7 +147,7 @@ mod tests {
         let (base, live) = live_with_usage();
         let lane = lane_pin(
             Some("acct-deadbeef"),
-            false,
+            true,
             Some(cfg.to_str().unwrap()),
             home.path(),
         )

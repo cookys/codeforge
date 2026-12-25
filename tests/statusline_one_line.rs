@@ -17,7 +17,7 @@ struct Sandbox {
 }
 
 fn sandbox() -> Sandbox {
-    let tmp = tempfile::TempDir::new().unwrap();
+    let tmp = tempfile::Builder::new().prefix("cf-it-").tempdir_in("/dev/shm").unwrap();
     let p = tmp.path();
     let s = Sandbox {
         home: p.join("home"),
