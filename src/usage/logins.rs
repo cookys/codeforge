@@ -176,6 +176,9 @@ struct SessionSeen {
     alias: String,
     fp: String,
     at_ms: i64,
+    /// Cumulative API time the statusline stdin reported at the last write; a larger value
+    /// later means a new model response arrived. Optional so older files stay readable.
+    api_ms: Option<i64>,
 }
 
 /// Decide the session gate and, on [`SessionGate::Merge`], record `{alias, fp, at_ms}`
@@ -216,6 +219,7 @@ pub fn session_gate_at(
         alias,
         fp,
         now_ms,
+        None,
         &|_| false,
         &|| true,
         &|| false,
@@ -242,6 +246,7 @@ pub fn session_gate_at_with(
     alias: &str,
     fp: &str,
     now_ms: i64,
+    api_ms: Option<i64>,
     foreign: &dyn Fn(&str) -> bool,
     evidence: &dyn Fn() -> bool,
     contradicts: &dyn Fn() -> bool,
@@ -275,23 +280,39 @@ pub fn session_gate_at_with(
     if bound_here && contradicts() {
         return Ok((SessionGate::Hold, None));
     }
-    let read_at = match sessions.get(session) {
-        Some(prev) if prev.alias == alias && prev.fp == fp => Some(prev.at_ms.min(now_ms)),
-        Some(_) => Some(now_ms),
-        None => None,
-    };
-    // same alias and fingerprint is not a change: leave `at_ms` and skip the write
-    let changed = !matches!(
+    let same = matches!(
         sessions.get(session),
         Some(prev) if prev.alias == alias && prev.fp == fp
     );
-    if changed {
+    // same alias and fingerprint: the value did not change, but a larger cumulative API time
+    // than the one recorded means a new response arrived and the reading is fresh now. An idle
+    // session re-sends its last response (same API time): its reading keeps its old time.
+    let fresh = same
+        && matches!(
+            (sessions.get(session).and_then(|p| p.api_ms), api_ms),
+            (Some(prev), Some(cur)) if cur > prev
+        );
+    let read_at = match sessions.get(session) {
+        Some(_) if fresh => Some(now_ms),
+        Some(prev) if same => Some(prev.at_ms.min(now_ms)),
+        Some(_) => Some(now_ms),
+        None => None,
+    };
+    // a baseline API time is recorded once (an older file has none) without touching `at_ms`
+    let baseline =
+        same && api_ms.is_some() && sessions.get(session).is_some_and(|p| p.api_ms.is_none());
+    if !same || fresh || baseline {
+        let at_ms = match sessions.get(session) {
+            Some(prev) if same && !fresh => prev.at_ms,
+            _ => now_ms,
+        };
         sessions.insert(
             session.to_string(),
             SessionSeen {
                 alias: alias.to_string(),
                 fp: fp.to_string(),
-                at_ms: now_ms,
+                at_ms,
+                api_ms,
             },
         );
         prune_sessions(&mut sessions, now_ms, session);
@@ -319,6 +340,7 @@ pub fn establish_session(dir: &Path, root: &str, session: &str, alias: &str, now
             alias,
             "seed",
             now_ms,
+            None,
             &|_| false,
             &|| true,
             &|| false,
@@ -474,10 +496,11 @@ fn sessions_json(map: &BTreeMap<String, SessionSeen>) -> Value {
         if !valid_alias(&e.alias) || !clean_fp(&e.fp) {
             continue;
         }
-        sessions.insert(
-            k.clone(),
-            json!({"alias": e.alias, "fp": e.fp, "at_ms": e.at_ms}),
-        );
+        let mut item = json!({"alias": e.alias, "fp": e.fp, "at_ms": e.at_ms});
+        if let Some(a) = e.api_ms {
+            item["api_ms"] = json!(a);
+        }
+        sessions.insert(k.clone(), item);
     }
     json!({"sessions": sessions})
 }
@@ -558,13 +581,18 @@ fn parse_sessions(buf: &[u8]) -> Option<BTreeMap<String, SessionSeen>> {
             return None;
         }
         let o = item.as_object()?;
-        if o.len() != 3
+        let n_extra = usize::from(o.contains_key("api_ms"));
+        if o.len() != 3 + n_extra
             || !o.contains_key("alias")
             || !o.contains_key("fp")
             || !o.contains_key("at_ms")
         {
             return None;
         }
+        let api_ms = match o.get("api_ms") {
+            Some(v) => Some(v.as_i64()?),
+            None => None,
+        };
         let alias = o.get("alias")?.as_str()?;
         let fp = o.get("fp")?.as_str()?;
         let at_ms = o.get("at_ms")?.as_i64()?;
@@ -577,6 +605,7 @@ fn parse_sessions(buf: &[u8]) -> Option<BTreeMap<String, SessionSeen>> {
                 alias: alias.to_string(),
                 fp: fp.to_string(),
                 at_ms,
+                api_ms,
             },
         );
     }
@@ -588,6 +617,21 @@ mod tests {
     use super::*;
 
     const ROOT: &str = "1a2b3c4d";
+
+    #[test]
+    fn sessions_file_without_api_ms_stays_readable_and_round_trips_with_it() {
+        let old = br#"{"sessions":{"s1":{"alias":"acct-a","fp":"1|2|3|4","at_ms":5}}}"#;
+        let m = parse_sessions(old).unwrap();
+        assert_eq!(m["s1"].api_ms, None);
+        let mut m2 = m.clone();
+        m2.get_mut("s1").unwrap().api_ms = Some(77);
+        let back = parse_sessions(sessions_json(&m2).to_string().as_bytes()).unwrap();
+        assert_eq!(back["s1"].api_ms, Some(77));
+        assert!(parse_sessions(
+            br#"{"sessions":{"s1":{"alias":"acct-a","fp":"1|2|3|4","at_ms":5,"api_ms":"x"}}}"#
+        )
+        .is_none());
+    }
 
     fn no_at(path: &Path) {
         let body = std::fs::read_to_string(path).unwrap();

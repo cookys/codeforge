@@ -62,6 +62,10 @@ pub fn run(ctx: &db::Context) -> Result<()> {
             data.seven_day_pct,
             data.seven_day_resets_at,
         );
+        data.api_ms = raw["cost"]["total_api_duration_ms"]
+            .as_f64()
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .map(|v| v as i64);
         data.session_started_ms = raw["transcript_path"]
             .as_str()
             .and_then(|p| std::fs::metadata(p).ok())
@@ -511,6 +515,8 @@ struct StatusInput {
     reading_unverified: bool,
     /// When this session began (its transcript file's birth); `None` when unknown.
     session_started_ms: Option<i64>,
+    /// stdin `cost.total_api_duration_ms`: grows with every model response of this session.
+    api_ms: Option<i64>,
     five_hour_pct: Option<f64>,
     five_hour_resets_at: Option<i64>,
     seven_day_pct: Option<f64>,
@@ -776,6 +782,7 @@ fn record_quota_diag(
                 &acct.alias,
                 &fp,
                 now_ms,
+                data.api_ms,
                 &foreign,
                 &fits,
                 &|| {
@@ -1156,6 +1163,7 @@ fn read_status_input() -> (StatusInput, serde_json::Value) {
                 stale_for_s: None,
                 reading_unverified: false,
                 session_started_ms: None,
+                api_ms: None,
                 own_org: None,
                 own_pool: None,
                 own_alias_label: None,
@@ -3805,6 +3813,122 @@ mod tests {
         );
         assert_eq!(why, Some(SKIP_SESSION_CARRY));
         assert!(!dir.join("acct-b.json").exists());
+    }
+
+    // ── seen_at_ms follows new responses, not value changes (fleet 01MANDJ9NQG1PSYWY04RJ6BBNB) ──
+
+    /// One statusline run of `sess` on `acct-a`: 7d window only, `api` = stdin cumulative API time.
+    fn api_run(dir: &std::path::Path, sess: &str, pct: f64, api: i64, now_ms: i64, born: i64) {
+        let mut d = StatusInput {
+            seven_day_pct: Some(pct),
+            seven_day_resets_at: Some(Q_NOW + 6 * 86400),
+            session_started_ms: Some(born),
+            api_ms: Some(api),
+            ..Default::default()
+        };
+        let (_, why) = record_quota_diag(
+            &mut d,
+            dir,
+            Some(&ident("acct-a", None)),
+            "1a2b3c4d",
+            sess,
+            now_ms,
+            false,
+        );
+        assert_ne!(why, Some(SKIP_UNVERIFIED), "{sess} held");
+    }
+
+    fn seven_seen(dir: &std::path::Path) -> (i64, String) {
+        let s = crate::usage::quota::read_own(dir, "acct-a")
+            .unwrap()
+            .seven_day
+            .unwrap()
+            .seen
+            .unwrap();
+        (s.at_ms, s.session)
+    }
+
+    #[test]
+    fn same_pct_with_a_new_response_refreshes_seen_at() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("codeforge/usage/quota");
+        let t0 = Q_NOW * 1000;
+        api_run(&dir, "s1", 0.75, 1_000, t0, t0);
+        assert_eq!(seven_seen(&dir).0, t0);
+        api_run(&dir, "s1", 0.75, 2_500, t0 + 60_000, t0);
+        assert_eq!(seven_seen(&dir).0, t0 + 60_000);
+    }
+
+    /// The affected account: five_hour at 0 % with no `resets_at` (no window), only seven_day forms one.
+    #[test]
+    fn a_new_response_refreshes_seen_at_when_only_seven_day_forms_a_window() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("codeforge/usage/quota");
+        let t0 = Q_NOW * 1000;
+        let run = |api: i64, now_ms: i64| {
+            let mut d = StatusInput {
+                five_hour_pct: Some(0.0),
+                five_hour_resets_at: None,
+                seven_day_pct: Some(0.75),
+                seven_day_resets_at: Some(Q_NOW + 6 * 86400),
+                session_started_ms: Some(t0),
+                api_ms: Some(api),
+                ..Default::default()
+            };
+            let (_, why) = record_quota_diag(
+                &mut d,
+                &dir,
+                Some(&ident("acct-a", None)),
+                "1a2b3c4d",
+                "s1",
+                now_ms,
+                false,
+            );
+            assert_ne!(why, Some(SKIP_UNVERIFIED));
+        };
+        run(1_000, t0);
+        run(1_000, t0 + 30_000);
+        let snap = crate::usage::quota::read_own(&dir, "acct-a").unwrap();
+        assert!(snap.five_hour.is_none());
+        assert_eq!(
+            snap.seven_day
+                .as_ref()
+                .unwrap()
+                .seen
+                .as_ref()
+                .unwrap()
+                .at_ms,
+            t0
+        );
+        run(2_000, t0 + 60_000);
+        let snap = crate::usage::quota::read_own(&dir, "acct-a").unwrap();
+        assert_eq!(snap.seven_day.unwrap().seen.unwrap().at_ms, t0 + 60_000);
+    }
+
+    #[test]
+    fn same_pct_without_a_new_response_keeps_seen_at() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("codeforge/usage/quota");
+        let t0 = Q_NOW * 1000;
+        api_run(&dir, "s1", 0.75, 1_000, t0, t0);
+        // an idle redraw: same API time
+        api_run(&dir, "s1", 0.75, 1_000, t0 + 60_000, t0);
+        assert_eq!(seven_seen(&dir).0, t0);
+    }
+
+    #[test]
+    fn an_idle_session_rewriting_does_not_overwrite_a_busy_sessions_newer_time() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("codeforge/usage/quota");
+        let t0 = Q_NOW * 1000;
+        api_run(&dir, "s1", 0.75, 1_000, t0, t0);
+        api_run(&dir, "s2", 0.75, 500, t0 + 10_000, t0);
+        // busy s1: a new response, same pct
+        api_run(&dir, "s1", 0.75, 2_000, t0 + 100_000, t0);
+        assert_eq!(seven_seen(&dir), (t0 + 100_000, "s1".to_string()));
+        // idle s2 redraws (same API time): its older time loses
+        api_run(&dir, "s2", 0.75, 500, t0 + 200_000, t0);
+        assert_eq!(seven_seen(&dir), (t0 + 100_000, "s1".to_string()));
     }
 
     // ── a process that outlives a login switch (fleet 01MAHMVW37Q0KXVBYRAZ1HJ5XE) ──

@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- usage:同一個百分比、但有新的模型回應時,用量檔的 seen_at_ms 也會更新(讀 stdin 的累計 API 時間);閒置重畫不動它。
+
 ## [0.0.12] - 2026-12-24
 
 ### Fixed
