@@ -26,7 +26,16 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 # shellcheck source-path=SCRIPTDIR/..
 . scripts/lib/pack-tarball.sh
+# shellcheck source-path=SCRIPTDIR/..
+. scripts/lib/target-dir.sh
 root="$(pwd -P)"
+# CODEFORGE_TARGET_ROOT keeps the build out of the repo, same dir as check-all.sh (an explicit
+# CARGO_TARGET_DIR wins). The archive bytes do not depend on the target dir.
+if [ -z "${CARGO_TARGET_DIR:-}" ] && [ -n "${CODEFORGE_TARGET_ROOT:-}" ]; then
+  CARGO_TARGET_DIR="$(codeforge_hashed_target_dir)"
+  mkdir -p "$CARGO_TARGET_DIR"
+  export CARGO_TARGET_DIR
+fi
 
 target=""
 tc=""
