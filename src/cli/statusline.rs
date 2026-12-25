@@ -72,6 +72,11 @@ pub fn run(ctx: &db::Context) -> Result<()> {
             .and_then(|m| m.created().ok())
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map(|d| d.as_millis() as i64);
+        data.process_started_ms = if pin {
+            None
+        } else {
+            crate::cli::proc_start::claude_start_ms()
+        };
         let (others, skip) = if pin {
             record_quota_diag(
                 &mut data,
@@ -515,6 +520,9 @@ struct StatusInput {
     reading_unverified: bool,
     /// When this session began (its transcript file's birth); `None` when unknown.
     session_started_ms: Option<i64>,
+    /// When the Claude Code process running this statusline started (Linux `/proc`); `None` when
+    /// unknown. A resumed conversation has an old transcript but a new process.
+    process_started_ms: Option<i64>,
     /// stdin `cost.total_api_duration_ms`: grows with every model response of this session.
     api_ms: Option<i64>,
     five_hour_pct: Option<f64>,
@@ -602,21 +610,46 @@ fn record_quota_with(
     // most tests are about the merge, not the first-reading hold: start from an established session
     let resets = (data.five_hour_resets_at, data.seven_day_resets_at);
     if let (Some(parent), Some(a)) = (dir.parent(), acct) {
-        if !reading_fits(dir, &a.alias, resets) {
+        if !reading_fits(dir, &a.alias, resets, now_ms / 1000) {
             crate::usage::logins::establish_session(parent, root, session, &a.alias, now_ms);
         }
     }
     record_quota_diag(data, dir, acct, root, session, now_ms, pin).0
 }
 
+/// Margin on the process start time: `/proc` start times are rebuilt from whole-second `btime`
+/// plus clock ticks, so they can run up to about a second late, and a wall-clock step moves them
+/// too. A process must have begun clearly after the login change to count.
+const PROC_START_MARGIN_MS: i64 = 2_000;
+
+/// Start-time evidence that this process serves the current login. When the Claude process
+/// start is known it decides alone: a process older than the login change keeps the old
+/// account's credentials, so a newer transcript made inside it proves nothing. Only when the
+/// process time is unknown does the transcript's creation time stand in.
+fn started_after_login(
+    transcript_ms: Option<i64>,
+    process_ms: Option<i64>,
+    login_since_ms: Option<i64>,
+) -> bool {
+    let Some(since) = login_since_ms else {
+        return false;
+    };
+    match process_ms {
+        Some(p) => p >= since.saturating_add(PROC_START_MARGIN_MS),
+        None => matches!(transcript_ms, Some(t) if t >= since),
+    }
+}
+
 /// True when a stdin reading agrees with `alias`'s file: every window it carries that the file also
-/// has is dated alike (within `SAME_WINDOW_S`), and at least one such window exists. A carried
-/// window the file has not recorded is unknown, not a contradiction; one the file dates
-/// differently is. A missing snapshot, or no window in common, never fits.
+/// has, still running at `now_s`, is dated alike (within `SAME_WINDOW_S`), and at least one such
+/// window exists. A carried window the file has not recorded, or has already closed, is unknown,
+/// not a contradiction; one the file still runs and dates differently is. A missing snapshot, or
+/// no live window in common, never fits.
 fn reading_fits(
     dir: &std::path::Path,
     alias: &str,
     (five_at, seven_at): (Option<i64>, Option<i64>),
+    now_s: i64,
 ) -> bool {
     use crate::usage::quota::{read_own, SAME_WINDOW_S};
     let Some(s) = read_own(dir, alias) else {
@@ -624,7 +657,7 @@ fn reading_fits(
     };
     // Some(true) = same window, Some(false) = another window, None = nothing to compare
     let cmp = |a: Option<i64>, w: &Option<crate::usage::quota::Window>| match (a, w) {
-        (Some(a), Some(w)) => Some((a - w.resets_at).abs() < SAME_WINDOW_S),
+        (Some(a), Some(w)) if w.resets_at > now_s => Some((a - w.resets_at).abs() < SAME_WINDOW_S),
         _ => None,
     };
     let (f, d) = (cmp(five_at, &s.five_hour), cmp(seven_at, &s.seven_day));
@@ -656,8 +689,9 @@ fn reading_is_foreign(
     prev: &str,
     own: &str,
     (five_at, seven_at): (Option<i64>, Option<i64>),
+    now_s: i64,
 ) -> bool {
-    let matches = |alias: &str| reading_fits(dir, alias, (five_at, seven_at));
+    let matches = |alias: &str| reading_fits(dir, alias, (five_at, seven_at), now_s);
     matches(prev) && !matches(own)
 }
 
@@ -757,12 +791,13 @@ fn record_quota_diag(
             );
             let foreign = |prev: &str| {
                 let reading = (data.five_hour_resets_at, data.seven_day_resets_at);
-                reading_is_foreign(dir, prev, &acct.alias, reading)
+                reading_is_foreign(dir, prev, &acct.alias, reading, now_ms / 1000)
             };
             // Evidence the reading is this account's own: a pinned lane (the account is the
             // env's, no login to switch), every carried window dated like this account's file,
             // or a process that began after this login took over (its transcript, created at the
-            // first message, is not older than the login's first sighting: no grace).
+            // first message, or the Claude process itself for a resumed conversation, is not
+            // older than the login's first sighting: no grace).
             // A changed percentage is none: a process that outlived a switch keeps getting new
             // responses of the old account.
             let fits = || {
@@ -770,9 +805,11 @@ fn record_quota_diag(
                     dir,
                     &acct.alias,
                     (data.five_hour_resets_at, data.seven_day_resets_at),
-                ) || matches!(
-                    (data.session_started_ms, login_since_ms),
-                    (Some(started), Some(since)) if started >= since
+                    now_ms / 1000,
+                ) || started_after_login(
+                    data.session_started_ms,
+                    data.process_started_ms,
+                    login_since_ms,
                 )
             };
             match logins::session_gate_at_with(
@@ -1163,6 +1200,7 @@ fn read_status_input() -> (StatusInput, serde_json::Value) {
                 stale_for_s: None,
                 reading_unverified: false,
                 session_started_ms: None,
+                process_started_ms: None,
                 api_ms: None,
                 own_org: None,
                 own_pool: None,
@@ -5341,6 +5379,200 @@ mod tests {
         // where anything is drawn, the flagged chip — not the trimmable plain one — is what stays
         let narrow = strip_ansi(&quota_segment(&data, Q_NOW, 12, false, &c));
         assert!(narrow.is_empty() || narrow.contains("work"), "{narrow:?}");
+    }
+
+    // ── evidence for long-lived / resumed sessions (fleet 01MANMK82SVW9S469WMQ0WX97H) ──
+
+    fn snap_with(alias: &str, five: Option<i64>, seven: i64) -> crate::usage::quota::Snapshot {
+        let win = |at: i64| crate::usage::quota::Window {
+            pct: 0.3,
+            resets_at: at,
+            seen: None,
+        };
+        let mut s = quota_snap(alias, 0.3, seven);
+        s.five_hour = five.map(win);
+        s
+    }
+
+    /// One run of session `s1` with a 5h+7d reading; `(transcript_born, process_start)` are the
+    /// two start-time evidences.
+    fn gate_run(
+        dir: &std::path::Path,
+        alias: &str,
+        five_at: i64,
+        seven_at: i64,
+        (born, proc_start): (Option<i64>, Option<i64>),
+        now_ms: i64,
+    ) -> Option<&'static str> {
+        let mut d = StatusInput {
+            five_hour_pct: Some(0.5),
+            five_hour_resets_at: Some(five_at),
+            seven_day_pct: Some(0.5),
+            seven_day_resets_at: Some(seven_at),
+            session_started_ms: born,
+            process_started_ms: proc_start,
+            ..Default::default()
+        };
+        record_quota_diag(
+            &mut d,
+            dir,
+            Some(&ident(alias, None)),
+            "1a2b3c4d",
+            "s1",
+            now_ms,
+            false,
+        )
+        .1
+    }
+
+    fn gate_setup(file: crate::usage::quota::Snapshot) -> (tempfile::TempDir, std::path::PathBuf) {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("codeforge/usage/quota");
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::usage::quota::merge_snapshot_with_warn(&dir, &file, None).unwrap();
+        (base, dir)
+    }
+
+    // T1: the file's old 5h window ended, the 7d window matches: the reading fits and is filed
+    #[test]
+    fn an_ended_five_hour_window_in_the_file_does_not_block_a_matching_seven_day() {
+        let now_ms = Q_NOW * 1000;
+        let (_b, dir) = gate_setup(snap_with("acct-a", Some(Q_NOW - 3600), Q_NOW + 86_400));
+        let usage = dir.parent().unwrap();
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-a", now_ms - 10_000).unwrap();
+        let why = gate_run(
+            &dir,
+            "acct-a",
+            Q_NOW + 7200,
+            Q_NOW + 86_400,
+            (None, None),
+            now_ms,
+        );
+        assert_eq!(why, None);
+    }
+
+    // T2: a live 7d window dated differently is a contradiction
+    #[test]
+    fn a_live_seven_day_mismatch_is_not_written() {
+        let now_ms = Q_NOW * 1000;
+        let (_b, dir) = gate_setup(snap_with("acct-a", Some(Q_NOW - 3600), Q_NOW + 86_400));
+        let usage = dir.parent().unwrap();
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-a", now_ms - 10_000).unwrap();
+        let why = gate_run(
+            &dir,
+            "acct-a",
+            Q_NOW + 7200,
+            Q_NOW + 3 * 86_400,
+            (None, None),
+            now_ms,
+        );
+        assert_eq!(why, Some(SKIP_UNVERIFIED));
+    }
+
+    // T4: both windows of the file ended: nothing in common is live, no fit
+    #[test]
+    fn both_file_windows_ended_is_not_written() {
+        let now_ms = Q_NOW * 1000;
+        let (_b, dir) = gate_setup(snap_with("acct-a", Some(Q_NOW - 3600), Q_NOW - 60));
+        let usage = dir.parent().unwrap();
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-a", now_ms - 10_000).unwrap();
+        let why = gate_run(
+            &dir,
+            "acct-a",
+            Q_NOW + 7200,
+            Q_NOW + 86_400,
+            (None, None),
+            now_ms,
+        );
+        assert_eq!(why, Some(SKIP_UNVERIFIED));
+    }
+
+    /// Session `s1` bound to acct-a (file kept), login switched to acct-b 10 s before now.
+    fn switched_login() -> (tempfile::TempDir, std::path::PathBuf, Vec<u8>) {
+        let now_ms = Q_NOW * 1000;
+        let (b, dir) = gate_setup(snap_with("acct-a", None, Q_NOW + 86_400));
+        let usage = dir.parent().unwrap();
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-a", now_ms - 100_000).unwrap();
+        crate::usage::logins::establish_session(usage, "1a2b3c4d", "s1", "acct-a", now_ms - 50_000);
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-b", now_ms - 10_000).unwrap();
+        let a_before = std::fs::read(dir.join("acct-a.json")).unwrap();
+        (b, dir, a_before)
+    }
+
+    // T3 + T6: login changed, the process is older than the login (old transcript too)
+    #[test]
+    fn a_process_older_than_the_login_change_is_not_written() {
+        let now_ms = Q_NOW * 1000;
+        let (_b, dir, a_before) = switched_login();
+        let old = Some(now_ms - 60_000);
+        let why = gate_run(
+            &dir,
+            "acct-b",
+            Q_NOW + 7200,
+            Q_NOW + 5 * 86_400,
+            (old, old),
+            now_ms,
+        );
+        assert!(why.is_some(), "{why:?}");
+        assert!(!dir.join("acct-b.json").exists());
+        assert_eq!(std::fs::read(dir.join("acct-a.json")).unwrap(), a_before);
+    }
+
+    // T5: login changed, then the same session id was restarted: the transcript is old, the
+    // process is newer than the login: rebinds to acct-b and writes
+    #[test]
+    fn a_restarted_process_of_an_old_session_rebinds_to_the_new_login() {
+        let now_ms = Q_NOW * 1000;
+        let (_b, dir, a_before) = switched_login();
+        let (born, proc_start) = (Some(now_ms - 60_000), Some(now_ms - 5_000));
+        let why = gate_run(
+            &dir,
+            "acct-b",
+            Q_NOW + 7200,
+            Q_NOW + 5 * 86_400,
+            (born, proc_start),
+            now_ms,
+        );
+        assert_eq!(why, None);
+        assert!(dir.join("acct-b.json").exists());
+        assert_eq!(std::fs::read(dir.join("acct-a.json")).unwrap(), a_before);
+    }
+
+    // review (grok 4.7): a known process older than the login is not rescued by a newer transcript
+    #[test]
+    fn a_known_old_process_is_not_rescued_by_a_new_transcript() {
+        let since = 1_000_000;
+        assert!(!started_after_login(
+            Some(since + 60_000),
+            Some(since - 5_000),
+            Some(since)
+        ));
+        // process start unknown: the transcript stands in
+        assert!(started_after_login(Some(since + 1), None, Some(since)));
+        assert!(!started_after_login(Some(since - 1), None, Some(since)));
+        assert!(!started_after_login(None, None, Some(since)));
+        assert!(!started_after_login(
+            Some(since + 60_000),
+            Some(since + 60_000),
+            None
+        ));
+    }
+
+    // review (grok 4.7): a /proc start time can run ~1s late; a start inside the margin is no evidence
+    #[test]
+    fn a_process_start_inside_the_clock_margin_of_the_login_is_not_evidence() {
+        let since = 1_000_000;
+        assert!(!started_after_login(None, Some(since + 400), Some(since)));
+        assert!(!started_after_login(
+            None,
+            Some(since + PROC_START_MARGIN_MS - 1),
+            Some(since)
+        ));
+        assert!(started_after_login(
+            None,
+            Some(since + PROC_START_MARGIN_MS),
+            Some(since)
+        ));
     }
 }
 

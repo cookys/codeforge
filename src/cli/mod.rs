@@ -19,6 +19,7 @@ mod learn;
 mod lessons;
 mod mnemos_cli;
 mod pet;
+pub(crate) mod proc_start;
 mod recall;
 mod search;
 mod selfupdate;
