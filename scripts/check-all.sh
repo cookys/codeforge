@@ -29,13 +29,15 @@ set -euo pipefail
 unset $(git rev-parse --local-env-vars)
 
 cd "$(dirname "$0")/.."
+# shellcheck source-path=SCRIPTDIR/..
+. scripts/lib/target-dir.sh
 
 # Each clone/worktree builds into its own target dir: with a host-wide shared target dir, a test binary
 # keeps the CARGO_MANIFEST_DIR of a removed worktree and reads fixtures from it (2026-12-04).
 # Default: <clone>/target. CODEFORGE_TARGET_ROOT=<dir> moves the output out of the repo (small root
 # disk): <dir>/<first 12 hex of sha256 of this clone's `pwd -P`>, still one dir per clone/worktree.
 if [ -n "${CODEFORGE_TARGET_ROOT:-}" ]; then
-  CARGO_TARGET_DIR="$CODEFORGE_TARGET_ROOT/$(pwd -P | sha256sum | cut -c1-12)"
+  CARGO_TARGET_DIR="$(codeforge_hashed_target_dir)"
   mkdir -p "$CARGO_TARGET_DIR"
 else
   CARGO_TARGET_DIR="$PWD/target"
@@ -160,7 +162,8 @@ shellcheck install.sh .githooks/post-checkout scripts/install-checkout-guard.sh 
   scripts/sentinel-removal-check.sh scripts/sentinel-removal-check.test.sh \
   scripts/quota-strings-parity.sh scripts/quota-strings-parity.test.sh \
   scripts/check-contrast.sh scripts/check-contrast.test.sh \
-  scripts/install-release.sh scripts/install-release.test.sh scripts/repro-check.sh
+  scripts/install-release.sh scripts/install-release.test.sh scripts/repro-check.sh \
+  scripts/package-target-root.test.sh scripts/lib/target-dir.sh
 
 step "trinity quota import (fake fleet, tmpfs live dir)"
 ./scripts/trinity-import/trinity-import.test.sh
@@ -202,6 +205,7 @@ step "release archive hermetic (B43)"
 
 step "install-release (fake package.sh, no build; B64)"
 ./scripts/install-release.test.sh
+./scripts/package-target-root.test.sh
 
 # The MSRV, from Cargo.toml's rust-version: the release build must compile with it.
 MSRV=$(grep -m1 '^rust-version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
