@@ -1004,8 +1004,21 @@ fn quota_segment(
             yellow_taken,
             contract,
         ),
+        Some(entries) if entries.is_empty() => no_data_chip(
+            &crate::usage::quota_view::Tr::current().t("quota.sl_no_others", &[]),
+            avail,
+        ),
         Some(entries) => mirror_segment(entries, now_s, avail),
     }
+}
+
+/// ` · ` then a dim "no data" marker; nothing when it does not fit `avail` (it is the first to go).
+fn no_data_chip(text: &str, avail: usize) -> String {
+    let text: String = text.chars().take(40).collect();
+    if 3 + vis(&text) > avail {
+        return String::new();
+    }
+    format!("{}{}", tc(" · ", DELIM), tc(&text, DELIM))
 }
 
 /// G40 chips: ` · ` then the widest form of the quota group that fits `avail` (design 6.1 drop order);
@@ -2178,17 +2191,41 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
     if let Some(pct) = data.context_pct {
         usage_parts.push(usage_bare("ctx", pct, None, contract));
     }
-    let usage_bars = if usage_parts.is_empty() {
-        tc("─", delim_c)
-    } else {
-        // every row names its own pool, or says it cannot (PM 01M9DNGRZV): the operator tells
-        // "this pool for sure" from "unknown" at a glance
-        format!(
-            "{} {}",
-            tc(&own_pool_label(data), REMAIN),
-            usage_parts.join("   ")
-        )
+    let build_bars = |parts: &[String]| {
+        if parts.is_empty() {
+            tc("─", delim_c)
+        } else {
+            // every row names its own pool, or says it cannot (PM 01M9DNGRZV): the operator tells
+            // "this pool for sure" from "unknown" at a glance
+            format!(
+                "{} {}",
+                tc(&own_pool_label(data), REMAIN),
+                parts.join("   ")
+            )
+        }
     };
+    let mut usage_bars = build_bars(&usage_parts);
+    // No 5h window anywhere (stdin gave none, the disk has none): say "no data" in the 5h slot
+    // instead of drawing nothing (PM 01MAPHXXNW). Dropped first: only when cwd and branch keep
+    // their minimum room next to it.
+    let no_5h = data.five_hour_pct.is_none()
+        && data.five_hour_resets_at.is_none()
+        && !data.reading_unverified
+        && data.stale_for_s.is_none();
+    if no_5h {
+        let chip: String = crate::usage::quota_view::Tr::current()
+            .t("quota.sl_no_5h", &[])
+            .chars()
+            .take(20)
+            .collect();
+        let mut with_chip = usage_parts.clone();
+        with_chip.insert(0, tc(&chip, DELIM));
+        let bars = build_bars(&with_chip);
+        let fixed = 1 + model_vis + 4 + ab_vis + 1;
+        if fixed + 10 + 4 + ansi_vis(&bars) + 2 <= width {
+            usage_bars = bars;
+        }
+    }
     let usage_bars_vis = ansi_vis(&usage_bars);
 
     // Left block: " " model " ── " cwd <ab_part> " " branch. The version is not reserved here
@@ -2603,8 +2640,7 @@ mod tests {
 
     #[test]
     fn no_five_hour_window_draws_no_5h_segment() {
-        // operator via PM 01M8VXD1: an account without a live 5h window shows no 5h
-        // bar — stdin without `five_hour` draws none, whatever the other pools do.
+        // PM 01MAPHXXNW (A): no 5h window shows a dim "5h no data" chip, no bar.
         let data = StatusInput {
             model: Some("Opus 5.5".into()),
             cwd: Some("/tmp/p".into()),
@@ -2621,7 +2657,8 @@ mod tests {
             ..Default::default()
         };
         let line = &compact_lines(&data, 200)[0];
-        assert!(!line.contains("5h"), "{line:?}");
+        let no5h = crate::usage::quota_view::Tr::current().t("quota.sl_no_5h", &[]);
+        assert!(line.contains(&no5h), "{line:?}");
         assert!(line.contains("7d") && line.contains("81%"), "{line:?}");
         assert!(line.contains("personal 7d 97%"), "{line:?}");
     }
@@ -3303,16 +3340,70 @@ mod tests {
     }
 
     #[test]
-    fn quota_segment_with_an_empty_mirror_draws_nothing() {
+    fn quota_segment_with_an_empty_mirror_says_no_data() {
         let data = StatusInput {
             others: vec![quota_snap("acct-b", 0.81, Q_NOW + 7200)],
             mirror: Some(vec![]),
             ..Default::default()
         };
+        let want = crate::usage::quota_view::Tr::current().t("quota.sl_no_others", &[]);
+        let got = strip_ansi(&quota_segment(
+            &data,
+            Q_NOW,
+            200,
+            false,
+            &Contract::default(),
+        ));
+        assert_eq!(got, format!(" · {want}"));
+        // too narrow: the chip is simply dropped
         assert_eq!(
-            quota_segment(&data, Q_NOW, 200, false, &Contract::default()),
+            quota_segment(&data, Q_NOW, 5, false, &Contract::default()),
             ""
         );
+    }
+
+    #[test]
+    fn no_data_chips_in_the_line_and_mirror_none_unchanged() {
+        let tr = crate::usage::quota_view::Tr::current();
+        let (n5, no) = (tr.t("quota.sl_no_5h", &[]), tr.t("quota.sl_no_others", &[]));
+        let mk = |mirror| StatusInput {
+            model: Some("Opus 5.5".into()),
+            cwd: Some("/tmp/p".into()),
+            seven_day_pct: Some(0.5),
+            seven_day_resets_at: Some(chrono::Utc::now().timestamp() + 10 * 3600),
+            mirror,
+            ..Default::default()
+        };
+        let base = mk(None);
+        // (a)+(b): no five_hour and an empty mirror
+        let empty = mk(Some(vec![]));
+        let lines = compact_lines(&empty, 200);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains(&n5), "{lines:?}");
+        assert!(lines[0].contains(&no), "{lines:?}");
+        // (c): mirror None keeps the old behaviour: no "others no data" chip
+        let none = compact_lines(&base, 200);
+        assert!(!none[0].contains(&no), "{none:?}");
+        assert!(none[0].contains(&n5), "{none:?}");
+        // (d): narrow widths stay one line and lose the chips first
+        for w in [30usize, 40, 50, 60, 70, 80, 100] {
+            let l = compact_lines(&empty, w);
+            assert_eq!(l.len(), 1, "w={w} {l:?}");
+            assert!(ansi_vis(&l[0]) <= w, "w={w} {l:?}");
+            if l[0].contains(&n5) {
+                // the others chip goes before the 5h one
+                assert!(l[0].contains("7d"), "w={w} {l:?}");
+            }
+            if l[0].contains(&no) {
+                assert!(l[0].contains(&n5), "w={w} {l:?}");
+            }
+        }
+        let tight = compact_lines(&empty, 40);
+        assert!(
+            !tight[0].contains(&n5) && !tight[0].contains(&no),
+            "{tight:?}"
+        );
+        assert!(tight[0].contains("7d"), "{tight:?}");
     }
 
     #[test]
@@ -3696,8 +3787,8 @@ mod tests {
         assert_eq!(stale_for_s(None, Some(&f), 4 * hour), Some(4 * 3600));
     }
 
-    /// An absent 5h window in stdin is not received: nothing is drawn for it (not filled from a
-    /// file) while the 7d one is.
+    /// An absent 5h window in stdin is not received: only the "no data" chip is drawn for it (not
+    /// filled from a file) while the 7d one is.
     #[test]
     fn a_missing_five_hour_window_in_stdin_is_not_drawn() {
         let file = quota_snap("acct-a", 0.32, Q_NOW + 86_400);
@@ -3715,7 +3806,10 @@ mod tests {
         assert_eq!(d.seven_day_pct, Some(0.32));
         let mut out = Vec::new();
         render_line(&mut out, &d, 200).unwrap();
-        assert!(!strip_ansi(&String::from_utf8(out).unwrap()).contains("5h"));
+        let text = strip_ansi(&String::from_utf8(out).unwrap());
+        let chip = crate::usage::quota_view::Tr::current().t("quota.sl_no_5h", &[]);
+        assert!(text.contains(&chip), "{text:?}");
+        assert!(!text.contains("5h ▱") && !text.contains("5h ▰"), "{text:?}");
     }
 
     /// Operator screen 2026-12: running 2.1.354 while `claude --version` answers 2.1.340 must
