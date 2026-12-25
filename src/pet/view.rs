@@ -112,6 +112,7 @@ pub const SESSION_DIR: &str = "session";
 
 /// The per-session view: memory and brain lights for UI readers of this session only
 /// (`pet.json` is shared by every session, so per-project state must not go there).
+#[allow(clippy::too_many_arguments)]
 pub fn build_session_view(
     raw_sid: &str,
     memory_light: &str,

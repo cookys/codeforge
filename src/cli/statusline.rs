@@ -3205,7 +3205,8 @@ mod tests {
         let base = shm_sandbox();
         let dir = base.path().join("codeforge/usage/quota");
         // the seat started with alias A set, but the login is account B
-        let acct = account_for_process(Some("acct-aaaa1111"), false, None, Some(login_b())).unwrap();
+        let acct =
+            account_for_process(Some("acct-aaaa1111"), false, None, Some(login_b())).unwrap();
         assert_eq!(acct.alias, "acct-bbbb2222");
         let mut data = reading();
         record_quota_with(
@@ -3217,15 +3218,17 @@ mod tests {
             Q_NOW * 1000,
             false,
         );
-        assert!(dir.join("acct-bbbb2222.json").exists(), "login file missing");
+        assert!(
+            dir.join("acct-bbbb2222.json").exists(),
+            "login file missing"
+        );
         assert!(
             !dir.join("acct-aaaa1111.json").exists(),
             "the reading went to the env alias's account"
         );
-        let raw: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(dir.join("acct-bbbb2222.json")).unwrap(),
-        )
-        .unwrap();
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("acct-bbbb2222.json")).unwrap())
+                .unwrap();
         assert_eq!(raw["org_id"], ORG_B);
     }
 
@@ -3236,7 +3239,9 @@ mod tests {
         let dir = base.path().join("codeforge/usage/quota");
         let home = std::path::Path::new("/home/t");
         // a token lane with an accepted alias is a pin
-        assert!(crate::usage::lane_pin::lane_pin(Some("acct-aaaa1111"), true, None, home).is_some());
+        assert!(
+            crate::usage::lane_pin::lane_pin(Some("acct-aaaa1111"), true, None, home).is_some()
+        );
         let acct = account_for_process(Some("acct-aaaa1111"), true, None, Some(login_b())).unwrap();
         assert_eq!(acct.alias, "acct-aaaa1111");
         assert_eq!(acct.org_id, None, "the login's org_id must not be borrowed");
@@ -3250,13 +3255,15 @@ mod tests {
             Q_NOW * 1000,
             true,
         );
-        assert!(dir.join("acct-aaaa1111.json").exists(), "alias file missing");
+        assert!(
+            dir.join("acct-aaaa1111.json").exists(),
+            "alias file missing"
+        );
         assert!(!dir.join("acct-bbbb2222.json").exists());
         // no org_id known: the key is there and says so (null), never another account's id
-        let raw: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(dir.join("acct-aaaa1111.json")).unwrap(),
-        )
-        .unwrap();
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("acct-aaaa1111.json")).unwrap())
+                .unwrap();
         assert!(
             raw.get("org_id").is_some_and(|v| v.is_null()),
             "org_id key: {raw}"

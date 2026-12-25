@@ -22,8 +22,8 @@ pub const CHIP_SPACE: &str = " ";
 
 /// Looks up the quota words (`quota.*` in locales/*.yaml) for one locale.
 pub struct Tr(pub String);
-/// Test-only per-thread locale override, so a test can render in zh-TW without touching the
-/// process-wide locale that parallel tests read.
+// Test-only per-thread locale override, so a test can render in zh-TW without touching the
+// process-wide locale that parallel tests read.
 #[cfg(test)]
 thread_local! {
     pub static TEST_LOCALE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };

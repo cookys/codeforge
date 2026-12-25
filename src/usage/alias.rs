@@ -538,13 +538,18 @@ mod tests {
         );
         assert_eq!(WARN_ALIAS_OVERRIDDEN, "alias_overridden_by_login");
         // same alias, a token process, no alias, a rejected alias, no login: nothing to say
-        assert_eq!(alias_overridden_by_login(Some(b), false, Some(&login)), None);
+        assert_eq!(
+            alias_overridden_by_login(Some(b), false, Some(&login)),
+            None
+        );
         assert_eq!(alias_overridden_by_login(Some(a), true, Some(&login)), None);
         assert_eq!(alias_overridden_by_login(None, false, Some(&login)), None);
-        assert_eq!(alias_overridden_by_login(Some("acct-BAD"), false, Some(&login)), None);
+        assert_eq!(
+            alias_overridden_by_login(Some("acct-BAD"), false, Some(&login)),
+            None
+        );
         assert_eq!(alias_overridden_by_login(Some(a), false, None), None);
     }
-
 
     #[test]
     fn override_from_accepts_only_acct_plus_eight_lowercase_hex() {
