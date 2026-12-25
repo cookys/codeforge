@@ -146,8 +146,9 @@ pub fn run(ctx: &db::Context) -> Result<()> {
         // entry would duplicate the 7d row (operator via PM 01M8VVB0A9), so it is dropped here —
         // the same own-alias exclusion `read_others` applies on the G36 path.
         let own_alias = acct.as_ref().map(|a| a.alias.as_str()).unwrap_or("");
-        data.mirror = crate::usage::quota_mirror_read::load_for_statusline(now_ms / 1000)
-            .map(|entries| drop_own_mirror_entry(entries, own_alias));
+        let loaded = crate::usage::quota_mirror_read::load_for_statusline(now_ms / 1000);
+        data.mirror_no_data = loaded.as_ref().is_some_and(|e| e.is_empty());
+        data.mirror = loaded.map(|entries| drop_own_mirror_entry(entries, own_alias));
         // G36: a background `usage collect` at most every 15 min (no SessionEnd hook needed).
         // Never from a test build: current_exe() would be the test harness.
         #[cfg(not(test))]
@@ -535,6 +536,8 @@ struct StatusInput {
     names: crate::usage::names::Names,
     /// G40: the quota mirror's merged entries; `None` while `<live_dir>/quota/` does not exist (then `others` is drawn, as before).
     mirror: Option<Vec<crate::usage::quota_mirror_read::QEntry>>,
+    /// the mirror dir existed but held no entries before the own account was filtered out
+    mirror_no_data: bool,
     /// Autopilot band-facts for the compact top row and unified quota styling.
     band_facts: Option<BandFacts>,
     /// This seat's latest tok/s from autopilot's `<live_base>/seat-tps/<sid>.json`; `None` = draw nothing.
@@ -1004,7 +1007,7 @@ fn quota_segment(
             yellow_taken,
             contract,
         ),
-        Some(entries) if entries.is_empty() => no_data_chip(
+        Some(entries) if entries.is_empty() && data.mirror_no_data => no_data_chip(
             &crate::usage::quota_view::Tr::current().t("quota.sl_no_others", &[]),
             avail,
         ),
@@ -1233,6 +1236,7 @@ fn read_status_input() -> (StatusInput, serde_json::Value) {
                 others: Vec::new(),
                 names: Default::default(),
                 mirror: None,
+                mirror_no_data: false,
                 band_facts: None,
                 tps: None,
                 branch: None,
@@ -3344,6 +3348,7 @@ mod tests {
         let data = StatusInput {
             others: vec![quota_snap("acct-b", 0.81, Q_NOW + 7200)],
             mirror: Some(vec![]),
+            mirror_no_data: true,
             ..Default::default()
         };
         let want = crate::usage::quota_view::Tr::current().t("quota.sl_no_others", &[]);
@@ -3363,10 +3368,82 @@ mod tests {
     }
 
     #[test]
+    fn own_only_mirror_filtered_to_empty_draws_no_others_chip() {
+        let data = StatusInput {
+            mirror: Some(vec![]),
+            mirror_no_data: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            quota_segment(&data, Q_NOW, 200, false, &Contract::default()),
+            ""
+        );
+    }
+
+    #[test]
+    fn no_data_chip_fits_exactly_or_not_at_all() {
+        let text = "ab無";
+        let w = 3 + vis(text);
+        assert_eq!(strip_ansi(&no_data_chip(text, w)), format!(" · {text}"));
+        assert_eq!(no_data_chip(text, w - 1), "");
+    }
+
+    #[test]
+    fn no_5h_chip_guards() {
+        let n5 = crate::usage::quota_view::Tr::current().t("quota.sl_no_5h", &[]);
+        let mk = || StatusInput {
+            model: Some("Opus 5.5".into()),
+            cwd: Some("/tmp/p".into()),
+            seven_day_pct: Some(0.5),
+            seven_day_resets_at: Some(chrono::Utc::now().timestamp() + 10 * 3600),
+            ..Default::default()
+        };
+        assert!(compact_lines(&mk(), 200)[0].contains(&n5));
+        let mut d = mk();
+        d.reading_unverified = true;
+        assert!(!compact_lines(&d, 200)[0].contains(&n5));
+        let mut d = mk();
+        d.stale_for_s = Some(600);
+        assert!(!compact_lines(&d, 200)[0].contains(&n5));
+        let mut d = mk();
+        d.five_hour_resets_at = Some(chrono::Utc::now().timestamp() + 600);
+        assert!(!compact_lines(&d, 200)[0].contains(&n5));
+    }
+
+    #[test]
+    fn zh_tw_locale_keeps_one_line_within_width() {
+        crate::usage::quota_view::TEST_LOCALE.with(|c| *c.borrow_mut() = Some("zh-TW".into()));
+        let data = StatusInput {
+            model: Some("Opus 5.5".into()),
+            cwd: Some("/tmp/專案".into()),
+            seven_day_pct: Some(0.5),
+            seven_day_resets_at: Some(chrono::Utc::now().timestamp() + 10 * 3600),
+            mirror: Some(vec![]),
+            mirror_no_data: true,
+            ..Default::default()
+        };
+        let wide = compact_lines(&data, 200);
+        let mut bad = Vec::new();
+        let mut rows = vec![];
+        for w in [30usize, 45, 60, 80, 100, 200] {
+            rows.push((w, compact_lines(&data, w)));
+        }
+        crate::usage::quota_view::TEST_LOCALE.with(|c| *c.borrow_mut() = None);
+        assert!(wide[0].contains("5h 無資料") && wide[0].contains("其他帳號 無資料"));
+        for (w, l) in rows {
+            if l.len() != 1 || ansi_vis(&l[0]) > w {
+                bad.push((w, l));
+            }
+        }
+        assert!(bad.is_empty(), "{bad:?}");
+    }
+
+    #[test]
     fn no_data_chips_in_the_line_and_mirror_none_unchanged() {
         let tr = crate::usage::quota_view::Tr::current();
         let (n5, no) = (tr.t("quota.sl_no_5h", &[]), tr.t("quota.sl_no_others", &[]));
-        let mk = |mirror| StatusInput {
+        let mk = |mirror: Option<Vec<_>>| StatusInput {
+            mirror_no_data: mirror.as_ref().is_some_and(|m| m.is_empty()),
             model: Some("Opus 5.5".into()),
             cwd: Some("/tmp/p".into()),
             seven_day_pct: Some(0.5),
