@@ -24,6 +24,7 @@ mod search;
 mod selfupdate;
 mod ship;
 mod snapshot;
+pub(crate) mod proc_start;
 pub(crate) mod statusline;
 mod strategy;
 mod subagent_statusline;
