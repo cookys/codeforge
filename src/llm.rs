@@ -64,10 +64,10 @@ pub fn compile_model() -> String {
     )
 }
 
-/// agy(Gemini)fallback 用的 model,env `CODEFORGE_AGY_MODEL` 覆蓋,預設快又夠好的 Flash。
+/// agy(Gemini)fallback 用的 model,env `CODEFORGE_AGY_MODEL` 覆蓋,預設 Gemini Neon (High)(PM 12-25 公告:agy 一律 Neon)。
 /// 預設字串是 `agy models` 的人類可讀 label(非 API id);agy 改版若重命名(如 Gemini 3.6)
 /// 此預設會靜默失效 → 鏈落到 codex。要換時對照 `agy models` 輸出更新。
-const DEFAULT_AGY_MODEL: &str = "Gemini 3.5 Flash (Medium)";
+const DEFAULT_AGY_MODEL: &str = "Gemini Neon (High)";
 fn agy_model() -> String {
     override_or(std::env::var("CODEFORGE_AGY_MODEL").ok(), DEFAULT_AGY_MODEL)
 }
@@ -415,7 +415,7 @@ mod tests {
     fn model_defaults_are_the_documented_choices() {
         assert_eq!(DEFAULT_COMPILE_MODEL, "haiku");
         assert_eq!(DEFAULT_DIGEST_MODEL, "opus");
-        assert_eq!(DEFAULT_AGY_MODEL, "Gemini 3.5 Flash (Medium)");
+        assert_eq!(DEFAULT_AGY_MODEL, "Gemini Neon (High)");
     }
 
     #[test]
