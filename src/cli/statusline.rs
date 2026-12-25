@@ -617,6 +617,29 @@ fn record_quota_with(
     record_quota_diag(data, dir, acct, root, session, now_ms, pin).0
 }
 
+/// Margin on the process start time: `/proc` start times are rebuilt from whole-second `btime`
+/// plus clock ticks, so they can run up to about a second late, and a wall-clock step moves them
+/// too. A process must have begun clearly after the login change to count.
+const PROC_START_MARGIN_MS: i64 = 2_000;
+
+/// Start-time evidence that this process serves the current login. When the Claude process
+/// start is known it decides alone: a process older than the login change keeps the old
+/// account's credentials, so a newer transcript made inside it proves nothing. Only when the
+/// process time is unknown does the transcript's creation time stand in.
+fn started_after_login(
+    transcript_ms: Option<i64>,
+    process_ms: Option<i64>,
+    login_since_ms: Option<i64>,
+) -> bool {
+    let Some(since) = login_since_ms else {
+        return false;
+    };
+    match process_ms {
+        Some(p) => p >= since.saturating_add(PROC_START_MARGIN_MS),
+        None => matches!(transcript_ms, Some(t) if t >= since),
+    }
+}
+
 /// True when a stdin reading agrees with `alias`'s file: every window it carries that the file also
 /// has, still running at `now_s`, is dated alike (within `SAME_WINDOW_S`), and at least one such
 /// window exists. A carried window the file has not recorded, or has already closed, is unknown,
@@ -783,9 +806,11 @@ fn record_quota_diag(
                     &acct.alias,
                     (data.five_hour_resets_at, data.seven_day_resets_at),
                     now_ms / 1000,
-                ) || [data.session_started_ms, data.process_started_ms]
-                    .into_iter()
-                    .any(|t| matches!((t, login_since_ms), (Some(started), Some(since)) if started >= since))
+                ) || started_after_login(
+                    data.session_started_ms,
+                    data.process_started_ms,
+                    login_since_ms,
+                )
             };
             match logins::session_gate_at_with(
                 parent,
@@ -5511,6 +5536,43 @@ mod tests {
         assert_eq!(why, None);
         assert!(dir.join("acct-b.json").exists());
         assert_eq!(std::fs::read(dir.join("acct-a.json")).unwrap(), a_before);
+    }
+
+    // review (grok 4.7): a known process older than the login is not rescued by a newer transcript
+    #[test]
+    fn a_known_old_process_is_not_rescued_by_a_new_transcript() {
+        let since = 1_000_000;
+        assert!(!started_after_login(
+            Some(since + 60_000),
+            Some(since - 5_000),
+            Some(since)
+        ));
+        // process start unknown: the transcript stands in
+        assert!(started_after_login(Some(since + 1), None, Some(since)));
+        assert!(!started_after_login(Some(since - 1), None, Some(since)));
+        assert!(!started_after_login(None, None, Some(since)));
+        assert!(!started_after_login(
+            Some(since + 60_000),
+            Some(since + 60_000),
+            None
+        ));
+    }
+
+    // review (grok 4.7): a /proc start time can run ~1s late; a start inside the margin is no evidence
+    #[test]
+    fn a_process_start_inside_the_clock_margin_of_the_login_is_not_evidence() {
+        let since = 1_000_000;
+        assert!(!started_after_login(None, Some(since + 400), Some(since)));
+        assert!(!started_after_login(
+            None,
+            Some(since + PROC_START_MARGIN_MS - 1),
+            Some(since)
+        ));
+        assert!(started_after_login(
+            None,
+            Some(since + PROC_START_MARGIN_MS),
+            Some(since)
+        ));
     }
 }
 
