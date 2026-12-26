@@ -64,6 +64,8 @@ quota.fleet_count|-|Rust fleet 標頭「%{n} accounts」（fleet_quota.rs；pane
 quota.fleet_warmup|-|Rust 獨有估算暖機提示（fleet_quota.rs；pane 不畫）
 usage_v1.off|-|statusline usage.v1 行（usage_v1.rs，CODEFORGE_USAGE_V1；pane 不走 usage.v1）
 usage_v1.fresh|-|statusline usage.v1 行（usage_v1.rs）
+quota.sl_no_5h|-|statusline 無窗 no-data chip「5h 無資料」（statusline.rs；ts 側無此鍵）
+quota.sl_no_others|-|statusline 其他帳號 no-data chip（statusline.rs；ts 側無此鍵）
 usage_v1.stale|-|statusline usage.v1 行（usage_v1.rs）
 usage_v1.reset|-|statusline usage.v1 行（usage_v1.rs）
 usage_v1.source_old|-|statusline usage.v1 行（usage_v1.rs）
