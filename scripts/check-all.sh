@@ -34,13 +34,16 @@ cd "$(dirname "$0")/.."
 
 # Each clone/worktree builds into its own target dir: with a host-wide shared target dir, a test binary
 # keeps the CARGO_MANIFEST_DIR of a removed worktree and reads fixtures from it (2026-12-04).
-# Default: <clone>/target. CODEFORGE_TARGET_ROOT=<dir> moves the output out of the repo (small root
-# disk): <dir>/<first 12 hex of sha256 of this clone's `pwd -P`>, still one dir per clone/worktree.
+# CODEFORGE_TARGET_ROOT=<dir> moves the output out of the repo (small root disk): <dir>/<first 12 hex
+# of sha256 of this clone's `pwd -P`>, still one dir per clone/worktree. Unset: the same hashed dir
+# under the fallback base (CODEFORGE_TARGET_FALLBACK_BASE, default /fast/seats-twgame/tmp) when it
+# exists, else <clone>/target.
 if [ -n "${CODEFORGE_TARGET_ROOT:-}" ]; then
   CARGO_TARGET_DIR="$(codeforge_hashed_target_dir)"
   mkdir -p "$CARGO_TARGET_DIR"
 else
-  CARGO_TARGET_DIR="$PWD/target"
+  CARGO_TARGET_DIR="$(codeforge_fallback_target_dir)"
+  [ "$CARGO_TARGET_DIR" = "$PWD/target" ] || mkdir -p "$CARGO_TARGET_DIR"
 fi
 export CARGO_TARGET_DIR
 
