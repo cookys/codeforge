@@ -51,13 +51,6 @@ pub fn override_from(raw: Option<&str>) -> Option<String> {
     (valid_alias(s) && is_acct_hex8(s)).then(|| s.to_string())
 }
 
-/// This process's [`ACCOUNT_ALIAS_ENV`], or `None` when it is unset or not accepted.
-/// Not called from tests (an env seam races under `cargo test`); callers that need
-/// a seam use [`override_from`].
-pub fn env_override() -> Option<String> {
-    override_from(std::env::var(ACCOUNT_ALIAS_ENV).ok().as_deref())
-}
-
 /// First 8 hex chars of sha256 of the canonical path (the path as given when it
 /// cannot be canonicalized, e.g. not created yet).
 pub fn path_hash8(path: &Path) -> String {
@@ -417,41 +410,146 @@ pub fn account_from(env_account: Option<&str>, login: Option<Identity>) -> Optio
     }
 }
 
+/// Warning written to the session view (`quota.warn`) when the env alias disagrees with the
+/// alias the actual login derives, and the login won.
+pub const WARN_ALIAS_OVERRIDDEN: &str = "alias_overridden_by_login";
+
+/// The identity of a token lane's override alias: the alias is the whole identity, no login
+/// fact was used (no org, no org_id, no email, no tier).
+pub fn override_identity(alias: &str) -> Identity {
+    Identity {
+        alias: alias.to_string(),
+        org: None,
+        org_id: None,
+        email: None,
+        tier: IdentityTier::None,
+    }
+}
+
+/// True when the alias override applies: a setup-token process (`token_present`) with an
+/// accepted [`ACCOUNT_ALIAS_ENV`] value. Without a token the login file is the identity, so
+/// a wrong or stale alias in the environment can never file a reading under another account.
+pub fn alias_override_applies(alias_raw: Option<&str>, token_present: bool) -> Option<String> {
+    if token_present {
+        override_from(alias_raw)
+    } else {
+        None
+    }
+}
+
+/// A process's account: the override alias for a token lane, else [`account_from`]
+/// (`AUTOPILOT_ACCOUNT` over the login identity). Pure: tests pass every value in.
+pub fn account_for_process(
+    alias_raw: Option<&str>,
+    token_present: bool,
+    env_account: Option<&str>,
+    login: Option<Identity>,
+) -> Option<Identity> {
+    match alias_override_applies(alias_raw, token_present) {
+        Some(alias) => Some(override_identity(&alias)),
+        None => account_from(env_account, login),
+    }
+}
+
+/// `Some(WARN_ALIAS_OVERRIDDEN)` when a process without a token has an accepted env alias that
+/// differs from the account it actually logged in as (`acct`): the login wins and the view says
+/// so. Only alias strings are compared; nothing of the login file is kept.
+pub fn alias_overridden_by_login(
+    alias_raw: Option<&str>,
+    token_present: bool,
+    acct: Option<&Identity>,
+) -> Option<&'static str> {
+    if token_present {
+        return None;
+    }
+    let env_alias = override_from(alias_raw)?;
+    let acct = acct?;
+    (acct.alias != env_alias).then_some(WARN_ALIAS_OVERRIDDEN)
+}
+
 /// This process's config dir and account, read from the environment (the one place G36
 /// reads `AUTOPILOT_ACCOUNT`; the collector never does). Never fails: any login-file
 /// problem means no account.
 ///
-/// When [`env_override`] is set, that alias is the whole identity (no org, no email) and
-/// the login file is not read. A setup-token lane does not rewrite the login file, so the
-/// file still names the previous account (PM 01M76F3F).
+/// A setup-token lane (token env present) with an accepted [`ACCOUNT_ALIAS_ENV`] has that
+/// alias as the whole identity (no org, no email) and the login file is not read: a token
+/// lane does not rewrite the login file, so the file still names the previous account
+/// (PM 01M76F3F). Without a token the alias is ignored and the login decides.
 pub fn current_claude_account(live_base: &Path) -> (PathBuf, Option<Identity>) {
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
     let cfg = std::env::var("CLAUDE_CONFIG_DIR").ok();
     let dir = claude_config_dir(cfg.as_deref(), &home);
-    if let Some(alias) = env_override() {
-        return (
-            dir,
-            Some(Identity {
-                alias,
-                org: None,
-                org_id: None,
-                email: None,
-                tier: IdentityTier::None,
-            }),
-        );
-    }
+    let alias_raw = std::env::var(ACCOUNT_ALIAS_ENV).ok();
+    // Only the token env's presence is checked; its value is never read.
+    let token_present = std::env::var_os(TOKEN_ENV).is_some_and(|v| !v.is_empty());
     let acct = std::env::var(ACCOUNT_ENV).ok();
-    let login = login_identity(
-        &login_path(cfg.as_deref(), &home),
-        &identity_cache_path(live_base, &dir),
-    );
-    let id = account_from(acct.as_deref(), login);
+    let login = if alias_override_applies(alias_raw.as_deref(), token_present).is_some() {
+        None
+    } else {
+        login_identity(
+            &login_path(cfg.as_deref(), &home),
+            &identity_cache_path(live_base, &dir),
+        )
+    };
+    let id = account_for_process(alias_raw.as_deref(), token_present, acct.as_deref(), login);
     (dir, id)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn id_of(alias: &str) -> Identity {
+        Identity {
+            alias: alias.into(),
+            org: None,
+            org_id: Some("org-id-fake".into()),
+            email: None,
+            tier: IdentityTier::Present,
+        }
+    }
+
+    #[test]
+    fn the_env_alias_is_an_identity_only_for_a_token_process() {
+        let (a, b) = ("acct-aaaa1111", "acct-bbbb2222");
+        // no token: the login wins, whatever the env alias says
+        let got = account_for_process(Some(a), false, None, Some(id_of(b))).unwrap();
+        assert_eq!(got.alias, b);
+        assert_eq!(got.org_id.as_deref(), Some("org-id-fake"));
+        // token: the alias is the whole identity, the login's facts are not borrowed
+        let got = account_for_process(Some(a), true, None, Some(id_of(b))).unwrap();
+        assert_eq!(got, override_identity(a));
+        assert_eq!(got.org_id, None);
+        assert_eq!(got.tier, IdentityTier::None);
+        // a token without an accepted alias falls to the usual rules
+        let got = account_for_process(Some("acct-BAD"), true, None, Some(id_of(b))).unwrap();
+        assert_eq!(got.alias, b);
+        // no token, no login: nothing (unattributed), the alias is not an account
+        assert!(account_for_process(Some(a), false, None, None).is_none());
+    }
+
+    #[test]
+    fn a_differing_env_alias_is_warned_when_the_login_won() {
+        let (a, b) = ("acct-aaaa1111", "acct-bbbb2222");
+        let login = id_of(b);
+        assert_eq!(
+            alias_overridden_by_login(Some(a), false, Some(&login)),
+            Some(WARN_ALIAS_OVERRIDDEN)
+        );
+        assert_eq!(WARN_ALIAS_OVERRIDDEN, "alias_overridden_by_login");
+        // same alias, a token process, no alias, a rejected alias, no login: nothing to say
+        assert_eq!(
+            alias_overridden_by_login(Some(b), false, Some(&login)),
+            None
+        );
+        assert_eq!(alias_overridden_by_login(Some(a), true, Some(&login)), None);
+        assert_eq!(alias_overridden_by_login(None, false, Some(&login)), None);
+        assert_eq!(
+            alias_overridden_by_login(Some("acct-BAD"), false, Some(&login)),
+            None
+        );
+        assert_eq!(alias_overridden_by_login(Some(a), false, None), None);
+    }
 
     #[test]
     fn override_from_accepts_only_acct_plus_eight_lowercase_hex() {

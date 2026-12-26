@@ -15,6 +15,8 @@ pub fn run(ctx: &db::Context) -> Result<()> {
     write_live_context(&raw);
     // why this run wrote no quota file (see `SKIP_*`); `None` = the reading went to the merge
     let quota_skip: Option<&'static str>;
+    // a note beside the reading (see `usage::alias::WARN_ALIAS_OVERRIDDEN`); `None` = nothing to say
+    let quota_warn: Option<&'static str>;
     // "<dropped>><kept>" for an account filed under an org and a no-org alias (see `quota::collapse_duplicates`)
     let quota_dups: Vec<String>;
     let raw_sid = raw["session_id"].as_str().unwrap_or("");
@@ -32,6 +34,9 @@ pub fn run(ctx: &db::Context) -> Result<()> {
         // file (PM 01M76F3F). That override is the whole identity: do not read the login.
         // A token lane without the override would be filed under the login file's account,
         // which is another org's (hangar 01M77KXH): such a session is pinned unattributed.
+        // A process without a token is the account it actually logged in as: the alias env is
+        // ignored (a stale or mis-set one would file this reading under another account) and a
+        // differing alias is only reported (`quota.warn`).
         // Only the token env's presence is checked; its value is never read.
         // Decision lives in usage::lane_pin (also used at SessionStart for headless -p).
         let lane = crate::usage::lane_pin::lane_pin_from_env();
@@ -40,18 +45,19 @@ pub fn run(ctx: &db::Context) -> Result<()> {
             let acct = lane
                 .override_alias
                 .as_ref()
-                .map(|alias| crate::usage::alias::Identity {
-                    alias: alias.clone(),
-                    org: None,
-                    org_id: None,
-                    email: None,
-                    // the override is the whole identity: no login was consulted
-                    tier: crate::usage::alias::IdentityTier::None,
-                });
+                .map(|alias| crate::usage::alias::override_identity(alias));
             (lane.config_dir.clone(), acct)
         } else {
             crate::usage::alias::current_claude_account(&live_base)
         };
+        // lane Some = a token process; None = login type
+        quota_warn = crate::usage::alias::alias_overridden_by_login(
+            std::env::var(crate::usage::alias::ACCOUNT_ALIAS_ENV)
+                .ok()
+                .as_deref(),
+            lane.is_some(),
+            acct.as_ref(),
+        );
         let quota_dir = crate::usage::quota::quota_dir(&live_base);
         let root_hash = crate::usage::alias::path_hash8(&config_dir);
         let session = crate::live::sanitize_session_id(raw_sid);
@@ -146,8 +152,9 @@ pub fn run(ctx: &db::Context) -> Result<()> {
         // entry would duplicate the 7d row (operator via PM 01M8VVB0A9), so it is dropped here —
         // the same own-alias exclusion `read_others` applies on the G36 path.
         let own_alias = acct.as_ref().map(|a| a.alias.as_str()).unwrap_or("");
-        data.mirror = crate::usage::quota_mirror_read::load_for_statusline(now_ms / 1000)
-            .map(|entries| drop_own_mirror_entry(entries, own_alias));
+        let loaded = crate::usage::quota_mirror_read::load_for_statusline(now_ms / 1000);
+        data.mirror_no_data = loaded.as_ref().is_some_and(|e| e.is_empty());
+        data.mirror = loaded.map(|entries| drop_own_mirror_entry(entries, own_alias));
         // G36: a background `usage collect` at most every 15 min (no SessionEnd hook needed).
         // Never from a test build: current_exe() would be the test harness.
         #[cfg(not(test))]
@@ -226,6 +233,7 @@ pub fn run(ctx: &db::Context) -> Result<()> {
         brain_light,
         quota_skip,
         &quota_dups,
+        quota_warn,
     );
 
     // Task 8: fire-and-forget detached probe spawn (after render, non-blocking).
@@ -535,6 +543,8 @@ struct StatusInput {
     names: crate::usage::names::Names,
     /// G40: the quota mirror's merged entries; `None` while `<live_dir>/quota/` does not exist (then `others` is drawn, as before).
     mirror: Option<Vec<crate::usage::quota_mirror_read::QEntry>>,
+    /// the mirror dir existed but held no entries before the own account was filtered out
+    mirror_no_data: bool,
     /// Autopilot band-facts for the compact top row and unified quota styling.
     band_facts: Option<BandFacts>,
     /// This seat's latest tok/s from autopilot's `<live_base>/seat-tps/<sid>.json`; `None` = draw nothing.
@@ -1004,8 +1014,21 @@ fn quota_segment(
             yellow_taken,
             contract,
         ),
+        Some(entries) if entries.is_empty() && data.mirror_no_data => no_data_chip(
+            &crate::usage::quota_view::Tr::current().t("quota.sl_no_others", &[]),
+            avail,
+        ),
         Some(entries) => mirror_segment(entries, now_s, avail),
     }
+}
+
+/// ` · ` then a dim "no data" marker; nothing when it does not fit `avail` (it is the first to go).
+fn no_data_chip(text: &str, avail: usize) -> String {
+    let text: String = text.chars().take(40).collect();
+    if 3 + vis(&text) > avail {
+        return String::new();
+    }
+    format!("{}{}", tc(" · ", DELIM), tc(&text, DELIM))
 }
 
 /// G40 chips: ` · ` then the widest form of the quota group that fits `avail` (design 6.1 drop order);
@@ -1220,6 +1243,7 @@ fn read_status_input() -> (StatusInput, serde_json::Value) {
                 others: Vec::new(),
                 names: Default::default(),
                 mirror: None,
+                mirror_no_data: false,
                 band_facts: None,
                 tps: None,
                 branch: None,
@@ -2178,17 +2202,41 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
     if let Some(pct) = data.context_pct {
         usage_parts.push(usage_bare("ctx", pct, None, contract));
     }
-    let usage_bars = if usage_parts.is_empty() {
-        tc("─", delim_c)
-    } else {
-        // every row names its own pool, or says it cannot (PM 01M9DNGRZV): the operator tells
-        // "this pool for sure" from "unknown" at a glance
-        format!(
-            "{} {}",
-            tc(&own_pool_label(data), REMAIN),
-            usage_parts.join("   ")
-        )
+    let build_bars = |parts: &[String]| {
+        if parts.is_empty() {
+            tc("─", delim_c)
+        } else {
+            // every row names its own pool, or says it cannot (PM 01M9DNGRZV): the operator tells
+            // "this pool for sure" from "unknown" at a glance
+            format!(
+                "{} {}",
+                tc(&own_pool_label(data), REMAIN),
+                parts.join("   ")
+            )
+        }
     };
+    let mut usage_bars = build_bars(&usage_parts);
+    // No 5h window anywhere (stdin gave none, the disk has none): say "no data" in the 5h slot
+    // instead of drawing nothing (PM 01MAPHXXNW). Dropped first: only when cwd and branch keep
+    // their minimum room next to it.
+    let no_5h = data.five_hour_pct.is_none()
+        && data.five_hour_resets_at.is_none()
+        && !data.reading_unverified
+        && data.stale_for_s.is_none();
+    if no_5h {
+        let chip: String = crate::usage::quota_view::Tr::current()
+            .t("quota.sl_no_5h", &[])
+            .chars()
+            .take(20)
+            .collect();
+        let mut with_chip = usage_parts.clone();
+        with_chip.insert(0, tc(&chip, DELIM));
+        let bars = build_bars(&with_chip);
+        let fixed = 1 + model_vis + 4 + ab_vis + 1;
+        if fixed + 10 + 4 + ansi_vis(&bars) + 2 <= width {
+            usage_bars = bars;
+        }
+    }
     let usage_bars_vis = ansi_vis(&usage_bars);
 
     // Left block: " " model " ── " cwd <ab_part> " " branch. The version is not reserved here
@@ -2603,8 +2651,7 @@ mod tests {
 
     #[test]
     fn no_five_hour_window_draws_no_5h_segment() {
-        // operator via PM 01M8VXD1: an account without a live 5h window shows no 5h
-        // bar — stdin without `five_hour` draws none, whatever the other pools do.
+        // PM 01MAPHXXNW (A): no 5h window shows a dim "5h no data" chip, no bar.
         let data = StatusInput {
             model: Some("Opus 5.5".into()),
             cwd: Some("/tmp/p".into()),
@@ -2621,7 +2668,8 @@ mod tests {
             ..Default::default()
         };
         let line = &compact_lines(&data, 200)[0];
-        assert!(!line.contains("5h"), "{line:?}");
+        let no5h = crate::usage::quota_view::Tr::current().t("quota.sl_no_5h", &[]);
+        assert!(line.contains(&no5h), "{line:?}");
         assert!(line.contains("7d") && line.contains("81%"), "{line:?}");
         assert!(line.contains("personal 7d 97%"), "{line:?}");
     }
@@ -3121,6 +3169,114 @@ mod tests {
 
     const Q_NOW: i64 = 1_793_600_000;
 
+    // ── the account is the one actually logged in, not the seat's env alias (fleet 01MAPKT87E) ──
+
+    /// A sandbox on tmpfs (fake data only; the dirs are passed in, no process env is touched).
+    fn shm_sandbox() -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .prefix("cf-login-id-")
+            .tempdir_in("/dev/shm")
+            .unwrap()
+    }
+
+    const ORG_B: &str = "0f3c2a1e-aaaa-bbbb-cccc-1234567890ab";
+
+    fn login_b() -> crate::usage::alias::Identity {
+        crate::usage::alias::Identity {
+            alias: "acct-bbbb2222".into(),
+            org: None,
+            org_id: Some(ORG_B.into()),
+            email: None,
+            tier: crate::usage::alias::IdentityTier::Present,
+        }
+    }
+
+    fn reading() -> StatusInput {
+        StatusInput {
+            five_hour_pct: Some(0.4),
+            five_hour_resets_at: Some(Q_NOW + 3600),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_process_without_a_token_files_under_its_login_not_the_env_alias() {
+        use crate::usage::alias::account_for_process;
+        let base = shm_sandbox();
+        let dir = base.path().join("codeforge/usage/quota");
+        // the seat started with alias A set, but the login is account B
+        let acct =
+            account_for_process(Some("acct-aaaa1111"), false, None, Some(login_b())).unwrap();
+        assert_eq!(acct.alias, "acct-bbbb2222");
+        let mut data = reading();
+        record_quota_with(
+            &mut data,
+            &dir,
+            Some(&acct),
+            "1a2b3c4d",
+            "sess-login",
+            Q_NOW * 1000,
+            false,
+        );
+        assert!(
+            dir.join("acct-bbbb2222.json").exists(),
+            "login file missing"
+        );
+        assert!(
+            !dir.join("acct-aaaa1111.json").exists(),
+            "the reading went to the env alias's account"
+        );
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("acct-bbbb2222.json")).unwrap())
+                .unwrap();
+        assert_eq!(raw["org_id"], ORG_B);
+    }
+
+    #[test]
+    fn a_token_process_files_under_the_env_alias_with_org_id_unknown() {
+        use crate::usage::alias::account_for_process;
+        let base = shm_sandbox();
+        let dir = base.path().join("codeforge/usage/quota");
+        let home = std::path::Path::new("/home/t");
+        // a token lane with an accepted alias is a pin
+        assert!(
+            crate::usage::lane_pin::lane_pin(Some("acct-aaaa1111"), true, None, home).is_some()
+        );
+        let acct = account_for_process(Some("acct-aaaa1111"), true, None, Some(login_b())).unwrap();
+        assert_eq!(acct.alias, "acct-aaaa1111");
+        assert_eq!(acct.org_id, None, "the login's org_id must not be borrowed");
+        let mut data = reading();
+        record_quota_with(
+            &mut data,
+            &dir,
+            Some(&acct),
+            "1a2b3c4d",
+            "sess-token",
+            Q_NOW * 1000,
+            true,
+        );
+        assert!(
+            dir.join("acct-aaaa1111.json").exists(),
+            "alias file missing"
+        );
+        assert!(!dir.join("acct-bbbb2222.json").exists());
+        // no org_id known: the key is there and says so (null), never another account's id
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("acct-aaaa1111.json")).unwrap())
+                .unwrap();
+        assert!(
+            raw.get("org_id").is_some_and(|v| v.is_null()),
+            "org_id key: {raw}"
+        );
+        // and it reads back as unknown
+        assert_eq!(
+            crate::usage::quota::read_own(&dir, "acct-aaaa1111")
+                .unwrap()
+                .org_id,
+            None
+        );
+    }
+
     #[test]
     fn others_segment_shows_only_warned_weeks_by_name_and_fits_its_room() {
         let mut old = quota_snap("acct-ae88ee5d", 0.98, Q_NOW + 3 * 86400 + 3600);
@@ -3303,16 +3459,143 @@ mod tests {
     }
 
     #[test]
-    fn quota_segment_with_an_empty_mirror_draws_nothing() {
+    fn quota_segment_with_an_empty_mirror_says_no_data() {
         let data = StatusInput {
             others: vec![quota_snap("acct-b", 0.81, Q_NOW + 7200)],
             mirror: Some(vec![]),
+            mirror_no_data: true,
+            ..Default::default()
+        };
+        let want = crate::usage::quota_view::Tr::current().t("quota.sl_no_others", &[]);
+        let got = strip_ansi(&quota_segment(
+            &data,
+            Q_NOW,
+            200,
+            false,
+            &Contract::default(),
+        ));
+        assert_eq!(got, format!(" · {want}"));
+        // too narrow: the chip is simply dropped
+        assert_eq!(
+            quota_segment(&data, Q_NOW, 5, false, &Contract::default()),
+            ""
+        );
+    }
+
+    #[test]
+    fn own_only_mirror_filtered_to_empty_draws_no_others_chip() {
+        let data = StatusInput {
+            mirror: Some(vec![]),
+            mirror_no_data: false,
             ..Default::default()
         };
         assert_eq!(
             quota_segment(&data, Q_NOW, 200, false, &Contract::default()),
             ""
         );
+    }
+
+    #[test]
+    fn no_data_chip_fits_exactly_or_not_at_all() {
+        let text = "ab無";
+        let w = 3 + vis(text);
+        assert_eq!(strip_ansi(&no_data_chip(text, w)), format!(" · {text}"));
+        assert_eq!(no_data_chip(text, w - 1), "");
+    }
+
+    #[test]
+    fn no_5h_chip_guards() {
+        let n5 = crate::usage::quota_view::Tr::current().t("quota.sl_no_5h", &[]);
+        let mk = || StatusInput {
+            model: Some("Opus 5.5".into()),
+            cwd: Some("/tmp/p".into()),
+            seven_day_pct: Some(0.5),
+            seven_day_resets_at: Some(chrono::Utc::now().timestamp() + 10 * 3600),
+            ..Default::default()
+        };
+        assert!(compact_lines(&mk(), 200)[0].contains(&n5));
+        let mut d = mk();
+        d.reading_unverified = true;
+        assert!(!compact_lines(&d, 200)[0].contains(&n5));
+        let mut d = mk();
+        d.stale_for_s = Some(600);
+        assert!(!compact_lines(&d, 200)[0].contains(&n5));
+        let mut d = mk();
+        d.five_hour_resets_at = Some(chrono::Utc::now().timestamp() + 600);
+        assert!(!compact_lines(&d, 200)[0].contains(&n5));
+    }
+
+    #[test]
+    fn zh_tw_locale_keeps_one_line_within_width() {
+        crate::usage::quota_view::TEST_LOCALE.with(|c| *c.borrow_mut() = Some("zh-TW".into()));
+        let data = StatusInput {
+            model: Some("Opus 5.5".into()),
+            cwd: Some("/tmp/專案".into()),
+            seven_day_pct: Some(0.5),
+            seven_day_resets_at: Some(chrono::Utc::now().timestamp() + 10 * 3600),
+            mirror: Some(vec![]),
+            mirror_no_data: true,
+            ..Default::default()
+        };
+        let wide = compact_lines(&data, 200);
+        let mut bad = Vec::new();
+        let mut rows = vec![];
+        for w in [30usize, 45, 60, 80, 100, 200] {
+            rows.push((w, compact_lines(&data, w)));
+        }
+        crate::usage::quota_view::TEST_LOCALE.with(|c| *c.borrow_mut() = None);
+        assert!(wide[0].contains("5h 無資料") && wide[0].contains("其他帳號 無資料"));
+        for (w, l) in rows {
+            if l.len() != 1 || ansi_vis(&l[0]) > w {
+                bad.push((w, l));
+            }
+        }
+        assert!(bad.is_empty(), "{bad:?}");
+    }
+
+    #[test]
+    fn no_data_chips_in_the_line_and_mirror_none_unchanged() {
+        let tr = crate::usage::quota_view::Tr::current();
+        let (n5, no) = (tr.t("quota.sl_no_5h", &[]), tr.t("quota.sl_no_others", &[]));
+        let mk = |mirror: Option<Vec<_>>| StatusInput {
+            mirror_no_data: mirror.as_ref().is_some_and(|m| m.is_empty()),
+            model: Some("Opus 5.5".into()),
+            cwd: Some("/tmp/p".into()),
+            seven_day_pct: Some(0.5),
+            seven_day_resets_at: Some(chrono::Utc::now().timestamp() + 10 * 3600),
+            mirror,
+            ..Default::default()
+        };
+        let base = mk(None);
+        // (a)+(b): no five_hour and an empty mirror
+        let empty = mk(Some(vec![]));
+        let lines = compact_lines(&empty, 200);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains(&n5), "{lines:?}");
+        assert!(lines[0].contains(&no), "{lines:?}");
+        // (c): mirror None keeps the old behaviour: no "others no data" chip
+        let none = compact_lines(&base, 200);
+        assert!(!none[0].contains(&no), "{none:?}");
+        assert!(none[0].contains(&n5), "{none:?}");
+        // (d): narrow widths stay one line and lose the chips first
+        for w in [30usize, 40, 50, 60, 70, 80, 100] {
+            let l = compact_lines(&empty, w);
+            assert_eq!(l.len(), 1, "w={w} {l:?}");
+            assert!(ansi_vis(&l[0]) <= w, "w={w} {l:?}");
+            if l[0].contains(&n5) {
+                // the others chip goes before the 5h one
+                assert!(l[0].contains("7d"), "w={w} {l:?}");
+            }
+            if l[0].contains(&no) {
+                assert!(l[0].contains(&n5), "w={w} {l:?}");
+            }
+        }
+        let tight = compact_lines(&empty, 40);
+        assert!(
+            !tight[0].contains(&n5) && !tight[0].contains(&no),
+            "{tight:?}"
+        );
+        assert!(tight[0].contains("7d"), "{tight:?}");
     }
 
     #[test]
@@ -3696,8 +3979,8 @@ mod tests {
         assert_eq!(stale_for_s(None, Some(&f), 4 * hour), Some(4 * 3600));
     }
 
-    /// An absent 5h window in stdin is not received: nothing is drawn for it (not filled from a
-    /// file) while the 7d one is.
+    /// An absent 5h window in stdin is not received: only the "no data" chip is drawn for it (not
+    /// filled from a file) while the 7d one is.
     #[test]
     fn a_missing_five_hour_window_in_stdin_is_not_drawn() {
         let file = quota_snap("acct-a", 0.32, Q_NOW + 86_400);
@@ -3715,7 +3998,10 @@ mod tests {
         assert_eq!(d.seven_day_pct, Some(0.32));
         let mut out = Vec::new();
         render_line(&mut out, &d, 200).unwrap();
-        assert!(!strip_ansi(&String::from_utf8(out).unwrap()).contains("5h"));
+        let text = strip_ansi(&String::from_utf8(out).unwrap());
+        let chip = crate::usage::quota_view::Tr::current().t("quota.sl_no_5h", &[]);
+        assert!(text.contains(&chip), "{text:?}");
+        assert!(!text.contains("5h ▱") && !text.contains("5h ▰"), "{text:?}");
     }
 
     /// Operator screen 2026-12: running 2.1.354 while `claude --version` answers 2.1.340 must

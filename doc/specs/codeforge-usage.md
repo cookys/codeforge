@@ -201,6 +201,8 @@ statusline 每次渲染，以及 `usage collect` 對每個解析出登入的 Cla
 
 要歸到正確帳號，lane wrapper 應帶 `CODEFORGE_ACCOUNT_ALIAS`。
 
+登入型行程（沒有 `CLAUDE_CODE_OAUTH_TOKEN`）不採用 `CODEFORGE_ACCOUNT_ALIAS`（fleet 01MAPKT87E）：實際登入的帳號才是身分，覆寫只在有權杖時成立。別名與登入推出的別名不符時以登入為準，session 檢視 `quota.warn` 寫 `alias_overridden_by_login`（不含 email）。`codeforge.quota/1` 檔一律有 `org_id` 鍵：已知寫值，覆寫路徑不知道就寫 `null`（讀取端視同缺欄位），不借別人的。
+
 請求：`collect` 插入**新的** `requests` 列時，把轉錄檔的 session id 寫進 `requests.session`（檔名 stem；`<session>/subagents/` 底下的子代理轉錄算父 session）。stem 必須是 1–64 個 `[A-Za-z0-9_-]`（與 pins／statusline 同一條 `usable_session`）；不合規格的（含點號、空白、超過 64 字）存 NULL，該列仍照常計入 buckets／summary／每小時匯出。同一個 root 每次收集只讀一次 pins。帳號的優先順序是：該 session 的釘選別名，沒有才取 `timeline.alias_at(該列的 seen_ms)`，再沒有才用 `root_alias`。已經在庫裡的列不改帳號、也不改 session（本功能上線前入庫的列 `session` 仍是 NULL，不回填）；同一列後來增加的 token 仍加進原來的 bucket。`buckets` 的帳號跟該列相同。每小時匯出讀 `requests.account`；每 session 匯出讀 `requests.session`（NULL 的列不進匯出）。
 
 已知限制：換帳號要到下一次 statusline 渲染或 collect 才被看見；這段空檔裡的請求歸給前一個別名。時間軸出現之前就收集的轉錄檔，仍用舊規則（歸給收集當下的帳號）。釘選在 SessionStart（`memory context --hook`）或該 lane 的 statusline 寫過 pin 之後，之後的**新**列才歸到覆寫別名。

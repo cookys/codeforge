@@ -2,7 +2,7 @@
 # ux-review.sh <run.py-out-dir> <autopilot-sha> : the v7.4 pane strict UX-director review (PM 01M7XARR, 01M7XBE2).
 # Builds the packet from a GREEN run.py run (ux-review.py refuses a red one), then two heterogeneous engines score it in
 # parallel: a second engine (V74_UX_SECOND: grok = grok-4.7, the default since PM 01M7Y0F8 while agy's carbon quota is out;
-# carbon = gemini-4-carbon-high on agy) and gpt-6-astra (codex). Pass = both say overall >= 8 with no Critical.
+# carbon = gemini-4-neon-high on agy) and gpt-6-astra (codex). Pass = both say overall >= 8 with no Critical.
 # Run it from the Bash tool with run_in_background: true (the harness wakes the session on exit), same as run-gate-b2.sh.
 # Output next to the run: ux-review.md, ux-{grok|carbon,astra}.{out,err}, ux-verdict.txt.
 # Exit 0 = both pass; 1 = a reviewer scored < 8 or found a Critical; 2 = no packet (red run, private name) or no verdict.
@@ -13,7 +13,7 @@ D=${AUTOPILOT_DIR:-$HOME/projects/autopilot}/scripts/dispatch-author.sh
 second=${V74_UX_SECOND:-grok}
 case $second in
   grok) sr=(--runner grok --model grok-4.7) ;;
-  carbon) sr=(--runner agy --model gemini-4-carbon-high) ;;
+  carbon) sr=(--runner agy --model gemini-4-neon-high) ;;
   opus) sr=(--runner claude-native --model claude-opus-5-5) ;; # PM 01M7Y4HJ: same family as this seat; the verdict is marked same-family
   *) echo "ux-review: V74_UX_SECOND must be grok, carbon or opus"; exit 2 ;;
 esac

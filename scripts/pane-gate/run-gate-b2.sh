@@ -17,7 +17,7 @@ KEYS="2 3 9 1 0 4" timeout 300 bash gate-shots/keyprobe.sh "$ap" "$label" > "key
 [ -n "${NO_REVIEW:-}" ] && { echo "NO_REVIEW: shots + keyprobe only (spot check, PM 01M7Q8H2); probes: $(command ls gate-shots/out/$label | grep -c probe)"; exit 0; }
 python3 -I build-b2.py "$sha" "$label" || exit 1
 D=${AUTOPILOT_DIR:-$HOME/projects/autopilot}/scripts/dispatch-author.sh
-bash $D --runner agy --model gemini-4-carbon-high --timeout 30m --prompt-file "$S/gate-b2.md" > gate-b2-carbon.out 2> gate-b2-carbon.err &
+bash $D --runner agy --model gemini-4-neon-high --timeout 30m --prompt-file "$S/gate-b2.md" > gate-b2-carbon.out 2> gate-b2-carbon.err &
 pc=$!
 bash $D --runner codex --model gpt-6-astra --timeout 20m --prompt-file "$S/gate-b2.md" > gate-b2-astra.out 2> gate-b2-astra.err &
 pa=$!
