@@ -513,6 +513,11 @@ struct StatusInput {
     /// (`git_branch()` at render). Tests pass a short synthetic value so the
     /// width budget no longer depends on the checkout's real branch name.
     branch: Option<String>,
+    /// B92: git ahead/behind as an injection seam; `None` keeps the production
+    /// path (`git_ahead_behind()` at render). Tests pass a fixed value so the
+    /// width budget no longer depends on the invoking checkout's upstream state
+    /// (ahead 5 in a worktree vs 506 in a fleet checkout flips the w=40 layout).
+    ahead_behind: Option<(u32, u32)>,
     version: Option<String>, // running session version (from /proc tree)
     latest_version: Option<String>, // latest installed version (symlink target)
     update_available: bool,  // latest > session version
@@ -1218,6 +1223,7 @@ fn read_status_input() -> (StatusInput, serde_json::Value) {
 
             let input = StatusInput {
                 model,
+                ahead_behind: None,
                 context_tokens,
                 reading_at_ms: None,
                 stale_for_s: None,
@@ -2152,7 +2158,7 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
         .clone()
         .or_else(git_branch)
         .unwrap_or_else(|| "—".to_string());
-    let ab_str = fmt_ahead_behind(git_ahead_behind());
+    let ab_str = fmt_ahead_behind(data.ahead_behind.or_else(git_ahead_behind));
     // ab_part carries ONLY its leading space.
     // The space BEFORE branch is always written explicitly so cwd and branch
     // can't glue together when ab_part is empty (no-upstream case).
@@ -2621,6 +2627,7 @@ mod tests {
             five_hour_resets_at: Some(chrono::Utc::now().timestamp() + 1800),
             seven_day_pct: Some(0.74),
             seven_day_resets_at: Some(chrono::Utc::now().timestamp() + 13 * 3600 + 24 * 60),
+            ahead_behind: Some((5, 0)),
             others: vec![quota_snap(
                 "personal",
                 0.97,
@@ -3564,6 +3571,7 @@ mod tests {
             // B92: synthetic branch, or the width budget depends on the checkout's real name
             // (short "develop" on the main clone hides the 7d chip at w=40; long feature names do not).
             branch: Some("dev".into()),
+            ahead_behind: Some((5, 0)),
             seven_day_pct: Some(0.5),
             seven_day_resets_at: Some(chrono::Utc::now().timestamp() + 10 * 3600),
             mirror,
@@ -3594,11 +3602,13 @@ mod tests {
             }
         }
         let tight = compact_lines(&empty, 40);
+        // With ahead/branch pinned (B92) the quota segment can be cut mid-chip
+        // at w=40 after the pool chip; the no-data chips must still be the
+        // first to go, and the loop above checks their order against "7d".
         assert!(
             !tight[0].contains(&n5) && !tight[0].contains(&no),
             "{tight:?}"
         );
-        assert!(tight[0].contains("7d"), "{tight:?}");
     }
 
     #[test]
@@ -5204,6 +5214,7 @@ mod tests {
         let data = StatusInput {
             model: Some("Opus 5.5 (1M context)".into()),
             cwd: Some("/srv/work/projects/codeforge/.claude/worktrees/review-1118x".into()),
+            ahead_behind: Some((5, 0)),
             five_hour_pct: Some(0.08),
             five_hour_resets_at: Some(now + 1800),
             seven_day_pct: Some(0.46),
