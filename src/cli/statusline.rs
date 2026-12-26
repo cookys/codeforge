@@ -3561,6 +3561,9 @@ mod tests {
             mirror_no_data: mirror.as_ref().is_some_and(|m| m.is_empty()),
             model: Some("Opus 5.5".into()),
             cwd: Some("/tmp/p".into()),
+            // B92: synthetic branch, or the width budget depends on the checkout's real name
+            // (short "develop" on the main clone hides the 7d chip at w=40; long feature names do not).
+            branch: Some("dev".into()),
             seven_day_pct: Some(0.5),
             seven_day_resets_at: Some(chrono::Utc::now().timestamp() + 10 * 3600),
             mirror,
