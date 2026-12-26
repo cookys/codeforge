@@ -15,6 +15,8 @@ pub fn run(ctx: &db::Context) -> Result<()> {
     write_live_context(&raw);
     // why this run wrote no quota file (see `SKIP_*`); `None` = the reading went to the merge
     let quota_skip: Option<&'static str>;
+    // a note beside the reading (see `usage::alias::WARN_ALIAS_OVERRIDDEN`); `None` = nothing to say
+    let quota_warn: Option<&'static str>;
     // "<dropped>><kept>" for an account filed under an org and a no-org alias (see `quota::collapse_duplicates`)
     let quota_dups: Vec<String>;
     let raw_sid = raw["session_id"].as_str().unwrap_or("");
@@ -32,6 +34,9 @@ pub fn run(ctx: &db::Context) -> Result<()> {
         // file (PM 01M76F3F). That override is the whole identity: do not read the login.
         // A token lane without the override would be filed under the login file's account,
         // which is another org's (hangar 01M77KXH): such a session is pinned unattributed.
+        // A process without a token is the account it actually logged in as: the alias env is
+        // ignored (a stale or mis-set one would file this reading under another account) and a
+        // differing alias is only reported (`quota.warn`).
         // Only the token env's presence is checked; its value is never read.
         // Decision lives in usage::lane_pin (also used at SessionStart for headless -p).
         let lane = crate::usage::lane_pin::lane_pin_from_env();
@@ -40,18 +45,19 @@ pub fn run(ctx: &db::Context) -> Result<()> {
             let acct = lane
                 .override_alias
                 .as_ref()
-                .map(|alias| crate::usage::alias::Identity {
-                    alias: alias.clone(),
-                    org: None,
-                    org_id: None,
-                    email: None,
-                    // the override is the whole identity: no login was consulted
-                    tier: crate::usage::alias::IdentityTier::None,
-                });
+                .map(|alias| crate::usage::alias::override_identity(alias));
             (lane.config_dir.clone(), acct)
         } else {
             crate::usage::alias::current_claude_account(&live_base)
         };
+        // lane Some = a token process; None = login type
+        quota_warn = crate::usage::alias::alias_overridden_by_login(
+            std::env::var(crate::usage::alias::ACCOUNT_ALIAS_ENV)
+                .ok()
+                .as_deref(),
+            lane.is_some(),
+            acct.as_ref(),
+        );
         let quota_dir = crate::usage::quota::quota_dir(&live_base);
         let root_hash = crate::usage::alias::path_hash8(&config_dir);
         let session = crate::live::sanitize_session_id(raw_sid);
@@ -227,6 +233,7 @@ pub fn run(ctx: &db::Context) -> Result<()> {
         brain_light,
         quota_skip,
         &quota_dups,
+        quota_warn,
     );
 
     // Task 8: fire-and-forget detached probe spawn (after render, non-blocking).
@@ -3161,6 +3168,114 @@ mod tests {
     }
 
     const Q_NOW: i64 = 1_793_600_000;
+
+    // ── the account is the one actually logged in, not the seat's env alias (fleet 01MAPKT87E) ──
+
+    /// A sandbox on tmpfs (fake data only; the dirs are passed in, no process env is touched).
+    fn shm_sandbox() -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .prefix("cf-login-id-")
+            .tempdir_in("/dev/shm")
+            .unwrap()
+    }
+
+    const ORG_B: &str = "0f3c2a1e-aaaa-bbbb-cccc-1234567890ab";
+
+    fn login_b() -> crate::usage::alias::Identity {
+        crate::usage::alias::Identity {
+            alias: "acct-bbbb2222".into(),
+            org: None,
+            org_id: Some(ORG_B.into()),
+            email: None,
+            tier: crate::usage::alias::IdentityTier::Present,
+        }
+    }
+
+    fn reading() -> StatusInput {
+        StatusInput {
+            five_hour_pct: Some(0.4),
+            five_hour_resets_at: Some(Q_NOW + 3600),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_process_without_a_token_files_under_its_login_not_the_env_alias() {
+        use crate::usage::alias::account_for_process;
+        let base = shm_sandbox();
+        let dir = base.path().join("codeforge/usage/quota");
+        // the seat started with alias A set, but the login is account B
+        let acct =
+            account_for_process(Some("acct-aaaa1111"), false, None, Some(login_b())).unwrap();
+        assert_eq!(acct.alias, "acct-bbbb2222");
+        let mut data = reading();
+        record_quota_with(
+            &mut data,
+            &dir,
+            Some(&acct),
+            "1a2b3c4d",
+            "sess-login",
+            Q_NOW * 1000,
+            false,
+        );
+        assert!(
+            dir.join("acct-bbbb2222.json").exists(),
+            "login file missing"
+        );
+        assert!(
+            !dir.join("acct-aaaa1111.json").exists(),
+            "the reading went to the env alias's account"
+        );
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("acct-bbbb2222.json")).unwrap())
+                .unwrap();
+        assert_eq!(raw["org_id"], ORG_B);
+    }
+
+    #[test]
+    fn a_token_process_files_under_the_env_alias_with_org_id_unknown() {
+        use crate::usage::alias::account_for_process;
+        let base = shm_sandbox();
+        let dir = base.path().join("codeforge/usage/quota");
+        let home = std::path::Path::new("/home/t");
+        // a token lane with an accepted alias is a pin
+        assert!(
+            crate::usage::lane_pin::lane_pin(Some("acct-aaaa1111"), true, None, home).is_some()
+        );
+        let acct = account_for_process(Some("acct-aaaa1111"), true, None, Some(login_b())).unwrap();
+        assert_eq!(acct.alias, "acct-aaaa1111");
+        assert_eq!(acct.org_id, None, "the login's org_id must not be borrowed");
+        let mut data = reading();
+        record_quota_with(
+            &mut data,
+            &dir,
+            Some(&acct),
+            "1a2b3c4d",
+            "sess-token",
+            Q_NOW * 1000,
+            true,
+        );
+        assert!(
+            dir.join("acct-aaaa1111.json").exists(),
+            "alias file missing"
+        );
+        assert!(!dir.join("acct-bbbb2222.json").exists());
+        // no org_id known: the key is there and says so (null), never another account's id
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("acct-aaaa1111.json")).unwrap())
+                .unwrap();
+        assert!(
+            raw.get("org_id").is_some_and(|v| v.is_null()),
+            "org_id key: {raw}"
+        );
+        // and it reads back as unknown
+        assert_eq!(
+            crate::usage::quota::read_own(&dir, "acct-aaaa1111")
+                .unwrap()
+                .org_id,
+            None
+        );
+    }
 
     #[test]
     fn others_segment_shows_only_warned_weeks_by_name_and_fits_its_room() {

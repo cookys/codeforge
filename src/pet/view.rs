@@ -112,6 +112,7 @@ pub const SESSION_DIR: &str = "session";
 
 /// The per-session view: memory and brain lights for UI readers of this session only
 /// (`pet.json` is shared by every session, so per-project state must not go there).
+#[allow(clippy::too_many_arguments)]
 pub fn build_session_view(
     raw_sid: &str,
     memory_light: &str,
@@ -119,6 +120,7 @@ pub fn build_session_view(
     brain_light: &str,
     quota_skip: Option<&str>,
     quota_duplicates: &[String],
+    quota_warn: Option<&str>,
     written_at: &str,
 ) -> Value {
     json!({
@@ -132,7 +134,10 @@ pub fn build_session_view(
         // merge_error, invalid_alias (statusline.rs `SKIP_*`).
         // `duplicates`: "<dropped>><kept>" for one account filed under an org and a no-org alias
         // (quota::collapse_duplicates); the newer reading is the one drawn.
-        "quota": { "skip_reason": quota_skip, "duplicates": quota_duplicates },
+        // `warn`: a note that does not stop the reading being filed; `null` = none. Value:
+        // alias_overridden_by_login (the env alias differed from the login's alias and the
+        // login won; usage::alias `WARN_ALIAS_OVERRIDDEN`).
+        "quota": { "skip_reason": quota_skip, "duplicates": quota_duplicates, "warn": quota_warn },
     })
 }
 
@@ -151,6 +156,7 @@ pub fn write_session_view(
     brain_light: &str,
     quota_skip: Option<&str>,
     quota_duplicates: &[String],
+    quota_warn: Option<&str>,
 ) {
     let (base, _source) = crate::live::resolve_live_base();
     let value = build_session_view(
@@ -160,6 +166,7 @@ pub fn write_session_view(
         brain_light,
         quota_skip,
         quota_duplicates,
+        quota_warn,
         &chrono::Utc::now().to_rfc3339(),
     );
     if let Err(e) = write_session_view_to(&base, &value) {
@@ -181,6 +188,7 @@ mod tests {
             "ok",
             Some("no_rate_limits"),
             &["acct-a>acct-b".to_string()],
+            Some("alias_overridden_by_login"),
             "2026-10-31T00:00:00Z",
         );
         assert_eq!(v["schema"], SESSION_SCHEMA);
@@ -191,8 +199,19 @@ mod tests {
         assert_eq!(v["brain"]["light"], "ok");
         assert_eq!(v["quota"]["skip_reason"], "no_rate_limits");
         assert_eq!(v["quota"]["duplicates"][0], "acct-a>acct-b");
-        let w = build_session_view("s", "empty", 0, "hidden", None, &[], "2026-10-31T00:00:00Z");
+        assert_eq!(v["quota"]["warn"], "alias_overridden_by_login");
+        let w = build_session_view(
+            "s",
+            "empty",
+            0,
+            "hidden",
+            None,
+            &[],
+            None,
+            "2026-10-31T00:00:00Z",
+        );
         assert!(w["quota"]["skip_reason"].is_null());
+        assert!(w["quota"]["warn"].is_null());
     }
 
     #[test]
@@ -205,6 +224,7 @@ mod tests {
             "hidden",
             None,
             &[],
+            None,
             "2026-10-31T00:00:00Z",
         );
         write_session_view_to(dir.path(), &v).unwrap();
