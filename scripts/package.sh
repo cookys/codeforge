@@ -30,10 +30,16 @@ cd "$(dirname "$0")/.."
 . scripts/lib/target-dir.sh
 root="$(pwd -P)"
 # CODEFORGE_TARGET_ROOT keeps the build out of the repo, same dir as check-all.sh (an explicit
-# CARGO_TARGET_DIR wins). The archive bytes do not depend on the target dir.
-if [ -z "${CARGO_TARGET_DIR:-}" ] && [ -n "${CODEFORGE_TARGET_ROOT:-}" ]; then
-  CARGO_TARGET_DIR="$(codeforge_hashed_target_dir)"
-  mkdir -p "$CARGO_TARGET_DIR"
+# CARGO_TARGET_DIR wins). The archive bytes do not depend on the target dir. Unset: hashed dir
+# under the fallback base when it exists, else ./target (see scripts/lib/target-dir.sh).
+if [ -z "${CARGO_TARGET_DIR:-}" ]; then
+  if [ -n "${CODEFORGE_TARGET_ROOT:-}" ]; then
+    CARGO_TARGET_DIR="$(codeforge_hashed_target_dir)"
+    mkdir -p "$CARGO_TARGET_DIR"
+  else
+    CARGO_TARGET_DIR="$(codeforge_fallback_target_dir)"
+    [ "$CARGO_TARGET_DIR" = "$PWD/target" ] || mkdir -p "$CARGO_TARGET_DIR"
+  fi
   export CARGO_TARGET_DIR
 fi
 
