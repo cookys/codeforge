@@ -2235,12 +2235,25 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
             tc("─", delim_c)
         } else {
             // every row names its own pool, or says it cannot (PM 01M9DNGRZV): the operator tells
-            // "this pool for sure" from "unknown" at a glance
-            format!(
-                "{} {}",
-                tc(&own_pool_label(data), REMAIN),
-                parts.join("   ")
-            )
+            // "this pool for sure" from "unknown" at a glance. The pool name is the
+            // first thing to give way when the row is tight: truncate it (with …)
+            // before the usage parts are built, so the final tail cut never
+            // reaches the 5h pct / @HH:MM columns (fleet 01MAPKT87E).
+            // Truncate only when the first usage part (the 5h pct / @HH:MM
+            // columns at narrow widths) would itself be cut: reserve the
+            // left block at its shrinkable minimum (cwd <=10, branch <=4, or
+            // their actual length when shorter) plus the space after the
+            // pool, and give the pool only what remains before that part.
+            let reserve_left =
+                1 + model_vis + 4 + vis(&cwd_home).min(10) + ab_vis + 1 + vis(&branch_full).min(4);
+            let pool_budget = width.saturating_sub(reserve_left + 2 + 1 + ansi_vis(&parts[0]));
+            let pool = own_pool_label(data);
+            let pool_display = if vis(&pool) > pool_budget {
+                shorten_str(&pool, pool_budget)
+            } else {
+                pool.into_owned()
+            };
+            format!("{} {}", tc(&pool_display, REMAIN), parts.join("   "))
         }
     };
     let mut usage_bars = build_bars(&usage_parts);
@@ -2749,6 +2762,38 @@ mod tests {
             !line.contains("19%") && !line.contains(&format!("@{clock}")),
             "{line:?}"
         );
+    }
+
+    #[test]
+    fn narrow_width_long_pool_name_keeps_five_hour_columns() {
+        // Review of 01MAPKT87EARR3KBBSBAEJA2WA: at 80 cols an over-long pool
+        // name pushed the line past the width and the tail cut clipped the
+        // 5h pct / @HH:MM columns. The pool name gives way first (truncated
+        // with …), never the 5h columns.
+        use chrono::TimeZone;
+        let resets_at = chrono::Utc::now().timestamp() + 3 * 3600 + 12 * 60;
+        let clock = chrono::Local
+            .timestamp_opt(resets_at, 0)
+            .single()
+            .unwrap()
+            .format("%H:%M")
+            .to_string();
+        let data = StatusInput {
+            model: Some("Opus 5.5".into()),
+            cwd: Some("/tmp/p".into()),
+            five_hour_pct: Some(0.19),
+            five_hour_resets_at: Some(resets_at),
+            seven_day_pct: Some(0.81),
+            seven_day_resets_at: Some(chrono::Utc::now().timestamp() + 10 * 3600),
+            context_pct: Some(0.42),
+            own_pool: Some("a-very-long-pool-name-that-exceeds-the-eighty-column-budget".into()),
+            ..Default::default()
+        };
+        let line = &compact_lines(&data, 80)[0];
+        assert!(line.contains("5h"), "{line:?}");
+        assert!(line.contains("19%"), "{line:?}");
+        assert!(line.contains(&format!("@{clock}")), "{line:?}");
+        assert!(vis(line) <= 80, "{line:?}");
     }
 
     #[test]
