@@ -1661,6 +1661,18 @@ fn fmt_remaining(resets_at: i64) -> String {
     fmt_remaining_at(resets_at, chrono::Utc::now().timestamp())
 }
 
+/// `resets_at` epoch as a readable local clock (`HH:MM`) — the 5h column on
+/// narrow rows, where a relative countdown alone reads as "no data" next to
+/// the omitted account segment (fleet 01MAPKT87EARR3KBBSBAEJA2WA).
+fn fmt_reset_clock(resets_at: i64) -> String {
+    use chrono::TimeZone;
+    chrono::Local
+        .timestamp_opt(resets_at, 0)
+        .single()
+        .map(|t| t.format("%H:%M").to_string())
+        .unwrap_or_else(|| fmt_remaining(resets_at))
+}
+
 fn fmt_remaining_at(resets_at: i64, now_s: i64) -> String {
     let secs = (resets_at - now_s).max(0) as u64;
     if secs >= 86400 {
@@ -2191,6 +2203,16 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
         };
         if data.stale_for_s.is_some() {
             usage_parts.push(usage_stale(label, pct, at, now_s, contract));
+        } else if label == "5h" && width <= 80 && at.is_some() {
+            // Narrow rows: both 5h columns — pct and resets_at as a readable
+            // clock — instead of the relative countdown (fleet
+            // 01MAPKT87EARR3KBBSBAEJA2WA). Wider rows keep `usage_bare`.
+            usage_parts.push(usage_bare(
+                label,
+                pct,
+                at.map(|a| format!("@{}", fmt_reset_clock(a))),
+                contract,
+            ));
         } else {
             usage_parts.push(usage_bare(label, pct, at.map(fmt_remaining), contract));
         }
@@ -2679,6 +2701,54 @@ mod tests {
         assert!(line.contains(&no5h), "{line:?}");
         assert!(line.contains("7d") && line.contains("81%"), "{line:?}");
         assert!(line.contains("personal 7d 97%"), "{line:?}");
+    }
+
+    #[test]
+    fn narrow_width_shows_five_hour_pct_and_reset_clock() {
+        // Fleet 01MAPKT87EARR3KBBSBAEJA2WA: at 80 cols the account segment was
+        // omitted and 5h read as no data even though the account file held
+        // five_hour. The 80-wide row shows both 5h columns — pct and
+        // resets_at as a readable clock — from the same data; wider rows
+        // keep the bar + relative countdown, and no five_hour keeps the
+        // existing "no data" chip.
+        use chrono::TimeZone;
+        let resets_at = chrono::Utc::now().timestamp() + 3 * 3600 + 12 * 60;
+        let clock = chrono::Local
+            .timestamp_opt(resets_at, 0)
+            .single()
+            .unwrap()
+            .format("%H:%M")
+            .to_string();
+        let data = StatusInput {
+            model: Some("Opus 5.5".into()),
+            cwd: Some("/tmp/p".into()),
+            five_hour_pct: Some(0.19),
+            five_hour_resets_at: Some(resets_at),
+            ..Default::default()
+        };
+        let narrow = &compact_lines(&data, 80)[0];
+        assert!(narrow.contains("5h"), "{narrow:?}");
+        assert!(narrow.contains("19%"), "{narrow:?}");
+        assert!(narrow.contains(&format!("@{clock}")), "{narrow:?}");
+        assert!(vis(narrow) <= 80, "{narrow:?}");
+        // 160-wide rendering is untouched: relative countdown, no clock.
+        let wide = &compact_lines(&data, 160)[0];
+        assert!(
+            wide.contains("19%") && (wide.contains("3h12m") || wide.contains("3h11m")),
+            "{wide:?}"
+        );
+        assert!(!wide.contains(&format!("@{clock}")), "{wide:?}");
+        // No five_hour: current behaviour (no 5h bar / pct / clock).
+        let absent = StatusInput {
+            five_hour_pct: None,
+            five_hour_resets_at: None,
+            ..Default::default()
+        };
+        let line = &compact_lines(&absent, 80)[0];
+        assert!(
+            !line.contains("19%") && !line.contains(&format!("@{clock}")),
+            "{line:?}"
+        );
     }
 
     #[test]
