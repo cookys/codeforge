@@ -810,12 +810,16 @@ fn record_quota_diag(
             };
             // Evidence the reading is this account's own: a pinned lane (the account is the
             // env's, no login to switch), every carried window dated like this account's file,
-            // or a process that began after this login took over (its transcript, created at the
+            // a process that began after this login took over (its transcript, created at the
             // first message, or the Claude process itself for a resumed conversation, is not
-            // older than the login's first sighting: no grace).
+            // older than the login's first sighting: no grace), or a first reading for an
+            // account with no file yet whose windows are dated apart from every live window of
+            // the alias this session was bound to: not that account's reading, and the login
+            // file names this alias — so a seat older than a login switch can still write the
+            // new account's first quota file (fleet 01MAPK8JASSC8).
             // A changed percentage is none: a process that outlived a switch keeps getting new
             // responses of the old account.
-            let fits = || {
+            let fits = |prev: Option<&str>| {
                 pin || reading_fits(
                     dir,
                     &acct.alias,
@@ -825,7 +829,18 @@ fn record_quota_diag(
                     data.session_started_ms,
                     data.process_started_ms,
                     login_since_ms,
-                )
+                ) || match prev {
+                    Some(p) if p != acct.alias.as_str() => {
+                        crate::usage::quota::read_own(dir, &acct.alias).is_none()
+                            && reading_contradicts(
+                                dir,
+                                p,
+                                (data.five_hour_resets_at, data.seven_day_resets_at),
+                                now_ms / 1000,
+                            )
+                    }
+                    _ => false,
+                }
             };
             match logins::session_gate_at_with(
                 parent,
@@ -5995,9 +6010,11 @@ mod tests {
         (b, dir, a_before)
     }
 
-    // T3 + T6: login changed, the process is older than the login (old transcript too)
+    // T3 + T6, fleet 01MAPK8JASSC8: login changed, the process is older than the login (old
+    // transcript too), the new account has no file, and the reading is dated apart from
+    // acct-a's live window — not acct-a's reading, so it is acct-b's first and is written.
     #[test]
-    fn a_process_older_than_the_login_change_is_not_written() {
+    fn an_old_process_writes_the_first_file_of_a_switched_login() {
         let now_ms = Q_NOW * 1000;
         let (_b, dir, a_before) = switched_login();
         let old = Some(now_ms - 60_000);
@@ -6009,9 +6026,62 @@ mod tests {
             (old, old),
             now_ms,
         );
-        assert!(why.is_some(), "{why:?}");
+        assert_eq!(why, None);
+        let filed = crate::usage::quota::read_own(&dir, "acct-b").unwrap();
+        assert_eq!(
+            filed.five_hour.as_ref().unwrap().resets_at,
+            Q_NOW + 7200
+        );
+        assert_eq!(
+            filed.seven_day.as_ref().unwrap().resets_at,
+            Q_NOW + 5 * 86_400
+        );
+        assert_eq!(std::fs::read(dir.join("acct-a.json")).unwrap(), a_before);
+    }
+
+    // fleet 01MAPK8JASSC8, the old rule intact: a reading that agrees with acct-a's live
+    // window is still the old account's (Carry), and one that contradicts both accounts'
+    // files is still held — an old process writes only a first file it can vouch for.
+    #[test]
+    fn an_old_process_still_carries_or_holds_when_no_first_file_is_provable() {
+        let now_ms = Q_NOW * 1000;
+        // same live 7d window as acct-a's file, new fingerprint: carried, nothing written
+        let (_b, dir, a_before) = switched_login();
+        let old = Some(now_ms - 60_000);
+        let why = gate_run(
+            &dir,
+            "acct-b",
+            Q_NOW + 7200,
+            Q_NOW + 86_400,
+            (old, old),
+            now_ms,
+        );
+        assert_eq!(why, Some(SKIP_SESSION_CARRY));
         assert!(!dir.join("acct-b.json").exists());
         assert_eq!(std::fs::read(dir.join("acct-a.json")).unwrap(), a_before);
+        // acct-b already has a file the reading disagrees with: held, the file untouched
+        let (_c, dir2) = gate_setup(snap_with("acct-a", None, Q_NOW + 86_400));
+        crate::usage::quota::merge_snapshot_with_warn(
+            &dir2,
+            &snap_with("acct-b", None, Q_NOW + 2 * 86_400),
+            None,
+        )
+        .unwrap();
+        let b_before = std::fs::read(dir2.join("acct-b.json")).unwrap();
+        let usage2 = dir2.parent().unwrap();
+        crate::usage::logins::observe(usage2, "1a2b3c4d", "acct-a", now_ms - 100_000).unwrap();
+        crate::usage::logins::establish_session(usage2, "1a2b3c4d", "s1", "acct-a", now_ms - 50_000);
+        crate::usage::logins::observe(usage2, "1a2b3c4d", "acct-b", now_ms - 10_000).unwrap();
+        let why = gate_run(
+            &dir2,
+            "acct-b",
+            Q_NOW + 7200,
+            Q_NOW + 5 * 86_400,
+            (old, old),
+            now_ms,
+        );
+        assert_eq!(why, Some(SKIP_UNVERIFIED));
+        assert_eq!(std::fs::read(dir2.join("acct-b.json")).unwrap(), b_before);
     }
 
     // T5: login changed, then the same session id was restarted: the transcript is old, the
