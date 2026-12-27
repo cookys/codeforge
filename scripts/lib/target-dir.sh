@@ -3,15 +3,16 @@
 # moves cargo output out of the repo (small root disk).
 #
 # check-all.sh builds into ONE of TWO FIXED SLOTS per host — <root>/slot-1 and <root>/slot-2
-# (or the same two under <fallback base>/codeforge-targets) — picked least-recently-used first
-# and held under an flock on <slot>/.lock for the whole gate (codeforge_lock_target_slot), so
-# two check-alls never compile into the same slot at once: the second takes the other slot, or
-# waits when both are taken. That mutual exclusion is what makes a shared slot safe: the
-# 2026-12-04 stale-fixture failure (a test binary keeping the CARGO_MANIFEST_DIR of a removed
-# worktree and reading fixtures from it) came from two worktrees writing/reading the same
-# artifacts concurrently. Ping-ponging between exactly two slots (instead of one shared slot)
-# is what makes old-round cleanup possible: the slot a run did NOT use is by definition the
-# previous round's output, so it can be identified and dropped without bookkeeping.
+# (or the same two under <fallback base>/codeforge-targets) — preferring the WARM slot (the one
+# used last, i.e. usually the last successful run) and holding it under an flock on
+# <slot>/.lock for the whole gate (codeforge_lock_target_slot): a second check-all only takes
+# the other slot when the warm one is busy, so consecutive runs reuse the same slot's
+# incremental artifacts instead of rebuilding from scratch. That per-slot mutual exclusion is
+# what makes a shared slot safe: the 2026-12-04 stale-fixture failure (a test binary keeping
+# the CARGO_MANIFEST_DIR of a removed worktree and reading fixtures from it) came from two
+# worktrees writing/reading the same artifacts concurrently. The two slots together are kept
+# (~7 GiB, within the 8 GiB budget) and are never cleaned by this repo; for the stale outputs
+# OUTSIDE the two slots see scripts/target-slots-stale.sh (report only, deletes nothing).
 #
 # codeforge_hashed_target_dir (one dir per clone: <root>/<first 12 hex of sha256 of pwd -P>)
 # stays for package.sh: it may run alongside check-all from another clone and must not share
@@ -57,15 +58,16 @@ codeforge_slot_stamp() { # <slot-dir>
 }
 
 # Pick one of the two fixed slots and hold its lock for the rest of the caller's life (fd 9),
-# then stamp it as most-recently-used. Sets CODEFORGE_PICKED_SLOT; prints nothing. Call this in
-# the caller's own shell (not in a $() — the lock would die with the subshell).
+# then stamp it. Sets CODEFORGE_PICKED_SLOT; prints nothing. Call this in the caller's own shell
+# (not in a $() — the lock would die with the subshell).
 #
-# Pick order: least-recently-used first, so consecutive runs ping-pong slot-1 → slot-2 →
-# slot-1 …: the just-used (warm, incremental) slot stays untouched for the next round, and the
-# slot the run leaves behind is always the stale round codeforge_prune_other_slot may delete.
-# When both slots are free this is plain alternation; when one is busy the free one is taken;
-# when both are busy the run queues on the least-recently-used one, giving up after
-# CODEFORGE_LOCK_TIMEOUT seconds (default 1800 = 30 min) with a clear error, not a hang.
+# Pick order: the WARM slot first — the one used last (its .stamp is the newest), i.e. usually
+# the last successful run's slot — so consecutive runs keep reusing the same slot and its
+# incremental artifacts instead of rebuilding from scratch every time. Only when that slot is
+# already taken does a run take the other one. The slot a run leaves behind is the one the
+# (disabled-by-default) end-of-pass prune may delete. When both slots are busy the run queues on
+# the warm one, giving up after CODEFORGE_LOCK_TIMEOUT seconds (default 1800 = 30 min) with a
+# clear error, not a hang.
 codeforge_lock_target_slot() { # <slot-root>
   local root="$1" timeout="${CODEFORGE_LOCK_TIMEOUT:-1800}"
   mkdir -p "$root"
@@ -75,70 +77,56 @@ codeforge_lock_target_slot() { # <slot-root>
   mkdir -p "$a" "$b"
   sa="$(codeforge_slot_stamp "$a")"
   sb="$(codeforge_slot_stamp "$b")"
-  if [ "$sa" -le "$sb" ]; then first="$a" second="$b"; else first="$b" second="$a"; fi
+  if [ "$sa" -ge "$sb" ]; then first="$a" second="$b"; else first="$b" second="$a"; fi
   for slot in "$first" "$second"; do
     exec 9>"$slot/.lock"
     if flock -n 9; then
       touch "$slot/.stamp"
+      # consumed by the sourcing caller
+      # shellcheck disable=SC2034
       CODEFORGE_PICKED_SLOT="$slot"
       return 0
     fi
     exec 9>&-
   done
-  # Both busy: queue on the least-recently-used slot rather than hanging forever.
+  # Both busy: queue on the warm slot rather than hanging forever.
   exec 9>"$first/.lock"
   if ! flock -w "$timeout" 9; then
     echo "check-all: both build slots ($a and $b) stayed locked for over ${timeout}s — giving up (raise CODEFORGE_LOCK_TIMEOUT if a long queue is expected)." >&2
     exit 1
   fi
   touch "$first/.stamp"
+  # consumed by the sourcing caller
+  # shellcheck disable=SC2034
   CODEFORGE_PICKED_SLOT="$first"
 }
 
 # ---------------------------------------------------------------------------
-# Old-round cleanup ("收件後自動清掉舊輪輸出") — WRITTEN BUT DISABLED.
+# Stale-output inventory (兩槽以外的舊輸出) — REPORT ONLY, deletes nothing.
 #
-# 刪除條件（全部滿足才刪；任一不滿足即整槽跳過，絕不強刪）：
-#   1. 開關：CODEFORGE_TARGET_PRUNE=1（未設或非 1 → 不刪任何東西，本輪預設關閉）。
-#   2. 時點：check-all 全部 gate 綠、收件之後（腳本最後一步）才跑；失敗的 run 不清，
-#      由下一班成功的 run 補清（該槽會變成 LRU 被選中並清掉）。
-#   3. 對象：僅「本次未使用」的那個固定槽（slot-1/slot-2 二者之一）；本次使用的槽永不刪。
-#   4. 路徑：僅刪解析自 CODEFORGE_SLOT_ROOT（=<root> 或 <fallback base>/codeforge-targets）
-#      之下、名字恰為 slot-1/slot-2 的目錄內容；<clone>/target 與其他任何路徑一律不碰。
-#   5. 內容：刪槽內全部項目，唯保留 .lock（鎖檔）與 .stamp（LRU 標記）。
-#   6. 互斥：刪除前先對該槽 .lock 取 flock -n 並在刪除期間持有；取不到（另一個 run 正在
-#      用）→ 跳過，不等待、不強刪。
-#   7. 失敗不擋 gate：rm 失敗只隨之失敗於本函式、被上層吞掉（|| true），不影響退出碼。
+# The two fixed slots are kept as-is (their combined ~7 GiB is within the 8 GiB budget); no
+# automatic deletion exists anywhere in this repo. Anything else under the slot root (old
+# per-clone hashed dirs, the retired single "shared" slot, …) is listed by
+# scripts/target-slots-stale.sh for the PM to schedule a one-off manual cleanup.
 # ---------------------------------------------------------------------------
 
-# Prune the slot this run did NOT use. Arguments default to the run's picks
-# (CODEFORGE_PICKED_SLOT / CODEFORGE_SLOT_ROOT as set by check-all.sh).
-codeforge_prune_other_slot() { # [used-slot-dir] [slot-root]
-  # 1. switch: off by default — nothing is deleted until the main line turns this on.
-  [ "${CODEFORGE_TARGET_PRUNE:-}" = "1" ] || return 0
-  local used="${1:-${CODEFORGE_PICKED_SLOT:-}}"
-  local root="${2:-${CODEFORGE_SLOT_ROOT:-}}"
-  [ -n "$used" ] && [ -n "$root" ] || return 0
-  local slot
-  for slot in "$(codeforge_slot_dir "$root" 1)" "$(codeforge_slot_dir "$root" 2)"; do
-    [ "$slot" != "$used" ] || continue
-    codeforge_prune_slot "$slot"
-  done
-}
-
-# Delete one slot's contents iff it is one of the two fixed slots and its lock is free,
-# holding that lock while deleting so a starting run never races the rm.
-codeforge_prune_slot() { # <slot-dir>
-  local slot="$1"
-  case "$slot" in
-    */slot-1|*/slot-2) ;; # 4. only the managed fixed slots are ever touched
-    *) return 0 ;;
-  esac
-  [ -d "$slot" ] || return 0
-  {
-    flock -n 9 || return 0 # 6. busy → skip, never force
-    find "$slot" -mindepth 1 -maxdepth 1 -not -name .lock -not -name .stamp \
-      -exec rm -rf {} + 2>/dev/null || true # 5. + 7. keep .lock/.stamp, never fail the gate
-  } 9>"$slot/.lock"
+# Deletion-safety checks for a FUTURE manual cleanup of stale outputs (PM, 2026-12-27): a path
+# may only be considered for deletion when it is a real directory, not a symlink, and owned by
+# the current account. Prints a reason and returns 1 when any check fails. The expected uid is
+# an argument (default: this account) so the check is testable.
+codeforge_slot_prunable() { # <path> [expected-uid]
+  local path="$1" owner="${2:-$(id -u)}"
+  if [ ! -d "$path" ]; then
+    echo "not a directory (refusing): $path" >&2
+    return 1
+  fi
+  if [ -L "$path" ]; then
+    echo "is a symlink (refusing): $path" >&2
+    return 1
+  fi
+  if [ "$(stat -c %u "$path")" != "$owner" ]; then
+    echo "not owned by uid $owner (refusing): $path" >&2
+    return 1
+  fi
   return 0
 }
