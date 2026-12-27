@@ -2077,6 +2077,12 @@ fn stale_for_s(
 /// with a warning mark (`cookys⚠`) if it is known; only a missing org stays unconfirmed.
 const POOL_UNCONFIRMED: &str = "池名待確認";
 
+/// Trailing warn mark on the org-fallback pool label: the pool could not be
+/// confirmed, so the login org is shown with this mark (`cookys⚠`). It sits at
+/// the END of the label, so anything that shortens the label must reserve its
+/// columns before shrinking the name (fleet 01MAPKT87EARR3KBBSBAEJA2WA).
+const POOL_WARN_MARK: &str = "⚠";
+
 /// Drawn in place of the bars while the session gate holds a reading back.
 const READING_UNVERIFIED: &str = "讀數待查";
 const NO_PCT_SOURCE: &str = "無百分比來源";
@@ -2103,7 +2109,7 @@ fn own_pool_label(data: &StatusInput) -> std::borrow::Cow<'_, str> {
     if let Some(pool) = data.own_pool.as_deref() {
         std::borrow::Cow::Borrowed(pool)
     } else if let Some(org) = data.own_org.as_deref() {
-        std::borrow::Cow::Owned(format!("{org}⚠"))
+        std::borrow::Cow::Owned(format!("{org}{POOL_WARN_MARK}"))
     } else if let Some(label) = data.own_alias_label.as_deref() {
         std::borrow::Cow::Borrowed(label)
     } else {
@@ -2249,7 +2255,18 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
             let pool_budget = width.saturating_sub(reserve_left + 2 + 1 + ansi_vis(&parts[0]));
             let pool = own_pool_label(data);
             let pool_display = if vis(&pool) > pool_budget {
-                shorten_str(&pool, pool_budget)
+                // The org fallback ends the label with the warn mark (`⚠`);
+                // shorten_str keeps the head and cuts the tail, so it would
+                // clip that mark. Reserve the mark's columns first, shrink
+                // only the name, and the `⚠` stays at the end.
+                match pool.strip_suffix(POOL_WARN_MARK) {
+                    Some(name) => format!(
+                        "{}{}",
+                        shorten_str(name, pool_budget.saturating_sub(vis(POOL_WARN_MARK))),
+                        POOL_WARN_MARK
+                    ),
+                    None => shorten_str(&pool, pool_budget),
+                }
             } else {
                 pool.into_owned()
             };
@@ -2794,6 +2811,70 @@ mod tests {
         assert!(line.contains("19%"), "{line:?}");
         assert!(line.contains(&format!("@{clock}")), "{line:?}");
         assert!(vis(line) <= 80, "{line:?}");
+    }
+
+    #[test]
+    fn narrow_width_long_org_keeps_warn_and_five_hour() {
+        // Review of 01MAPKT87EARR3KBBSBAEJA2WA: the org fallback labels the bars
+        // `<org>⚠` (pool unconfirmed). At 80 cols an over-long org name pushed the
+        // label past its budget, and the head-keeping truncation clipped the
+        // trailing `⚠` off the end. The name gives way first; the warn mark stays.
+        use chrono::TimeZone;
+        let resets_at = chrono::Utc::now().timestamp() + 3 * 3600 + 12 * 60;
+        let clock = chrono::Local
+            .timestamp_opt(resets_at, 0)
+            .single()
+            .unwrap()
+            .format("%H:%M")
+            .to_string();
+        let data = StatusInput {
+            model: Some("Opus 5.5".into()),
+            cwd: Some("/tmp/p".into()),
+            five_hour_pct: Some(0.19),
+            five_hour_resets_at: Some(resets_at),
+            seven_day_pct: Some(0.81),
+            seven_day_resets_at: Some(chrono::Utc::now().timestamp() + 10 * 3600),
+            context_pct: Some(0.42),
+            own_pool: None,
+            own_org: Some("a-very-long-org-name-that-exceeds-the-eighty-column-budget".into()),
+            ..Default::default()
+        };
+        let line = &compact_lines(&data, 80)[0];
+        assert!(line.contains("5h"), "{line:?}");
+        assert!(line.contains("19%"), "{line:?}");
+        assert!(line.contains(&format!("@{clock}")), "{line:?}");
+        assert!(line.contains('⚠'), "{line:?}");
+        // The mark ends the TRUNCATED label: the … left by shorten_str flows
+        // straight into the preserved ⚠ — the tail-keep the fix guarantees
+        // (fleet 01MAPKT87EARR3KBBSBAEJA2WA). Without the reservation the
+        // label ends `…` and no ⚠ reaches the line at all.
+        assert!(line.contains("…⚠"), "{line:?}");
+        assert!(vis(line) <= 80, "{line:?}");
+    }
+
+    #[test]
+    fn warn_mark_pinned_to_truncated_label_tail() {
+        // The seam the fix rides on: a label ending in the warn mark keeps the
+        // mark at the END after shortening, at any budget that forces a cut.
+        // (Budget 1 is the degenerate exception: mark + … is 2 cols by design —
+        // the mark wins over the last column.)
+        for budget in [2, 3, 10, 40] {
+            let label = format!("a-long-enough-org-name{POOL_WARN_MARK}");
+            let shortened = if vis(&label) > budget {
+                match label.strip_suffix(POOL_WARN_MARK) {
+                    Some(name) => format!(
+                        "{}{}",
+                        shorten_str(name, budget.saturating_sub(vis(POOL_WARN_MARK))),
+                        POOL_WARN_MARK
+                    ),
+                    None => shorten_str(&label, budget),
+                }
+            } else {
+                label.clone()
+            };
+            assert!(shortened.ends_with(POOL_WARN_MARK), "{shortened:?}");
+            assert!(vis(&shortened) <= budget, "{shortened:?}");
+        }
     }
 
     #[test]
