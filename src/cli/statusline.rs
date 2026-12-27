@@ -679,6 +679,28 @@ fn reading_fits(
     f != Some(false) && d != Some(false) && (f.is_some() || d.is_some())
 }
 
+/// True when a stdin reading is dated apart from every live window of the `alias` file it can
+/// be compared with, and at least one such comparison exists — the mirror of [`reading_fits`].
+/// A window the reading does not carry, one the file lacks, or an ended one is no comparison
+/// (unknown, not apart). One live window that agrees keeps the reading with that account.
+fn reading_apart_from(
+    dir: &std::path::Path,
+    alias: &str,
+    (five_at, seven_at): (Option<i64>, Option<i64>),
+    now_s: i64,
+) -> bool {
+    use crate::usage::quota::{read_own, SAME_WINDOW_S};
+    let Some(s) = read_own(dir, alias) else {
+        return false;
+    };
+    let cmp = |a: Option<i64>, w: &Option<crate::usage::quota::Window>| match (a, w) {
+        (Some(a), Some(w)) if w.resets_at > now_s => Some((a - w.resets_at).abs() >= SAME_WINDOW_S),
+        _ => None,
+    };
+    let (f, d) = (cmp(five_at, &s.five_hour), cmp(seven_at, &s.seven_day));
+    (f == Some(true) || d == Some(true)) && f != Some(false) && d != Some(false)
+}
+
 /// True when a stdin reading carries a window that the `alias` file also has, still running at
 /// `now_s`, dated apart by `SAME_WINDOW_S` or more. A window the file has already closed is not
 /// a contradiction: the next window of a normal roll has another reset time.
@@ -813,10 +835,11 @@ fn record_quota_diag(
             // a process that began after this login took over (its transcript, created at the
             // first message, or the Claude process itself for a resumed conversation, is not
             // older than the login's first sighting: no grace), or a first reading for an
-            // account with no file yet whose windows are dated apart from every live window of
-            // the alias this session was bound to: not that account's reading, and the login
-            // file names this alias — so a seat older than a login switch can still write the
-            // new account's first quota file (fleet 01MAPK8JASSC8).
+            // account with no file on disk yet whose windows are dated apart from every
+            // comparable live window of the alias this session was bound to: not that
+            // account's reading, and the login file names this alias — so a seat older than
+            // a login switch can still write the new account's first quota file (fleet
+            // 01MAPK8JASSC8). A file that exists but does not read is not a first file: hold.
             // A changed percentage is none: a process that outlived a switch keeps getting new
             // responses of the old account.
             let fits = |prev: Option<&str>| {
@@ -831,8 +854,8 @@ fn record_quota_diag(
                     login_since_ms,
                 ) || match prev {
                     Some(p) if p != acct.alias.as_str() => {
-                        crate::usage::quota::read_own(dir, &acct.alias).is_none()
-                            && reading_contradicts(
+                        !crate::usage::quota::file_exists(dir, &acct.alias)
+                            && reading_apart_from(
                                 dir,
                                 p,
                                 (data.five_hour_resets_at, data.seven_day_resets_at),
@@ -6082,6 +6105,52 @@ mod tests {
         );
         assert_eq!(why, Some(SKIP_UNVERIFIED));
         assert_eq!(std::fs::read(dir2.join("acct-b.json")).unwrap(), b_before);
+    }
+
+    // review P1: a reading that partly agrees with the old account's file (one live window
+    // matches, the other is dated apart) stays with that account — only a reading apart from
+    // EVERY comparable live window of the old file is the new account's first.
+    #[test]
+    fn a_mixed_reading_that_partly_fits_the_old_account_is_still_held() {
+        let now_ms = Q_NOW * 1000;
+        let (_b, dir) = gate_setup(snap_with("acct-a", Some(Q_NOW + 7200), Q_NOW + 86_400));
+        let usage = dir.parent().unwrap();
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-a", now_ms - 100_000).unwrap();
+        crate::usage::logins::establish_session(usage, "1a2b3c4d", "s1", "acct-a", now_ms - 50_000);
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-b", now_ms - 10_000).unwrap();
+        let old = Some(now_ms - 60_000);
+        // 5h dated apart, 7d the same live window as acct-a's: not provably acct-b's
+        let why = gate_run(
+            &dir,
+            "acct-b",
+            Q_NOW + 3 * 86_400,
+            Q_NOW + 86_400,
+            (old, old),
+            now_ms,
+        );
+        assert_eq!(why, Some(SKIP_UNVERIFIED));
+        assert!(!dir.join("acct-b.json").exists());
+    }
+
+    // review P2: an existing but unreadable acct-b file is not "no file yet": the reading is
+    // held and the file is left alone instead of being overwritten as a first file.
+    #[test]
+    fn a_corrupt_existing_file_is_not_treated_as_a_first_file() {
+        let now_ms = Q_NOW * 1000;
+        let (_b, dir, _a_before) = switched_login();
+        std::fs::write(dir.join("acct-b.json"), b"{corrupt").unwrap();
+        let before = std::fs::read(dir.join("acct-b.json")).unwrap();
+        let old = Some(now_ms - 60_000);
+        let why = gate_run(
+            &dir,
+            "acct-b",
+            Q_NOW + 7200,
+            Q_NOW + 5 * 86_400,
+            (old, old),
+            now_ms,
+        );
+        assert_eq!(why, Some(SKIP_UNVERIFIED));
+        assert_eq!(std::fs::read(dir.join("acct-b.json")).unwrap(), before);
     }
 
     // T5: login changed, then the same session id was restarted: the transcript is old, the
