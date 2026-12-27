@@ -20,6 +20,12 @@
 #   CODEFORGE_TOOLCHAIN   cargo +toolchain override for the native pass
 #                         (Windows default: stable-x86_64-pc-windows-msvc — the GNU host has no gcc)
 #   CODEFORGE_WSL_DISTRO  WSL distro for the Linux pass (default: the WSL default distro)
+#   CODEFORGE_TARGET_ROOT  build-output root; check-all uses one of the two fixed slots
+#                          <root>/slot-1 and <root>/slot-2 (ping-pong, per-slot flock — see
+#                          scripts/lib/target-dir.sh)
+#   CODEFORGE_LOCK_TIMEOUT seconds to wait for a free build slot before giving up (default 1800)
+#   CODEFORGE_TARGET_PRUNE set to 1 to delete the previous round's slot contents after a green
+#                          pass (OFF by default — deletion conditions in scripts/lib/target-dir.sh)
 set -euo pipefail
 
 # As the pre-push hook this runs with GIT_DIR (and in a worktree GIT_INDEX_FILE) pointing at the
@@ -32,20 +38,17 @@ cd "$(dirname "$0")/.."
 # shellcheck source-path=SCRIPTDIR/..
 . scripts/lib/target-dir.sh
 
-# Each clone/worktree builds into its own target dir: with a host-wide shared target dir, a test binary
-# keeps the CARGO_MANIFEST_DIR of a removed worktree and reads fixtures from it (2026-12-04).
-# CODEFORGE_TARGET_ROOT=<dir> moves the output out of the repo (small root disk): <dir>/<first 12 hex
-# of sha256 of this clone's `pwd -P`>, still one dir per clone/worktree. Unset: the same hashed dir
-# under the fallback base (CODEFORGE_TARGET_FALLBACK_BASE, default /fast/seats-twgame/tmp) when it
-# exists, else <clone>/target.
-if [ -n "${CODEFORGE_TARGET_ROOT:-}" ]; then
-  CARGO_TARGET_DIR="$(codeforge_hashed_target_dir)"
-  mkdir -p "$CARGO_TARGET_DIR"
-else
-  CARGO_TARGET_DIR="$(codeforge_fallback_target_dir)"
-  [ "$CARGO_TARGET_DIR" = "$PWD/target" ] || mkdir -p "$CARGO_TARGET_DIR"
-fi
-export CARGO_TARGET_DIR
+# Two fixed build slots per host: CODEFORGE_TARGET_ROOT=<dir> moves the cargo output out of the
+# repo (small root disk) into <dir>/slot-1 or <dir>/slot-2; unset, the same two slots under the
+# fallback base (CODEFORGE_TARGET_FALLBACK_BASE, default /fast/seats-twgame/tmp) when it exists,
+# else the classic <clone>/target. The actual pick (least-recently-used free slot, held under an
+# flock for the whole gate) happens after arg parsing below — that mutual exclusion is what makes
+# a shared slot safe: the 2026-12-04 stale-fixture failure (a test binary keeping the
+# CARGO_MANIFEST_DIR of a removed worktree and reading fixtures from it) came from two worktrees
+# writing/reading the same artifacts concurrently. Two slots instead of one so the slot a run
+# leaves behind is always the identifiable previous round, which the (disabled-by-default)
+# end-of-pass prune deletes. package.sh keeps its own per-clone hashed dir (it may run alongside
+# check-all).
 
 WITH_WSL=1
 for arg in "$@"; do
@@ -78,6 +81,20 @@ for arg in "$@"; do
     *) echo "check-all: unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
+
+# Pick the least-recently-used free build slot and hold its lock until this run ends; a second
+# check-all on this host takes the other slot, or queues (up to CODEFORGE_LOCK_TIMEOUT, default
+# 1800s) then fails clearly. --help and --install-hook exited in the loop above, so they never
+# queue. Sets CODEFORGE_PICKED_SLOT; fd 9 stays open in this shell.
+SLOT_ROOT="$(codeforge_slot_root)"
+if [ -n "$SLOT_ROOT" ]; then
+  codeforge_lock_target_slot "$SLOT_ROOT"
+  CARGO_TARGET_DIR="$CODEFORGE_PICKED_SLOT"
+  export CODEFORGE_SLOT_ROOT="$SLOT_ROOT"
+else
+  CARGO_TARGET_DIR="$PWD/target"
+fi
+export CARGO_TARGET_DIR
 
 case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*) IS_WINDOWS=1 ;;
@@ -166,7 +183,7 @@ shellcheck install.sh .githooks/post-checkout scripts/install-checkout-guard.sh 
   scripts/quota-strings-parity.sh scripts/quota-strings-parity.test.sh \
   scripts/check-contrast.sh scripts/check-contrast.test.sh \
   scripts/install-release.sh scripts/install-release.test.sh scripts/repro-check.sh \
-  scripts/package-target-root.test.sh scripts/lib/target-dir.sh
+  scripts/package-target-root.test.sh scripts/target-slots.test.sh scripts/lib/target-dir.sh
 
 step "trinity quota import (fake fleet, tmpfs live dir)"
 ./scripts/trinity-import/trinity-import.test.sh
@@ -210,6 +227,9 @@ step "install-release (fake package.sh, no build; B64)"
 ./scripts/install-release.test.sh
 ./scripts/package-target-root.test.sh
 
+step "fixed build slots: LRU pick, per-slot flock, old-round prune (off by default)"
+./scripts/target-slots.test.sh
+
 # The MSRV, from Cargo.toml's rust-version: the release build must compile with it.
 MSRV=$(grep -m1 '^rust-version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
 if [ "$IS_WINDOWS" = 0 ]; then
@@ -240,5 +260,11 @@ if [ "$IS_WINDOWS" = 1 ] && [ "$WITH_WSL" = 1 ]; then
     echo "check-all: WSL not available — Linux pass SKIPPED (Unix code paths not exercised)." >&2
   fi
 fi
+
+# Old-round cleanup ("收件後自動清掉舊輪輸出"): deletes the contents of the slot this run did
+# NOT use — but only when CODEFORGE_TARGET_PRUNE=1 (OFF by default; the full deletion conditions
+# live in scripts/lib/target-dir.sh). A failed gate skips pruning; the next green pass prunes the
+# extra round, since its LRU pick lands on that slot's counterpart.
+codeforge_prune_other_slot
 
 printf '\n\033[1;32mcheck-all: all gates green\033[0m\n'
