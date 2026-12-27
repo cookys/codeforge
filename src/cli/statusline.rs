@@ -2844,7 +2844,37 @@ mod tests {
         assert!(line.contains("19%"), "{line:?}");
         assert!(line.contains(&format!("@{clock}")), "{line:?}");
         assert!(line.contains('⚠'), "{line:?}");
+        // The mark ends the TRUNCATED label: the … left by shorten_str flows
+        // straight into the preserved ⚠ — the tail-keep the fix guarantees
+        // (fleet 01MAPKT87EARR3KBBSBAEJA2WA). Without the reservation the
+        // label ends `…` and no ⚠ reaches the line at all.
+        assert!(line.contains("…⚠"), "{line:?}");
         assert!(vis(line) <= 80, "{line:?}");
+    }
+
+    #[test]
+    fn warn_mark_pinned_to_truncated_label_tail() {
+        // The seam the fix rides on: a label ending in the warn mark keeps the
+        // mark at the END after shortening, at any budget that forces a cut.
+        // (Budget 1 is the degenerate exception: mark + … is 2 cols by design —
+        // the mark wins over the last column.)
+        for budget in [2, 3, 10, 40] {
+            let label = format!("a-long-enough-org-name{POOL_WARN_MARK}");
+            let shortened = if vis(&label) > budget {
+                match label.strip_suffix(POOL_WARN_MARK) {
+                    Some(name) => format!(
+                        "{}{}",
+                        shorten_str(name, budget.saturating_sub(vis(POOL_WARN_MARK))),
+                        POOL_WARN_MARK
+                    ),
+                    None => shorten_str(&label, budget),
+                }
+            } else {
+                label.clone()
+            };
+            assert!(shortened.ends_with(POOL_WARN_MARK), "{shortened:?}");
+            assert!(vis(&shortened) <= budget, "{shortened:?}");
+        }
     }
 
     #[test]
