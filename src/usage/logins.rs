@@ -221,7 +221,7 @@ pub fn session_gate_at(
         now_ms,
         None,
         &|_| false,
-        &|| true,
+        &|_: Option<&str>| true,
         &|| false,
     )
 }
@@ -233,8 +233,11 @@ pub fn session_gate_at(
 /// (B124 / PM 01M9CP30). While `foreign` holds the session stays bound to its old alias:
 /// Carry, entry unchanged.
 ///
-/// `evidence()`: true when something says this reading is the alias's own (its reset times fit the
-/// alias's file, the process started under this login, or the lane is pinned). A session with
+/// `evidence(prev_alias)`: true when something says this reading is the alias's own (its reset times fit the
+/// alias's file, the process started under this login, the lane is pinned, or the reading is
+/// dated apart from every live window of `prev_alias` — the alias this session was last bound
+/// to — while the alias has no file of its own: a first file for a just-switched login).
+/// A session with
 /// no entry and no evidence gets [`SessionGate::Hold`]: nothing is recorded or filed, and a new
 /// fingerprint alone does not change that. A session already bound to this alias merges unless
 /// `contradicts()` (a carried window dated differently from a live window in the alias's file).
@@ -248,7 +251,7 @@ pub fn session_gate_at_with(
     now_ms: i64,
     api_ms: Option<i64>,
     foreign: &dyn Fn(&str) -> bool,
-    evidence: &dyn Fn() -> bool,
+    evidence: &dyn Fn(Option<&str>) -> bool,
     contradicts: &dyn Fn() -> bool,
 ) -> Result<(SessionGate, Option<i64>)> {
     if !usable_session(session) || !valid_alias(alias) || !clean_fp(fp) {
@@ -272,7 +275,7 @@ pub fn session_gate_at_with(
     // fingerprint alone never promotes it (a process that outlived a login switch keeps getting
     // new responses, a window can roll on one side only).
     let bound_here = sessions.get(session).is_some_and(|p| p.alias == alias);
-    if !bound_here && !evidence() {
+    if !bound_here && !evidence(sessions.get(session).map(|p| p.alias.as_str())) {
         return Ok((SessionGate::Hold, None));
     }
     // A session already bound here still cannot file a window that plainly disagrees with one the
@@ -342,7 +345,7 @@ pub fn establish_session(dir: &Path, root: &str, session: &str, alias: &str, now
             now_ms,
             None,
             &|_| false,
-            &|| true,
+            &|_: Option<&str>| true,
             &|| false,
         );
     }
