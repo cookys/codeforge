@@ -6153,6 +6153,30 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("acct-b.json")).unwrap(), before);
     }
 
+    // review P2 residual: a dangling acct-b.json symlink is a directory entry (which read_own
+    // refuses via O_NOFOLLOW), not "no file yet": hold, and leave the link itself untouched.
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_symlink_is_present_not_a_first_file() {
+        let now_ms = Q_NOW * 1000;
+        let (_b, dir, _a_before) = switched_login();
+        std::os::unix::fs::symlink("nonexistent-target", dir.join("acct-b.json")).unwrap();
+        let old = Some(now_ms - 60_000);
+        let why = gate_run(
+            &dir,
+            "acct-b",
+            Q_NOW + 7200,
+            Q_NOW + 5 * 86_400,
+            (old, old),
+            now_ms,
+        );
+        assert_eq!(why, Some(SKIP_UNVERIFIED));
+        assert_eq!(
+            std::fs::read_link(dir.join("acct-b.json")).unwrap(),
+            std::path::Path::new("nonexistent-target")
+        );
+    }
+
     // T5: login changed, then the same session id was restarted: the transcript is old, the
     // process is newer than the login: rebinds to acct-b and writes
     #[test]

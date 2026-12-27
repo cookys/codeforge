@@ -479,16 +479,22 @@ pub fn read_own(dir: &Path, alias: &str) -> Option<Snapshot> {
     (snap.alias == alias).then_some(snap)
 }
 
-/// Whether the account's snapshot file is on disk at all: a corrupt, oversized, unreadable or
-/// alias-mismatched file counts as present. [`read_own`] answers `None` for both a missing and
-/// an unreadable file, and only a confirmed absence may count as "no file yet" in the session
-/// gate's first-file evidence — anything else holds the reading instead of overwriting it.
+/// Whether the account's snapshot file is on disk at all: a corrupt, oversized, unreadable,
+/// alias-mismatched or dangling-symlink file counts as present. [`read_own`] answers `None`
+/// for both a missing and an unreadable file, and only a confirmed absence may count as
+/// "no file yet" in the session gate's first-file evidence — anything else holds the reading
+/// instead of overwriting it.
 pub fn file_exists(dir: &Path, alias: &str) -> bool {
     if !valid_alias(alias) {
         return false;
     }
-    // an error (unreadable parent, …) reads as present: the gate must hold, not overwrite
-    !matches!(dir.join(format!("{alias}.json")).try_exists(), Ok(false))
+    // symlink_metadata does not follow the final link: a dangling one is still a directory
+    // entry that read_own (O_NOFOLLOW) refuses to read — present, not a first file. Any error
+    // but a confirmed NotFound reads as present too: hold the reading, do not overwrite.
+    !matches!(
+        dir.join(format!("{alias}.json")).symlink_metadata(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound
+    )
 }
 
 /// Read one snapshot file: opened with O_NOFOLLOW | O_NONBLOCK, then the handle must
