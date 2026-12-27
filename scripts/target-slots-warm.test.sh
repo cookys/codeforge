@@ -3,7 +3,9 @@
 # reuse the first build's artifacts on the second run (cargo prints no "Compiling"), not merely
 # pick the same slot name. Each run is a fresh shell shaped like check-all's (pick via the gate
 # helper, then build with CARGO_TARGET_DIR at the picked slot). Uses a throwaway cargo project
-# (no dependencies, offline) in a temp dir.
+# (no dependencies, offline) in a temp dir. Sections 4-5 are moved from feat/build-slots-1228
+# (the not-merged ping-pong+clean design): the no-clean invariant and the classic-./target
+# consumer fallback, reshaped for the warm-slot design.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 command -v cargo >/dev/null 2>&1 || { echo "cargo not on PATH — run this through check-all" >&2; exit 1; }
@@ -64,5 +66,56 @@ grep -q '^from-proj2$' <<<"$out3" || fail "tree B ran tree A's binary: $out3"
 
 # And the artifacts really live in the slot (the first run's output survived into the second).
 [ -d "$slot1/debug" ] || fail "build artifacts not found in the slot"
+
+# 4. Moved from feat/build-slots-1228 (the not-merged ping-pong+clean design; behavior common to
+#    both): there that version refuses to clean a slot whose artifact fingerprint no longer
+#    verifies; here nothing ever cleans, so the same safety property is asserted directly — a
+#    warm slot left TRUNCATED (an interrupted build wiped its debug/ tree) is neither cleaned nor
+#    skipped by the next run: it stays the warm pick, cargo rebuilds in place, and the stale
+#    leftovers survive.
+rm -rf "$slot1/debug"
+echo stale >"$slot1/stale-output"
+out4=$(build_via_gate "$proj")
+grep -q "picked=$slot1" <<<"$out4" || fail "damaged-slot run did not stay on the warm slot-1: $out4"
+grep -q "Compiling slot-warm-probe" <<<"$out4" || fail "damaged warm slot did not rebuild: $out4"
+grep -q '^ok$' <<<"$out4" || fail "rebuilt binary printed the wrong message: $out4"
+[ -e "$slot1/stale-output" ] \
+  || fail "the run cleaned the warm slot's stale leftovers (nothing in this repo deletes)"
+
+# 5. Moved from feat/build-slots-1228 (consumer contract, common to both): no
+#    CODEFORGE_TARGET_ROOT and no fallback base → the slot root is empty and the consumer builds
+#    in the classic <clone>/target; with a base present, the slot root lives under
+#    <base>/codeforge-targets. One check-all-shaped run proves the fallback really builds.
+fallback=$(
+  set -euo pipefail
+  unset CODEFORGE_TARGET_ROOT
+  # shellcheck source-path=SCRIPTDIR/..
+  # shellcheck disable=SC1091  # the sourced lib is not passed to shellcheck on the command line
+  . "$here/lib/target-dir.sh"
+  CODEFORGE_TARGET_FALLBACK_BASE="$T/nosuchbase"
+  export CODEFORGE_TARGET_FALLBACK_BASE
+  root_out="$(codeforge_slot_root)"
+  [ -z "$root_out" ] || { echo "expected an empty slot root, got: $root_out" >&2; exit 1; }
+  cd "$proj"
+  CARGO_TARGET_DIR="$PWD/target" # check-all's else branch: the classic per-clone ./target
+  export CARGO_TARGET_DIR
+  cargo build --offline 2>&1
+  ./target/debug/slot-warm-probe
+)
+grep -q '^ok$' <<<"$fallback" || fail "classic ./target fallback build broken: $fallback"
+[ -f "$proj/target/debug/slot-warm-probe" ] || fail "fallback build did not land in <clone>/target"
+[ ! -e "$T/nosuchbase" ] || fail "the missing fallback base got created"
+fb_root=$(
+  set -euo pipefail
+  unset CODEFORGE_TARGET_ROOT
+  # shellcheck source-path=SCRIPTDIR/..
+  # shellcheck disable=SC1091  # the sourced lib is not passed to shellcheck on the command line
+  . "$here/lib/target-dir.sh"
+  mkdir -p "$T/fb"
+  CODEFORGE_TARGET_FALLBACK_BASE="$T/fb"
+  export CODEFORGE_TARGET_FALLBACK_BASE
+  codeforge_slot_root
+)
+[ "$fb_root" = "$T/fb/codeforge-targets" ] || fail "fallback base mapping changed: $fb_root"
 
 echo "target-slots-warm.test: ok"
