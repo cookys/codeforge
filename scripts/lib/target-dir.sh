@@ -64,8 +64,9 @@ codeforge_slot_stamp() { # <slot-dir>
 # Pick order: the WARM slot first — the one used last (its .stamp is the newest), i.e. usually
 # the last successful run's slot — so consecutive runs keep reusing the same slot and its
 # incremental artifacts instead of rebuilding from scratch every time. Only when that slot is
-# already taken does a run take the other one. The slot a run leaves behind is the one the
-# (disabled-by-default) end-of-pass prune may delete. When both slots are busy the run queues on
+# already taken does a run take the other one. The slot a run leaves behind stays as it is:
+# no end-of-pass prune exists, and the report-only inventory of everything outside the two
+# slots is scripts/target-slots-stale.sh. When both slots are busy the run queues on
 # the warm one, giving up after CODEFORGE_LOCK_TIMEOUT seconds (default 1800 = 30 min) with a
 # clear error, not a hang.
 codeforge_lock_target_slot() { # <slot-root>

@@ -22,7 +22,9 @@
 #   CODEFORGE_WSL_DISTRO  WSL distro for the Linux pass (default: the WSL default distro)
 #   CODEFORGE_TARGET_ROOT  build-output root; check-all uses one of the two fixed slots
 #                          <root>/slot-1 and <root>/slot-2 (warm slot preferred, per-slot flock
-#                          — see scripts/lib/target-dir.sh)
+#                          — see scripts/lib/target-dir.sh). The WSL Linux pass resolves its own
+#                          root the same way inside WSL: set CODEFORGE_TARGET_ROOT in the WSL
+#                          environment to pin the Linux-side slots, else they land per-clone.
 #   CODEFORGE_LOCK_TIMEOUT seconds to wait for a free build slot before giving up (default 1800)
 set -euo pipefail
 
@@ -230,6 +232,8 @@ step "fixed build slots: warm-slot pick, per-slot flock, no deletion"
 ./scripts/target-slots.test.sh
 step "fixed build slots: warm slot pays (real cargo incremental reuse)"
 ./scripts/target-slots-warm.test.sh
+step "fixed build slots: WSL Linux pass locks a slot (no third directory)"
+./scripts/wsl-linux-pass.test.sh
 
 # The MSRV, from Cargo.toml's rust-version: the release build must compile with it.
 MSRV=$(grep -m1 '^rust-version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
@@ -247,14 +251,14 @@ if [ "$IS_WINDOWS" = 1 ] && [ "$WITH_WSL" = 1 ]; then
     step "Linux pass via WSL: clippy + test"
     WSL=(wsl.exe)
     [ -n "${CODEFORGE_WSL_DISTRO:-}" ] && WSL=(wsl.exe -d "$CODEFORGE_WSL_DISTRO")
-    # Separate target dir on the Linux filesystem: /mnt/c is slow and must not mix with the
-    # Windows target/. The path is passed as an argument so no quoting survives two shells.
+    # The path is passed as an argument so no quoting survives two shells. The Linux pass builds
+    # under the same two-slot discipline as this host pass: scripts/lib/wsl-linux-pass.sh locks
+    # one of the two fixed slots of the WSL-side slot root for its lifetime (a lock timeout
+    # fails the pass), and with no slot root it says so and falls back to the per-clone
+    # ./target — never a third, unlocked directory (the old
+    # $HOME/.cache/codeforge-check-target was exactly that, outside the slots' mutex).
     "${WSL[@]}" -e bash -lc '
-      set -euo pipefail
-      cd "$(wslpath -u "$1")"
-      export CARGO_TARGET_DIR="$HOME/.cache/codeforge-check-target"
-      cargo clippy --all-targets -- -D warnings
-      ./scripts/test-flake-guard.sh cargo
+      cd "$(wslpath -u "$1")" && bash scripts/lib/wsl-linux-pass.sh
     ' _ "$(pwd -W)"
   else
     echo
