@@ -236,7 +236,9 @@ pub fn session_gate_at(
 /// `evidence(prev_alias)`: true when something says this reading is the alias's own (its reset times fit the
 /// alias's file, the process started under this login, the lane is pinned, or the reading is
 /// dated apart from every live window of `prev_alias` — the alias this session was last bound
-/// to — while the alias has no file of its own: a first file for a just-switched login).
+/// to — while the alias has no file of its own: a first file for a just-switched login; the
+/// reading's own windows must be live there too, since an ended window is the old account's
+/// previous window, not evidence of the new one).
 /// A session with
 /// no entry and no evidence gets [`SessionGate::Hold`]: nothing is recorded or filed, and a new
 /// fingerprint alone does not change that. A session already bound to this alias merges unless

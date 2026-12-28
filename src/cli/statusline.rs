@@ -681,8 +681,11 @@ fn reading_fits(
 
 /// True when a stdin reading is dated apart from every live window of the `alias` file it can
 /// be compared with, and at least one such comparison exists — the mirror of [`reading_fits`].
-/// A window the reading does not carry, one the file lacks, or an ended one is no comparison
-/// (unknown, not apart). One live window that agrees keeps the reading with that account.
+/// A comparison needs both sides live at `now_s`: an ended reading window is that very
+/// account's previous window (the file only moves to the next one after the current window
+/// rolls), so a stale reading of the old account proves nothing about a new account — dating
+/// it apart would file it as the new account's first. One live window that agrees keeps the
+/// reading with that account.
 fn reading_apart_from(
     dir: &std::path::Path,
     alias: &str,
@@ -694,7 +697,9 @@ fn reading_apart_from(
         return false;
     };
     let cmp = |a: Option<i64>, w: &Option<crate::usage::quota::Window>| match (a, w) {
-        (Some(a), Some(w)) if w.resets_at > now_s => Some((a - w.resets_at).abs() >= SAME_WINDOW_S),
+        (Some(a), Some(w)) if w.resets_at > now_s && a > now_s => {
+            Some((a - w.resets_at).abs() >= SAME_WINDOW_S)
+        }
         _ => None,
     };
     let (f, d) = (cmp(five_at, &s.five_hour), cmp(seven_at, &s.seven_day));
@@ -835,11 +840,13 @@ fn record_quota_diag(
             // a process that began after this login took over (its transcript, created at the
             // first message, or the Claude process itself for a resumed conversation, is not
             // older than the login's first sighting: no grace), or a first reading for an
-            // account with no file on disk yet whose windows are dated apart from every
+            // account with no file on disk yet whose live windows are dated apart from every
             // comparable live window of the alias this session was bound to: not that
             // account's reading, and the login file names this alias — so a seat older than
             // a login switch can still write the new account's first quota file (fleet
-            // 01MAPK8JASSC8). A file that exists but does not read is not a first file: hold.
+            // 01MAPK8JASSC8). Both sides live: an ended reading window is the old account's
+            // own previous window, not evidence of the new one. A file that exists but does
+            // not read is not a first file: hold.
             // A changed percentage is none: a process that outlived a switch keeps getting new
             // responses of the old account.
             let fits = |prev: Option<&str>| {
@@ -6108,6 +6115,27 @@ mod tests {
         );
         assert_eq!(why, Some(SKIP_UNVERIFIED));
         assert_eq!(std::fs::read(dir2.join("acct-b.json")).unwrap(), b_before);
+    }
+
+    // terra P1 (fleet 01MATGZHJN91GVPFBB61XX0R4Q): the old session's reading is acct-a's own
+    // PREVIOUS window — another acct-a session has moved acct-a's file to the next live window,
+    // so the stale reading is dated apart from it. That must not count as acct-b's first file:
+    // an ended reading window is the old account's own past, not evidence of the new account.
+    // Held, and acct-b stays unwritten.
+    #[test]
+    fn a_stale_old_account_reading_does_not_write_the_new_accounts_first_file() {
+        let now_ms = Q_NOW * 1000;
+        // acct-a's file was updated to a new live 5h window; the login is now acct-b (no file)
+        let (_b, dir) = gate_setup(snap_with("acct-a", Some(Q_NOW + 7200), Q_NOW + 86_400));
+        let usage = dir.parent().unwrap();
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-a", now_ms - 100_000).unwrap();
+        crate::usage::logins::establish_session(usage, "1a2b3c4d", "s1", "acct-a", now_ms - 50_000);
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-b", now_ms - 10_000).unwrap();
+        let old = Some(now_ms - 60_000);
+        // the old session's reading still carries acct-a's previous, already-ended windows
+        let why = gate_run(&dir, "acct-b", Q_NOW - 60, Q_NOW - 60, (old, old), now_ms);
+        assert_eq!(why, Some(SKIP_UNVERIFIED));
+        assert!(!dir.join("acct-b.json").exists());
     }
 
     // review P1: a reading that partly agrees with the old account's file (one live window
