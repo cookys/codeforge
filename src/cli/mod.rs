@@ -330,7 +330,7 @@ pub enum UsageAction {
         /// 額外收集的 Claude 設定目錄（絕對路徑，可重複；之後自動重掃）
         #[arg(long = "claude-dir", value_name = "PATH")]
         claude_dirs: Vec<std::path::PathBuf>,
-        /// 只重探一個帳號（需與 --alias 一起給）：該 harness 強制探測一次（忽略 10 分鐘快取），其他網路
+        /// 只重探一個帳號（需與 --alias 一起給）：該 harness 強制探測一次（忽略快取），其他網路
         /// fetcher 只讀快取、不 spawn、不連網
         #[arg(
             long,

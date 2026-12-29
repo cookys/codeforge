@@ -513,7 +513,7 @@ Claude/GPT pool 的鍵是 `agyclaude-<hash8>`（實作 `src/usage/agy.rs`）。
 - **換算**：輸出是**剩餘**比例，`quota::Window.pct`（**已用**比例 0.0–1.0）= `1 − 剩餘/100`；
   `resets_at` = 重置時間的 unix 秒。
 - **快取**：原始輸出存 `<live_base>/codeforge/usage/agy-usage.json`（`{"observed_ms", "text"}`、
-  0600、原子寫入），至多每 10 分鐘重跑一次（期間不 spawn `agy`）；跑失敗時改用不超過 6 小時
+  0600、原子寫入），至多每 60 分鐘重跑一次（期間不 spawn `agy`）；跑失敗時改用不超過 6 小時
   （同配額快照的 `MAX_AGE_MS`）的快取，再沒有就本次不收集。
 - **逾時／關斷**：`agy` 與 headless CLI 同一個包裝跑（`platform::low_priority_command`：Unix
   `nice -n 19 timeout 20`、Windows 殺 pid 的看門狗），20 秒後被殺；exit 0 的 stdout 才算輸出。
@@ -548,7 +548,7 @@ Claude/GPT pool 的鍵是 `agyclaude-<hash8>`（實作 `src/usage/agy.rs`）。
   仍只回 grok 快照。0600、原子寫入，同其他 usage 快取。未滿 10 分鐘就用快取、不打端點（有 `bot_pct`
   時一併回 grokbot 快照）。否則打端點：解析成功就覆寫快取並回傳；Denied、失敗或解析失敗時，若快取未超過
   6 小時（`quota::MAX_AGE_MS`）就用快取，否則這次不收集。
-- **關斷**：環境變數 `CODEFORGE_USAGE_GROK=0` 時什麼都不讀（包括快取，不輸出 grok 或 grokbot 列）、不打端點。
+- **預設關閉**（PM 2026-12-29：額度只經官方程式讀，不自己拿登入權杖打端點）：環境變數 `CODEFORGE_USAGE_GROK=1` 才讀，否則什麼都不讀（包括快取，不輸出 grok 或 grokbot 列）、不打端點。
 - **鍵**：`hash8` 是這台 `$HOME`（canonicalized）的 `alias::path_hash8`。
 
 ## kimi 配額（本機 `kimi` Code CLI 的 5 小時與週配額）
@@ -579,7 +579,7 @@ Claude/GPT pool 的鍵是 `agyclaude-<hash8>`（實作 `src/usage/agy.rs`）。
   的 `pct`／`resets_at`（0600、原子寫入，同其他 usage 快取）。未滿 10 分鐘就用快取、不打端點。
   否則打端點：解析成功就覆寫快取並回傳；Denied、失敗或解析失敗時，若快取未超過 6 小時
   （`quota::MAX_AGE_MS`）就用快取，否則這次不收集。
-- **關斷**：環境變數 `CODEFORGE_USAGE_KIMI=0` 時什麼都不讀（包括憑證檔與快取）、不打端點。
+- **預設關閉**（PM 2026-12-29：額度只經官方程式讀，不自己拿登入權杖打端點）：環境變數 `CODEFORGE_USAGE_KIMI=1` 才讀，否則什麼都不讀（包括憑證檔與快取）、不打端點。
 - **鍵**：`hash8` 是這台 `$HOME`（canonicalized）的 `alias::path_hash8`。
 
 ## trinity 配額（自報）
@@ -721,7 +721,7 @@ collect 本身持有 `<data_dir>/usage/collect.lock`（flock）：`collect --qui
 
 `collect --harness <h> --alias <a>`（兩者必須一起給）只重探一個帳號：h 是
 `claude`／`codex`／`agy`／`grok`／`kimi`／`trinity`。指定 harness 若是 agy／grok／kimi，
-這次忽略它的 10 分鐘快取、強制 live fetch 一次（失敗照既有規則退回 6 小時內的較舊快取）；
+這次忽略它的快取、強制 live fetch 一次（失敗照既有規則退回 6 小時內的較舊快取）；
 其他 agy／grok／kimi 只讀快取、不 spawn、不連網（快取 6 小時內才入列，否則這輪沒有那列）；
 claude／codex／trinity 沒有網路探測，照讀本機檔。然後在產生的快照裡找 harness 相符且
 alias 等於 `<a>` 的那一列（claude 另比對 claude root 的登入 alias）：找不到就不寫

@@ -203,7 +203,7 @@ fn collect_and_summarize(
             (None, _) => quota::Probe::Normal,
         }
     };
-    // the host's agy account: the two pools of `agy -p /usage` (10-min cache, 20 s timeout,
+    // the host's agy account: the two pools of `agy -p /usage` (60-min cache, 20 s timeout,
     // CODEFORGE_USAGE_AGY=0 to never spawn)
     let agy_snaps = agy::snapshots(
         &usage_dir,
@@ -213,7 +213,7 @@ fn collect_and_summarize(
         agy::run_agy,
     );
     // the host's grok CLI account: weekly quota from the billing API (10-min cache, 10 s
-    // timeout, CODEFORGE_USAGE_GROK=0 to read nothing at all, cache included)
+    // timeout, off unless CODEFORGE_USAGE_GROK=1: nothing is read, cache included)
     let grok_snaps = if grok::disabled() {
         Vec::new()
     } else {
@@ -226,7 +226,7 @@ fn collect_and_summarize(
         )
     };
     // the host's kimi Code CLI account: 5h and weekly quota from the usages API (10-min cache,
-    // 8 s timeout, CODEFORGE_USAGE_KIMI=0 to read nothing at all, cache included)
+    // 8 s timeout, off unless CODEFORGE_USAGE_KIMI=1: nothing is read, cache included)
     let kimi_snaps = if kimi::disabled() {
         Vec::new()
     } else {
