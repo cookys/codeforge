@@ -255,6 +255,8 @@ fn collect_probe_cli(
     .env("CODEFORGE_DATA_DIR", &e.data)
     .env("CODEX_HOME", &e.codex)
     .env("AUTOPILOT_LIVE_DIR", live)
+    // off by default; the probe round under test names grok
+    .env("CODEFORGE_USAGE_GROK", "1")
     .env(
         "CODEFORGE_ACCOUNTS_FILE",
         e._tmp.path().join("accounts.toml"),

@@ -16,7 +16,7 @@
 //!
 //! The key is the `path_hash8` of the host's home dir — the same Google account on two hosts is
 //! two rows until the operator names them. The capture is cached at
-//! `<cache_dir>/agy-usage.json` (0600, atomic) and at most 10 minutes old; a failed run falls
+//! `<cache_dir>/agy-usage.json` (0600, atomic) and at most 60 minutes old; a failed run falls
 //! back to a cache not older than [`quota::MAX_AGE_MS`]. A parsed run is `auth_state: ok`; a
 //! failed or unparsable run is `unknown` (the cache's numbers stand, this attempt's verdict is
 //! the row's state); an old cache without the field reads as `unknown`.
@@ -36,7 +36,7 @@ use super::quota;
 /// The `agy` binary (resolved on PATH; no `agy` on PATH is no capture, not an error).
 const BIN: &str = "agy";
 /// The capture is rerun at most this often.
-pub const CACHE_MS: i64 = 10 * 60 * 1000;
+pub const CACHE_MS: i64 = 60 * 60 * 1000;
 /// A `agy -p /usage` that runs longer is killed.
 pub const TIMEOUT_S: u64 = 20;
 /// Set to `0`: never spawn `agy`.
@@ -437,10 +437,10 @@ mod tests {
     fn a_stale_cache_is_returned_when_the_run_fails() {
         let dir = tempfile::tempdir().unwrap();
         // older than CACHE_MS, younger than quota::MAX_AGE_MS
-        write_cache(dir.path(), NOW_MS - 11 * 60_000, CAPTURE);
+        write_cache(dir.path(), NOW_MS - 61 * 60_000, CAPTURE);
         let got = snapshots(dir.path(), &home(), NOW_MS, quota::Probe::Normal, || None);
         assert_eq!(got.len(), 2);
-        assert_eq!(got[0].written_at_ms, NOW_MS - 11 * 60_000);
+        assert_eq!(got[0].written_at_ms, NOW_MS - 61 * 60_000);
         // an over-aged cache is not returned
         std::fs::remove_file(dir.path().join(CACHE_FILE)).unwrap();
         write_cache(dir.path(), NOW_MS - 7 * 3_600_000, CAPTURE);
@@ -459,7 +459,7 @@ mod tests {
     fn snapshots_carry_the_run_verdict_as_auth_state() {
         let dir = tempfile::tempdir().unwrap();
         // a stale cache (new format): a failed run returns it, `unknown`
-        write_cache_at(dir.path(), NOW_MS - 11 * 60_000, CAPTURE, Some("ok"));
+        write_cache_at(dir.path(), NOW_MS - 61 * 60_000, CAPTURE, Some("ok"));
         let got = snapshots(dir.path(), &home(), NOW_MS, quota::Probe::Normal, || None);
         assert_eq!(got.len(), 2);
         assert!(got
@@ -554,12 +554,12 @@ mod tests {
     fn cache_only_reads_a_stale_cache_without_calling_run() {
         let dir = tempfile::tempdir().unwrap();
         // older than CACHE_MS, younger than quota::MAX_AGE_MS
-        write_cache(dir.path(), NOW_MS - 11 * 60_000, CAPTURE);
+        write_cache(dir.path(), NOW_MS - 61 * 60_000, CAPTURE);
         let got = snapshots(dir.path(), &home(), NOW_MS, quota::Probe::CacheOnly, || {
             panic!("run must not be called in CacheOnly mode")
         });
         assert_eq!(got.len(), 2);
-        assert_eq!(got[0].written_at_ms, NOW_MS - 11 * 60_000);
+        assert_eq!(got[0].written_at_ms, NOW_MS - 61 * 60_000);
     }
 
     #[test]
@@ -607,16 +607,16 @@ mod tests {
     #[test]
     fn an_unparsable_run_falls_back_to_the_stale_cache_without_rewriting_it() {
         let dir = tempfile::tempdir().unwrap();
-        write_cache(dir.path(), NOW_MS - 11 * 60_000, CAPTURE);
+        write_cache(dir.path(), NOW_MS - 61 * 60_000, CAPTURE);
         let got = snapshots(dir.path(), &home(), NOW_MS, quota::Probe::Normal, || {
             Some("garbage\n".into())
         });
         assert_eq!(got.len(), 2);
-        assert_eq!(got[0].written_at_ms, NOW_MS - 11 * 60_000);
+        assert_eq!(got[0].written_at_ms, NOW_MS - 61 * 60_000);
         // the cache was not overwritten with the garbage
         let c: Cache =
             serde_json::from_slice(&std::fs::read(dir.path().join(CACHE_FILE)).unwrap()).unwrap();
-        assert_eq!(c.observed_ms, NOW_MS - 11 * 60_000);
+        assert_eq!(c.observed_ms, NOW_MS - 61 * 60_000);
         assert_eq!(c.text, CAPTURE);
     }
 

@@ -17,7 +17,8 @@
 //! each window's `pct` and `resets_at` only (0600, atomic), at most 10 minutes old. A denied,
 //! failed, or unparsable fetch falls back to a cache not older than [`quota::MAX_AGE_MS`]; a
 //! denial with no such cache leaves one row carrying only its state (both windows null), a
-//! failure leaves nothing. `CODEFORGE_USAGE_KIMI=0` reads nothing and calls nothing. The
+//! failure leaves nothing. Off unless `CODEFORGE_USAGE_KIMI=1`:
+//! this reader sends the login token itself (PM 2026-12-29: official programs only). The
 //! `kimi` binary is not required.
 
 use chrono::{DateTime, Utc};
@@ -345,10 +346,10 @@ pub fn snapshots(
     }
 }
 
-/// [`ENV_DISABLE`] `=0`: the caller skips [`snapshots`] entirely, so not even the cache is
+/// Anything but [`ENV_DISABLE`] `=1`: the caller skips [`snapshots`] entirely, so not even the cache is
 /// read or reported.
 pub fn disabled() -> bool {
-    std::env::var(ENV_DISABLE).is_ok_and(|v| v == "0")
+    !std::env::var(ENV_DISABLE).is_ok_and(|v| v == "1")
 }
 
 /// `KIMI_CODE_HOME` when set and non-empty, else `<home>/.kimi-code`.

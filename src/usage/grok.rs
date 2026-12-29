@@ -19,8 +19,9 @@
 //! `{"observed_ms","pct","resets_at"}` plus optional `"bot_pct"` (0600, atomic), at most
 //! 10 minutes old. A denied, failed, or unparsable fetch falls back to a cache not older than
 //! [`quota::MAX_AGE_MS`]; a denial with no such cache leaves one row carrying only its state
-//! (both windows null), a failure leaves nothing. `CODEFORGE_USAGE_GROK=0` reads nothing and
-//! calls nothing.
+//! (both windows null), a failure leaves nothing. Off unless
+//! `CODEFORGE_USAGE_GROK=1`: this reader sends the login token itself (PM 2026-12-29: official
+//! programs only).
 
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
@@ -374,7 +375,7 @@ pub fn snapshots(
     }
 }
 
-/// [`ENV_DISABLE`] `=0`: the caller skips [`snapshots`] entirely, so not even the cache is
+/// Anything but [`ENV_DISABLE`] `=1`: the caller skips [`snapshots`] entirely, so not even the cache is
 /// read or reported (review g1).
 pub fn disabled() -> bool {
     disabled_with(std::env::var(ENV_DISABLE).ok())
@@ -383,7 +384,7 @@ pub fn disabled() -> bool {
 /// The injected core of [`disabled`]: the [`ENV_DISABLE`] value as a
 /// parameter, so tests never touch the process env (B90).
 fn disabled_with(v: Option<String>) -> bool {
-    v.as_deref() == Some("0")
+    v.as_deref() != Some("1")
 }
 
 /// The live quota. [`ENV_DISABLE`] `=0` returns [`Fetch::Failed`] before PATH is read and
@@ -1300,7 +1301,10 @@ mod tests {
             "the collect step skips grok::snapshots, cache included"
         );
         assert!(!disabled_with(Some("1".into())));
-        assert!(!disabled_with(None));
+        assert!(
+            disabled_with(None),
+            "unset is off: this reader sends the login token itself"
+        );
         // Failed is a unit variant: it has no string to carry the login.
         assert!(matches!(fetch_live_with(home.path(), true), Fetch::Failed));
     }
