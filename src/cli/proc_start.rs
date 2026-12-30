@@ -90,6 +90,55 @@ pub fn claude_start_ms_at(root: &Path, from_pid: u32, clk_tck: u64) -> Option<i6
     None
 }
 
+/// Script hosts a status line may be piped through (autopilot's tee is a node script). Node names
+/// its main thread `MainThread`.
+const SCRIPT_HOSTS: &[&str] = &["node", "MainThread"];
+
+/// Does the Claude Code process that spawned `from_pid` have a non-empty `name` in its environment?
+///
+/// Claude Code strips the token variable from what it spawns (status line, hooks), so the child
+/// alone cannot tell a token seat from a login seat. Only **presence** is answered: the value is
+/// never returned, logged or stored. Only shells, wrappers and script hosts may stand between; any
+/// other program (a test runner, another tool) means Claude Code did not spawn this for itself, and
+/// there is no evidence (`None`), as when the environment cannot be read.
+pub fn claude_env_present_at(root: &Path, from_pid: u32, name: &str) -> Option<bool> {
+    let mut pid = stat_of(root, from_pid)?.0;
+    for _ in 0..MAX_ANCESTORS {
+        if pid <= 1 {
+            return None;
+        }
+        let dir = root.join(pid.to_string());
+        if is_claude(root, pid) {
+            let env = std::fs::read(dir.join("environ")).ok()?;
+            return Some(env.split(|b| *b == 0).any(|kv| {
+                kv.strip_prefix(name.as_bytes())
+                    .and_then(|r| r.strip_prefix(b"="))
+                    .is_some_and(|v| !v.is_empty())
+            }));
+        }
+        let comm = std::fs::read_to_string(dir.join("comm")).ok()?;
+        let comm = comm.trim();
+        if !WRAPPERS.contains(&comm) && !SCRIPT_HOSTS.contains(&comm) {
+            return None;
+        }
+        pid = stat_of(root, pid)?.0;
+    }
+    None
+}
+
+/// [`claude_env_present_at`] for the running process; `None` off Linux.
+pub fn claude_env_present(name: &str) -> Option<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        claude_env_present_at(Path::new("/proc"), std::process::id(), name)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = name;
+        None
+    }
+}
+
 /// The running process's own answer (`/proc`, `sysconf(_SC_CLK_TCK)`); `None` off Linux.
 pub fn claude_start_ms() -> Option<i64> {
     #[cfg(target_os = "linux")]
@@ -174,6 +223,58 @@ mod tests {
         proc(t.path(), 300, 200, "sh", 9001);
         proc(t.path(), 400, 300, "codeforge", 9002);
         assert_eq!(claude_start_ms_at(t.path(), 400, 100), None);
+    }
+
+    const VAR: &str = "CLAUDE_CODE_OAUTH_TOKEN";
+
+    fn env(root: &Path, pid: u32, bytes: &[u8]) {
+        std::fs::write(root.join(pid.to_string()).join("environ"), bytes).unwrap();
+    }
+
+    // fleet 01MB2TY1: the main process has the variable, the shell and this process do not
+    #[test]
+    fn the_spawning_claudes_variable_is_seen_through_shells_and_node() {
+        let t = tree();
+        proc(t.path(), 100, 1, "claude", 1);
+        env(t.path(), 100, b"A=1\0CLAUDE_CODE_OAUTH_TOKEN=x\0");
+        proc(t.path(), 200, 100, "sh", 2);
+        env(t.path(), 200, b"A=1\0");
+        proc(t.path(), 250, 200, "node", 3);
+        proc(t.path(), 300, 250, "codeforge", 4);
+        assert_eq!(claude_env_present_at(t.path(), 300, VAR), Some(true));
+    }
+
+    #[test]
+    fn a_claude_without_it_or_with_an_empty_or_longer_name_is_a_plain_no() {
+        for e in [
+            &b"A=1\0"[..],
+            b"CLAUDE_CODE_OAUTH_TOKEN=\0",
+            b"CLAUDE_CODE_OAUTH_TOKEN_FILE=x\0",
+            b"XCLAUDE_CODE_OAUTH_TOKEN=x\0",
+        ] {
+            let t = tree();
+            proc(t.path(), 50, 1, "claude", 1);
+            env(t.path(), 50, b"CLAUDE_CODE_OAUTH_TOKEN=outer\0");
+            // the nearest Claude is the one asked, never the one above it
+            proc(t.path(), 100, 50, "2.1.354", 1);
+            env(t.path(), 100, e);
+            proc(t.path(), 300, 100, "codeforge", 4);
+            assert_eq!(claude_env_present_at(t.path(), 300, VAR), Some(false));
+        }
+    }
+
+    #[test]
+    fn another_program_between_or_an_unreadable_environment_is_no_evidence() {
+        let t = tree();
+        proc(t.path(), 100, 1, "claude", 1);
+        env(t.path(), 100, b"CLAUDE_CODE_OAUTH_TOKEN=x\0");
+        proc(t.path(), 200, 100, "cargo", 2);
+        proc(t.path(), 300, 200, "codeforge", 4);
+        assert_eq!(claude_env_present_at(t.path(), 300, VAR), None);
+        let t = tree();
+        proc(t.path(), 100, 1, "claude", 1);
+        proc(t.path(), 300, 100, "codeforge", 4);
+        assert_eq!(claude_env_present_at(t.path(), 300, VAR), None);
     }
 
     #[test]
