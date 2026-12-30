@@ -2614,9 +2614,9 @@ mod tests {
             version: Some("2.1.318".into()),
             context_pct: Some(0.31),
             five_hour_pct: Some(0.08),
-            five_hour_resets_at: Some(chrono::Utc::now().timestamp() + 1800),
+            five_hour_resets_at: Some(chrono::Utc::now().timestamp() + 1830),
             seven_day_pct: Some(0.46),
-            seven_day_resets_at: Some(chrono::Utc::now().timestamp() + 5 * 86400),
+            seven_day_resets_at: Some(chrono::Utc::now().timestamp() + 5 * 86400 + 1830),
             ..Default::default()
         };
         let with = StatusInput {
