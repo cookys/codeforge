@@ -24,7 +24,7 @@ pub struct LanePin {
 /// it actually logged in as, and an alias in its environment is never an identity (it may be
 /// stale or set wrong at seat start; the reading would land in another account's file).
 /// Otherwise returns the Claude config dir and the override alias when accepted. Only the
-/// token env's **presence** is checked; its value is never read. Pure: callers pass env
+/// token env's **presence** is checked; its value is never used. Pure: callers pass env
 /// values in so tests never mutate process env.
 pub fn lane_pin(
     alias_raw: Option<&str>,
@@ -47,8 +47,11 @@ pub fn lane_pin_from_env() -> Option<LanePin> {
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
     let cfg = std::env::var("CLAUDE_CONFIG_DIR").ok();
     let alias = std::env::var(alias::ACCOUNT_ALIAS_ENV).ok();
-    // Only the variable's presence is checked; its value is never read.
-    let token_present = std::env::var_os(TOKEN_ENV).is_some_and(|v| !v.is_empty());
+    // Presence only, never the value. Claude Code strips the variable from what it spawns, so a
+    // status line or hook asks the Claude process above it (fleet 01MB2TY1).
+    let own = std::env::var_os(TOKEN_ENV).is_some_and(|v| !v.is_empty());
+    let token_present =
+        own || crate::cli::proc_start::claude_env_present(TOKEN_ENV).unwrap_or(false);
     lane_pin(alias.as_deref(), token_present, cfg.as_deref(), &home)
 }
 
