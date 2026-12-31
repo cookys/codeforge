@@ -7,6 +7,9 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 fail() { echo "FAIL: $*" >&2; exit 1; }
+repo=$(cd "$here/.." && pwd)
+target_before=absent
+[ ! -e "$repo/target" ] || target_before=present
 
 # check-all routes the Linux pass through the lib script and assigns no hardcoded target dir
 # (mentions in comments are fine; only an actual assignment resurrects the third directory)
@@ -30,13 +33,19 @@ chmod +x "$T/bin/cargo"
 PATH="$T/bin:$PATH"
 export PATH
 
+# The pass runs in a copy of scripts/: without a slot root it creates <clone>/target, and an empty
+# target/ left in the real clone failed package-target-root.test.sh on the next check-all run.
+clone="$T/clone"
+mkdir -p "$clone"
+cp -R "$here" "$clone/scripts"
+
 run_pass() { # <fallback-base> [target-root] — run the pass, print its stderr
   local base="$1" root="${2:-}" out
   out="$(
-    cd "$here/.."
+    cd "$clone"
     env CODEFORGE_TARGET_ROOT="$root" \
       CODEFORGE_TARGET_FALLBACK_BASE="$base" \
-      bash "$here/lib/wsl-linux-pass.sh" 2>&1 >/dev/null
+      bash "$clone/scripts/lib/wsl-linux-pass.sh" 2>&1 >/dev/null
   )"
   printf '%s\n' "$out"
 }
@@ -72,6 +81,8 @@ fi
 : >"$T/cargo-envs"
 out=$(run_pass "$T/nonexistent-base")
 grep -q "no slot root" <<<"$out" || fail "the pass was silent about having no slot root: $out"
-assert_envs "$(cd "$here/.." && pwd)/target"
+assert_envs "$clone/target"
+[ "$target_before" = present ] || [ ! -e "$repo/target" ] \
+  || fail "the test left a target/ dir in the real clone: $repo/target"
 
 echo "wsl-linux-pass.test.sh: ok"
