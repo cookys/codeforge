@@ -169,6 +169,7 @@ mod tests {
         let check = super::super::seat_pool::PoolCheckResult {
             check: super::super::seat_pool::PoolCheck::Ok,
             registered_pool: Some("pool-a".into()),
+            pool_name: Some("pool-a".into()),
             aliases: vec!["acct-11111111".into()],
         };
         let base = |alias: Option<&str>| LanePin {

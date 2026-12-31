@@ -174,7 +174,7 @@ pub fn run(ctx: &db::Context) -> Result<()> {
         data.own_pool = if is_token {
             match check.as_ref() {
                 Some(c) if c.check == crate::usage::seat_pool::PoolCheck::Ok => c
-                    .registered_pool
+                    .pool_name
                     .as_deref()
                     .map(|p| p.chars().filter(|c| !c.is_control()).take(64).collect()),
                 _ => None,
@@ -2299,13 +2299,7 @@ const POOL_ALIAS_ENV: &str = "CODEFORGE_POOL_ALIAS_FILE";
 /// unset, missing, unreadable or has no such row. Only columns 1 and 3 are used; column 2 (a
 /// token file path) is never opened. Lines starting with `#` and blank lines are skipped.
 fn pool_name_from_table(text: &str, alias: &str) -> Option<String> {
-    text.lines()
-        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
-        .find_map(|l| {
-            let mut c = l.split('\t');
-            let (name, _path, acct) = (c.next()?, c.next()?, c.next()?);
-            (acct.trim() == alias && !name.trim().is_empty()).then(|| name.trim().to_string())
-        })
+    crate::usage::seat_pool::pool_name_for_alias(text, alias)
 }
 
 /// Table name for `alias`, or the alias itself; never fails and never blocks.

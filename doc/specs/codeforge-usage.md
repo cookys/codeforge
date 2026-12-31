@@ -210,16 +210,18 @@ statusline 每次渲染，以及 `usage collect` 對每個解析出登入的 Cla
 
 登入型行程（沒有 `CLAUDE_CODE_OAUTH_TOKEN`）不採用 `CODEFORGE_ACCOUNT_ALIAS`（fleet 01MAPKT87E）：實際登入的帳號才是身分，覆寫只在有權杖時成立。別名與登入推出的別名不符時以登入為準，session 檢視 `quota.warn` 寫 `alias_overridden_by_login`（不含 email）。`codeforge.quota/1` 檔一律有 `org_id` 鍵：已知寫值，覆寫路徑不知道就寫 `null`（讀取端視同缺欄位），不借別人的。
 
-**註冊席位池歸屬（`usage::seat_pool`）**：token lane 在 `lane_pin` 回 Some 之後，再依 `FLEET_SEAT` 與對照表查 `<home>/.local/state/fleet/` 下的來源（讀取上限：紀錄 64 KiB、表格 256 KiB，`open_no_follow`、只讀正規檔、不跟隨 FIFO）：`seat-pool-courier/<seat>.json` 與 `seat-pool/<seat>.json`（只取 `pool`、`quota_alias`、`kind`、`decl`、`written_at_ms`、`registered_by`，不解析 `pool_key`；`registered_by == "courier-derived"` 視同不存在；兩者皆存時取 `written_at_ms` 較大者、相等取 courier）、`seat-launch-records/<seat>.json`（只取 `pool`）、對照表 TSV（第 1 欄 pool 名、第 3 欄帳號別名；第 2 欄是 token 檔路徑，永不開啟或使用）。欄位型別錯誤或空字串視同缺欄。席位名為空或含 `/`、`\`、`..` 時不讀任何紀錄。
+**註冊席位池歸屬（`usage::seat_pool`）**：token lane 在 `lane_pin` 回 Some 之後，再依 `FLEET_SEAT` 與對照表查 `<home>/.local/state/fleet/` 下的來源（讀取上限：紀錄 64 KiB、表格 256 KiB，`open_no_follow`、只讀正規檔、不跟隨 FIFO）：`seat-pool-courier/<seat>.json` 與 `seat-pool/<seat>.json`（只取 `pool`、`quota_alias`、`kind`、`decl`、`written_at_ms`、`registered_by`，不解析 `pool_key`；`registered_by == "courier-derived"` 視同不存在；兩者皆存時取 `written_at_ms` 較大者、相等取 courier）、`seat-launch-records/<seat>.json`（只取 `pool`）、對照表 TSV（第 1 欄 pool 名、第 3 欄帳號別名；第 2 欄是 token 檔路徑，只拿來和 `=` 比對，永不開啟或使用）。欄位型別錯誤或空字串視同缺欄。席位名為空或含 `/`、`\`、`..` 時不讀任何紀錄。
 
 **對照表位置**（`seat_pool::table_path`，statusline、SessionStart、畫面取池名都走它）：`CODEFORGE_POOL_ALIAS_FILE` 有設且非空，只讀它指的檔，讀不到就是沒有表，不退回預設；沒設或空字串，讀 `$HOME/.config/hangar/seat-pool-alias.tsv`，檔案不存在也是沒有表。
+
+**別名列（池的舊名）**：對照表裡第 2 欄剛好是 `=` 的列是別名列，格式 `<舊名><TAB>=<TAB><正式名>`，例：`pool-a-old<TAB>=<TAB>pool-a`。註冊的 pool、起席紀錄的 pool、帳號列第 1 欄的 pool，比對前都先換成正式名（核對和釘選都是）。只換一層，不追鏈。同一舊名指到兩個不同正式名時不換：註冊或起席紀錄用到它，`pool_check` 為 `mismatch`、釘選視為衝突。別名列不是帳號列，它的第 3 欄不算任何 pool 的帳號編號。`quota.registered_pool` 仍寫註冊的原字串；狀態列顯示正式名。沒有表就沒有別名列，起席紀錄和註冊寫法不同時照樣是 `mismatch`。
 
 **權杖席不寫帳號額度檔**（fleet 01MB5RJ22Q37Y3V624EHE4ZAMQ）：權杖席的 stdin 只有百分比和重置時間，沒有任何帳號身分，所以不論下面的核對結果是什麼，都不建立、不修改任何 `usage/quota/*.json`，不跑 session gate、不做規則 C。它只寫 session 檢視和 session 釘選。
 
 核對結果 `quota.pool_check`，由上往下第一個成立的為準：
 
 1. `unregistered`：沒有 `kind == "token"`、`decl == "ok"` 且有 `pool` 的註冊（只有起席紀錄也算這個）。
-2. `mismatch`：起席紀錄有 pool，而且和註冊的 pool 不同。
+2. `mismatch`：起席紀錄有 pool，而且和註冊的 pool 不同（換成正式名之後）；或任一邊的舊名指到兩個正式名。
 3. `no_table`：讀不到對照表。
 4. `pool_not_in_table`：表裡沒有任何一列把註冊的 pool 對到 `acct-[0-9a-f]{8}`。
 5. `mismatch`：環境別名 `CODEFORGE_ACCOUNT_ALIAS` 不是這個 pool 的編號之一，或註冊的 `quota_alias` 不是其中之一。
@@ -237,7 +239,7 @@ session 檢視 `quota`（schema 仍是 `codeforge.session-view/1`，只加欄位
 
 權杖席的 `skip_reason`：`pool_check` 為 `mismatch` → `pool_unconfirmed`；`ok` 但 stdin 兩窗都沒有 → `no_rate_limits`；其餘（含有讀數的 `ok`）→ `account_unverified`。非 `ok` 的結果優先於「沒有讀數」。
 
-權杖席的狀態列：永遠畫本行程收到的數字（已到期的窗不畫），不拿任何帳號檔補值、墊高或判斷過期。帳號名那格：`ok` 寫登記的池名，`mismatch` 寫「池名待確認」，其餘寫「帳號未核對」。其他帳號的額度列只有在 `ok` 時排除這個池在表裡的全部編號。
+權杖席的狀態列：永遠畫本行程收到的數字（已到期的窗不畫），不拿任何帳號檔補值、墊高或判斷過期。帳號名那格：`ok` 寫登記的池名（換成正式名），`mismatch` 寫「池名待確認」，其餘寫「帳號未核對」。其他帳號的額度列只有在 `ok` 時排除這個池在表裡的全部編號。
 
 **session 釘選**（用量歸屬，SessionStart 與 statusline 用同一套，與 `pool_check` 分開判斷）：
 

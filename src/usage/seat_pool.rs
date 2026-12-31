@@ -5,6 +5,7 @@
 
 use serde::Deserialize;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::io::Read as _;
 use std::path::Path;
 
@@ -55,6 +56,8 @@ pub struct PoolCheckResult {
     pub check: PoolCheck,
     /// The `pool` string of the seat registration, whatever its kind/decl; `None` when there is no registration.
     pub registered_pool: Option<String>,
+    /// `registered_pool` under its canonical name: what the status line shows.
+    pub pool_name: Option<String>,
     /// The `acct-[0-9a-f]{8}` aliases the table maps the registered pool to (empty unless the table was read).
     pub aliases: Vec<String>,
 }
@@ -179,20 +182,64 @@ fn is_acct_alias(s: &str) -> bool {
     hex.len() == 8 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// Distinct aliases the table maps `pool` to, in first-seen order. Column 2 is
-/// never looked at (not even read as a path). Rows need >= 3 TSV columns.
-fn table_aliases_for_pool(table: &str, pool: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for line in table.lines() {
+/// The table's rows as (pool, column 2, alias): comments, blank and short rows skipped.
+fn table_rows(table: &str) -> impl Iterator<Item = (&str, &str, &str)> {
+    table.lines().filter_map(|line| {
         let line = line.trim_end_matches('\r');
         if line.trim().is_empty() || line.trim_start().starts_with('#') {
-            continue;
+            return None;
         }
         let mut cols = line.split('\t');
-        let (Some(p), _, Some(alias)) = (cols.next(), cols.next(), cols.next()) else {
-            continue;
-        };
-        let (p, alias) = (p.trim(), alias.trim());
+        let (pool, second, third) = (cols.next()?, cols.next()?, cols.next()?);
+        Some((pool.trim(), second, third.trim()))
+    })
+}
+
+/// Old pool names, from the `<old>\t=\t<canonical>` rows.
+struct Renames<'a>(HashMap<&'a str, Option<&'a str>>);
+
+impl<'a> Renames<'a> {
+    fn new(table: Option<&'a str>) -> Self {
+        let mut map: HashMap<&str, Option<&str>> = HashMap::new();
+        for (old, second, new) in table.into_iter().flat_map(table_rows) {
+            if second != "=" || old.is_empty() || new.is_empty() {
+                continue;
+            }
+            let entry = map.entry(old).or_insert(Some(new));
+            if *entry != Some(new) {
+                *entry = None;
+            }
+        }
+        Renames(map)
+    }
+
+    /// One layer only (no chains). An ambiguous name stays as it is.
+    fn canonical<'b>(&self, name: &'b str) -> &'b str
+    where
+        'a: 'b,
+    {
+        self.0.get(name).copied().flatten().unwrap_or(name)
+    }
+
+    /// The old name points at two different canonical names.
+    fn ambiguous(&self, name: &str) -> bool {
+        self.0.get(name) == Some(&None)
+    }
+}
+
+/// The account rows as (canonical pool, alias). Alias rows are not account rows, and
+/// column 2 is only compared with `=`: it is never opened or used as a path.
+fn account_rows(table: &str) -> impl Iterator<Item = (&str, &str)> {
+    let renames = Renames::new(Some(table));
+    table_rows(table)
+        .filter(|(_, second, _)| *second != "=")
+        .map(move |(pool, _, alias)| (renames.canonical(pool), alias))
+}
+
+/// Distinct aliases the table maps the canonical `pool` to, in first-seen order.
+fn table_aliases_for_pool(table: &str, pool: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for (p, alias) in account_rows(table) {
         if p == pool && !alias.is_empty() && !out.iter().any(|a| a == alias) {
             out.push(alias.to_string());
         }
@@ -200,24 +247,20 @@ fn table_aliases_for_pool(table: &str, pool: &str) -> Vec<String> {
     out
 }
 
-/// Distinct pool names the table maps `alias` to.
+/// Distinct canonical pool names the table maps `alias` to.
 fn table_pools_for_alias(table: &str, alias: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for line in table.lines() {
-        let line = line.trim_end_matches('\r');
-        if line.trim().is_empty() || line.trim_start().starts_with('#') {
-            continue;
-        }
-        let mut cols = line.split('\t');
-        let (Some(p), _, Some(a)) = (cols.next(), cols.next(), cols.next()) else {
-            continue;
-        };
-        let (p, a) = (p.trim(), a.trim());
+    for (p, a) in account_rows(table) {
         if a == alias && !p.is_empty() && !out.iter().any(|x| x == p) {
             out.push(p.to_string());
         }
     }
     out
+}
+
+/// The canonical name of the first pool the table lists `alias` under.
+pub fn pool_name_for_alias(table: &str, alias: &str) -> Option<String> {
+    table_pools_for_alias(table, alias).into_iter().next()
 }
 
 pub fn decide(
@@ -226,9 +269,17 @@ pub fn decide(
     launch_pool: Option<&str>,
     table: Option<&str>,
 ) -> Decision {
+    let renames = Renames::new(table);
+    let reg_pool = reg.and_then(|r| r.pool.as_deref());
+    let ambiguous = reg_pool
+        .into_iter()
+        .chain(launch_pool)
+        .any(|p| renames.ambiguous(p));
+    let reg_pool = reg_pool.map(|p| renames.canonical(p));
+    let launch_pool = launch_pool.map(|p| renames.canonical(p));
     if let Some(alias) = env_alias {
         let mut known: Vec<&str> = Vec::new();
-        if let Some(r) = reg.and_then(|r| r.pool.as_deref()) {
+        if let Some(r) = reg_pool {
             known.push(r);
         }
         if let Some(l) = launch_pool {
@@ -240,8 +291,8 @@ pub fn decide(
         for p in &table_pools {
             known.push(p);
         }
-        if (reg.and_then(|r| r.pool.as_deref()).is_some() || launch_pool.is_some())
-            && known.iter().any(|k| known.iter().any(|o| o != k))
+        if (reg_pool.is_some() || launch_pool.is_some())
+            && (ambiguous || known.iter().any(|k| known.iter().any(|o| o != k)))
         {
             return Decision::Conflict;
         }
@@ -256,9 +307,12 @@ pub fn decide(
     if reg.kind.as_deref() != Some("token") || reg.decl.as_deref() != Some("ok") {
         return Decision::Unregistered;
     }
-    let Some(pool) = reg.pool.as_deref() else {
+    let Some(pool) = reg_pool else {
         return Decision::Unregistered;
     };
+    if ambiguous {
+        return Decision::Conflict;
+    }
     if let Some(l) = launch_pool {
         if l != pool {
             return Decision::Conflict;
@@ -301,10 +355,15 @@ pub fn check_pool(
     launch_pool: Option<&str>,
     table: Option<&str>,
 ) -> PoolCheckResult {
+    let renames = Renames::new(table);
     let registered_pool = reg.and_then(|r| r.pool.clone());
+    let pool_name = registered_pool
+        .as_deref()
+        .map(|p| renames.canonical(p).to_string());
     let finish = |check: PoolCheck, aliases: Vec<String>| PoolCheckResult {
         check,
         registered_pool: registered_pool.clone(),
+        pool_name: pool_name.clone(),
         aliases,
     };
     let Some(reg) = reg else {
@@ -316,8 +375,12 @@ pub fn check_pool(
     if reg.kind.as_deref() != Some("token") || reg.decl.as_deref() != Some("ok") {
         return finish(PoolCheck::Unregistered, Vec::new());
     }
+    if renames.ambiguous(pool) || launch_pool.is_some_and(|l| renames.ambiguous(l)) {
+        return finish(PoolCheck::Mismatch, Vec::new());
+    }
+    let pool = renames.canonical(pool);
     if let Some(l) = launch_pool {
-        if l != pool {
+        if renames.canonical(l) != pool {
             return finish(PoolCheck::Mismatch, Vec::new());
         }
     }
