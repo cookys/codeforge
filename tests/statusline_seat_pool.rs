@@ -1147,3 +1147,96 @@ fn an_ok_lane_draws_no_ended_window() {
         "{line:?}"
     );
 }
+
+/// A table with these alias rows (`old = canonical`) over one account row for `pool`.
+fn renamed_table(s: &Sandbox, aliases: &[(&str, &str)], pool: &str) {
+    let mut text = String::new();
+    for (old, canonical) in aliases {
+        text.push_str(&format!("{old}\t=\t{canonical}\n"));
+    }
+    text.push_str(&format!("{pool}\t/never-opened\t{ALIAS}\n"));
+    s.put("pools.tsv", &text);
+}
+
+#[test]
+fn an_old_pool_name_is_read_as_the_canonical_one() {
+    // the old name on either side: the registration, or the launch record and the table
+    for (registered, launched, table_pool) in [
+        ("pool-a-old", "pool-a", "pool-a"),
+        ("pool-a", "pool-a-old", "pool-a-old"),
+    ] {
+        let s = Sandbox::new();
+        renamed_table(&s, &[("pool-a-old", "pool-a")], table_pool);
+        s.register(registered, None);
+        s.launch_pool(launched);
+        let line = s.statusline(true, &reading("r", Some((4, soon(3600))), None));
+        assert_checked(&s, "r", "ok", registered);
+        assert!(
+            line.contains("pool-a") && !line.contains("pool-a-old"),
+            "{line:?}"
+        );
+        assert_eq!(s.pinned("r"), ALIAS);
+        assert!(s.quota_bytes().is_empty());
+    }
+}
+
+#[test]
+fn without_an_alias_row_an_old_name_does_not_pass() {
+    let s = Sandbox::new();
+    renamed_table(&s, &[], "pool-a");
+    s.register("pool-a-old", None);
+    s.launch_pool("pool-a");
+    s.statusline(true, &reading("r", Some((4, soon(3600))), None));
+    assert_checked(&s, "r", "mismatch", "pool-a-old");
+    assert_eq!(s.pinned("r"), "unattributed");
+}
+
+#[test]
+fn an_old_name_with_two_canonical_names_is_a_mismatch() {
+    for launched in [None, Some("pool-a")] {
+        let s = Sandbox::new();
+        renamed_table(
+            &s,
+            &[("pool-a-old", "pool-a"), ("pool-a-old", "pool-b")],
+            "pool-a-old",
+        );
+        s.register("pool-a-old", None);
+        if let Some(l) = launched {
+            s.launch_pool(l);
+        }
+        s.statusline(true, &reading("r", Some((4, soon(3600))), None));
+        assert_checked(&s, "r", "mismatch", "pool-a-old");
+        assert_eq!(s.pinned("r"), "unattributed", "{launched:?}");
+    }
+}
+
+#[test]
+fn alias_rows_are_followed_once() {
+    let s = Sandbox::new();
+    renamed_table(
+        &s,
+        &[("pool-a-older", "pool-a-old"), ("pool-a-old", "pool-a")],
+        "pool-a",
+    );
+    s.register("pool-a-older", None);
+    s.launch_pool("pool-a");
+    s.statusline(true, &reading("r", Some((4, soon(3600))), None));
+    assert_checked(&s, "r", "mismatch", "pool-a-older");
+}
+
+#[test]
+fn an_account_the_pool_does_not_list_never_passes() {
+    // an alias row is no account row, however its third column reads
+    let s = Sandbox::new();
+    renamed_table(&s, &[("pool-a", "acct-33333333")], "pool-a");
+    s.lane(
+        &[("CODEFORGE_ACCOUNT_ALIAS", "acct-33333333")],
+        &reading("env", Some((4, soon(3600))), None),
+    );
+    assert_ne!(s.view("env")["pool_check"], "ok");
+    // a quota_alias the table lists nowhere
+    let s = Sandbox::new();
+    s.register("pool-a", Some("acct-33333333"));
+    s.statusline(true, &reading("qa", Some((4, soon(3600))), None));
+    assert_checked(&s, "qa", "mismatch", "pool-a");
+}
