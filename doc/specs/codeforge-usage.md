@@ -180,7 +180,7 @@ statusline 每次渲染，以及 `usage collect` 對每個解析出登入的 Cla
 `{"sessions":{"<session>":{"alias":"<別名>","fp":"<四個 rate_limits 原值接成的字串>","at_ms":<毫秒>}}}`。
 `fp` 是這次 stdin 的 5h 百分比、5h `resets_at`、7d 百分比、7d `resets_at`。session 已有紀錄、別名不是目前帳號、而且 `fp` 相同：這是換帳號前的回應還留在畫面上，**不合併、不寫入**快照，長條改畫磁碟上目前帳號的快照（沒有這份檔就當成這次沒有 `rate_limits`）。該筆紀錄不改。
 沒有紀錄、別名相同、或 `fp` 變了（換帳號之後的新回應）：照舊合併，並把紀錄設成目前別名、新的 `fp`、現在。別名與 `fp` 都沒變就不寫檔。
-寫檔時刪掉 `at_ms`（取絕對值）早於 `quota::MAX_AGE_MS` 的紀錄，最多留 512 筆（丟掉 `at_ms` 絕對值最舊的）。session 是空字串就不設閘門，照舊合併。讀寫失敗就退回今天的合併，statusline 不因此失敗、也不印 stderr。
+寫檔時刪掉 `at_ms`（取絕對值）早於 `SESSION_KEEP_MS`（8 天，比 7 日視窗長，閒置重送才不會因紀錄過期變成年齡未知）的紀錄，最多留 512 筆（丟掉 `at_ms` 絕對值最舊的）。session 是空字串就不設閘門，照舊合併。讀寫失敗就退回今天的合併，statusline 不因此失敗、也不印 stderr。
 `at_ms` 為負數代表這個讀數的年齡未知：絕對值是這個 session 第一次看到它的時間。讀數矛盾而年齡未知時寫成負數，之後重送同一 `fp` 仍是未知，新的回應（新 `fp` 或 `api_ms` 變大）才有時間。判斷規則見下方規則 C。
 
 行程覆寫：lane wrapper 可設 `CODEFORGE_ACCOUNT_ALIAS=acct-<8 個小寫 hex>`。這是給 setup-token（環境變數登入）的 lane 用的（PM 01M76F3F）：那種 lane **不改寫**登入檔，若仍從 `.claude.json` 推別名，會把該 lane 的請求和 statusline 的配額讀數記到舊帳號。statusline 只在去掉前後空白後、同時通過 `valid_alias` 且符合 `acct-[0-9a-f]{8}` 時採用；大寫 hex、長度不對、`acct-` 後面像 email、空字串，都當成沒有，不印錯誤。採用時：

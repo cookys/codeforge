@@ -17,6 +17,9 @@ use std::path::Path;
 
 const MAX_LOGINS: usize = 64;
 const MAX_SESSIONS: usize = 512;
+/// How long a session's reading record is kept: longer than the seven-day window, so an idle
+/// session's re-send never outlives its record and comes back as a reading of unknown age.
+const SESSION_KEEP_MS: i64 = 8 * 24 * 3600 * 1000;
 const LOGIN_MAX_BYTES: u64 = 32 * 1024;
 const SESSION_MAX_BYTES: u64 = 256 * 1024;
 
@@ -509,7 +512,7 @@ fn parse_pins(buf: &[u8]) -> Option<BTreeMap<String, PinSeen>> {
 
 fn prune_sessions(map: &mut BTreeMap<String, SessionSeen>, now_ms: i64, keep: &str) {
     // A negative `at_ms` marks an unknown age; its absolute value is the first-seen time.
-    map.retain(|_, e| now_ms.saturating_sub(e.at_ms.abs()) <= MAX_AGE_MS);
+    map.retain(|_, e| now_ms.saturating_sub(e.at_ms.abs()) <= SESSION_KEEP_MS);
     while map.len() > MAX_SESSIONS {
         let oldest = map
             .iter()
@@ -788,7 +791,7 @@ mod tests {
     fn session_entries_past_max_age_are_pruned_and_the_file_caps_at_512() {
         let dir = tempfile::tempdir().unwrap();
         let later = 10_000_000_000;
-        let edge = later - MAX_AGE_MS;
+        let edge = later - SESSION_KEEP_MS;
         session_gate(
             dir.path(),
             ROOT,
@@ -946,7 +949,7 @@ mod tests {
             session_gate_at(dir.path(), ROOT, "sess-u", "acct-aaaaaaaa", &fp2, 4_000).unwrap();
         assert_eq!(at, Some(4_000));
         let later = 10_000_000_000;
-        let edge = later - MAX_AGE_MS;
+        let edge = later - SESSION_KEEP_MS;
         session_gate(dir.path(), ROOT, "edge-u", "acct-aaaaaaaa", "1|0|0|0", edge).unwrap();
         mark_age_unknown(dir.path(), ROOT, "edge-u").unwrap();
         session_gate(dir.path(), ROOT, "new-u", "acct-aaaaaaaa", "2|0|0|0", later).unwrap();

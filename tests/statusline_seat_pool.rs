@@ -522,6 +522,23 @@ fn two_sessions_disagreeing_within_ten_minutes_never_overwrite_by_resending() {
 }
 
 #[test]
+fn a_reading_idle_past_six_hours_is_still_no_newer() {
+    let s = Sandbox::new();
+    let (at, other_at) = (soon(2 * 86400), soon(5 * 86400));
+    s.statusline(true, &reading("a", None, Some((40, at))));
+    s.statusline(true, &reading("b", None, Some((5, other_at))));
+    assert_eq!(s.view("b")["skip_reason"], "reading_conflict");
+    s.age(7 * 3600);
+    // another session's write prunes the session records
+    s.statusline(true, &reading("a", None, Some((41, at))));
+    s.age(11 * 60);
+    let before = s.quota_file().unwrap();
+    s.statusline(true, &reading("b", None, Some((5, other_at))));
+    assert_eq!(s.quota_file().unwrap(), before, "a re-send is no newer");
+    assert_eq!(s.view("b")["skip_reason"], "reading_conflict");
+}
+
+#[test]
 fn a_new_response_after_ten_minutes_corrects_the_book_either_way() {
     let s = Sandbox::new();
     s.statusline(true, &reading("a", Some((40, soon(4 * 3600))), None));
