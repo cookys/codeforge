@@ -10,6 +10,8 @@
 #
 # Env: CODEFORGE_BIN (default: cargo run -q --), ARCH_FILE, ROOT, DENY_FILE (default /etc/lab/deny.txt).
 set -euo pipefail
+# Lookups use here-strings: `printf | grep -q` under pipefail fails now and then on a match,
+# because grep leaves early and printf dies of SIGPIPE.
 
 cd "$(dirname "$0")/.."
 ROOT="${ROOT:-.}"
@@ -34,12 +36,12 @@ aliases=$(printf '%s\n' "$rows" | sed -n 's/.*\[aliases: \([^]]*\)\].*/\1/p' | t
 
 # mapped_cmd <words>: `codeforge <words>` appears in the table, or <words> is an alias item.
 mapped_cmd() {
-  printf '%s\n' "$aliases" | grep -qxF -- "$1" && return 0
-  printf '%s\n' "$table_text" | grep -qE -- "codeforge $1([^a-z-]|$)"
+  grep -qxF -- "$1" <<<"$aliases" && return 0
+  grep -qE -- "codeforge $1([^a-z-]|$)" <<<"$table_text"
 }
 # mapped_word <token>: the token appears as a whole word anywhere in the table.
 mapped_word() {
-  printf '%s\n' "$table_text" | grep -qE -- "(^|[^A-Za-z0-9_.-])$(printf '%s' "$1" | sed 's/[][\.*^$/]/\\&/g')([^A-Za-z0-9_-]|$)"
+  grep -qE -- "(^|[^A-Za-z0-9_.-])$(printf '%s' "$1" | sed 's/[][\.*^$/]/\\&/g')([^A-Za-z0-9_-]|$)" <<<"$table_text"
 }
 
 # subcommand names from a clap help text on stdin
@@ -74,7 +76,7 @@ done < <({ grep -o "component: '[A-Za-z]*'" "$reg" | sed "s/.*'\(.*\)'/\1/"; \
 
 # operator-facing scripts: the file name (or path) appears in the table
 for p in "${OPERATOR_SCRIPTS[@]}"; do
-  printf '%s\n' "$table_text" | grep -qF -- "$p" || mapped_word "$(basename "$p")" || missing+=("script: $p")
+  grep -qF -- "$p" <<<"$table_text" || mapped_word "$(basename "$p")" || missing+=("script: $p")
 done
 
 # six cells per row (requested rows: three)
