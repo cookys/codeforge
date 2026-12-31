@@ -236,7 +236,7 @@ pub fn session_gate_at(
 /// Carry, entry unchanged.
 ///
 /// `evidence(prev_alias)`: true when something says this reading is the alias's own (its reset times fit the
-/// alias's file, the process started under this login, the lane is pinned, or the reading is
+/// alias's file, the process started under this login, or the reading is
 /// dated apart from every live window of `prev_alias` — the alias this session was last bound
 /// to — while the alias has no file of its own: a first file for a just-switched login; the
 /// reading's own windows must be live there too, since an ended window is the old account's

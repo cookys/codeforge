@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- statusline:權杖席不再寫任何帳號額度檔(之前可能把別的帳號的讀數寫進舊帳號),只在自己的 session 檢視記數字與核對結果(`quota.lane`／`seat`／`registered_pool`／`pool_check`)。
+- statusline:登入身分(`org_id`)和帳號檔不同時一律不蓋檔,畫面寫「讀數矛盾」。
+- statusline:`CODEFORGE_POOL_ALIAS_FILE` 沒設時改讀 `~/.config/hangar/seat-pool-alias.tsv`。
+- statusline:對照表支援別名列(`<舊名><TAB>=<TAB><正式名>`),池改名後舊名不再判矛盾。
 - usage:同一個百分比、但有新的模型回應時,用量檔的 seen_at_ms 也會更新(讀 stdin 的累計 API 時間);閒置重畫不動它。
 
 ## [0.0.12] - 2026-12-24

@@ -21,6 +21,10 @@ pub fn run(ctx: &db::Context) -> Result<()> {
     let quota_dups: Vec<String>;
     let mut quota_account = "unknown".to_string();
     let view_stdin: StdinReading;
+    let view_lane: &str;
+    let view_seat: Option<String>;
+    let view_registered_pool: Option<String>;
+    let view_pool_check: Option<&'static str>;
     let raw_sid = raw["session_id"].as_str().unwrap_or("");
     // The statusline is always one line and never draws the pet: the pet lives in its own tab
     // (operator via PM 01M7MEY1, 2026-11-17). It used to draw a full RPG box unless a fresh
@@ -42,8 +46,7 @@ pub fn run(ctx: &db::Context) -> Result<()> {
         // Only the token env's presence is checked; its value is never read.
         // Decision lives in usage::lane_pin (also used at SessionStart for headless -p).
         let lane = crate::usage::lane_pin::lane_pin_from_env();
-        let pin = lane.is_some();
-        let lane_conflict = lane.as_ref().is_some_and(|l| l.conflict);
+        let is_token = lane.is_some();
         let (config_dir, acct) = if let Some(lane) = &lane {
             let acct = lane
                 .override_alias
@@ -53,18 +56,30 @@ pub fn run(ctx: &db::Context) -> Result<()> {
         } else {
             crate::usage::alias::current_claude_account(&live_base)
         };
-        // lane Some = a token process; None = login type
+        // Session-view lane fields: always written, `null` when there is no value.
+        view_seat = std::env::var("FLEET_SEAT").ok().filter(|s| !s.is_empty());
+        let check = lane.as_ref().and_then(|l| l.check.clone());
+        view_lane = if is_token { "token" } else { "login" };
+        view_registered_pool = if is_token {
+            check.as_ref().and_then(|c| c.registered_pool.clone())
+        } else {
+            None
+        };
+        view_pool_check = if is_token {
+            check.as_ref().map(|c| c.check.as_str())
+        } else {
+            None
+        };
         quota_warn = crate::usage::alias::alias_overridden_by_login(
             std::env::var(crate::usage::alias::ACCOUNT_ALIAS_ENV)
                 .ok()
                 .as_deref(),
-            lane.is_some(),
+            is_token,
             acct.as_ref(),
         );
         let quota_dir = crate::usage::quota::quota_dir(&live_base);
         let root_hash = crate::usage::alias::path_hash8(&config_dir);
         let session = crate::live::sanitize_session_id(raw_sid);
-        // what this process itself reported, before the merge below swaps in the file's values
         let stdin_reading = (
             data.five_hour_pct,
             data.five_hour_resets_at,
@@ -81,61 +96,50 @@ pub fn run(ctx: &db::Context) -> Result<()> {
             .and_then(|m| m.created().ok())
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map(|d| d.as_millis() as i64);
-        data.process_started_ms = if pin {
-            None
-        } else {
-            crate::cli::proc_start::claude_start_ms()
-        };
+        data.process_started_ms = crate::cli::proc_start::claude_start_ms();
         view_stdin = stdin_reading;
-        let pool_conflict = lane_conflict;
-        // An unverified token lane (no registration, or an alias the registration does
-        // not confirm) files nothing and runs no gate: only the pin and the others' read.
-        let unverified_lane = pin && !lane.as_ref().is_some_and(|l| l.verified) && !lane_conflict;
-        let filing_acct = if pool_conflict { None } else { acct.as_ref() };
-        let (others, raw_skip) = if unverified_lane {
-            if crate::usage::quota::is_hash8(&root_hash) {
-                if let Some(parent) = quota_dir.parent() {
-                    let target = lane
-                        .as_ref()
-                        .and_then(|l| l.override_alias.as_deref())
-                        .unwrap_or(crate::usage::logins::PIN_UNATTRIBUTED);
-                    let _ = crate::usage::logins::pin_session(
-                        parent, &root_hash, &session, target, now_ms,
-                    );
+        data.stdin_had_reading = (stdin_reading.0.is_some() && stdin_reading.1.is_some())
+            || (stdin_reading.2.is_some() && stdin_reading.3.is_some());
+        // A token lane never writes an account quota file, never runs the session gate or
+        // `judge_window`: it only pins its session, reads the others, and draws stdin's numbers.
+        let (others, skip) = if let Some(lane) = &lane {
+            crate::usage::lane_pin::pin_lane_session(lane, &live_base, raw_sid, now_ms);
+            let check = check.as_ref();
+            let exclude: Vec<&str> = match check {
+                Some(c) if c.check == crate::usage::seat_pool::PoolCheck::Ok => {
+                    c.aliases.iter().map(String::as_str).collect()
                 }
-            }
-            (
-                crate::usage::quota::read_others(&quota_dir, "", now_ms),
-                Some(SKIP_ACCOUNT_UNVERIFIED),
-            )
-        } else if pin {
-            record_quota_diag(
-                &mut data,
-                &quota_dir,
-                filing_acct,
-                &root_hash,
-                &session,
-                now_ms,
-                true,
-            )
+                _ => Vec::new(),
+            };
+            let others = crate::usage::quota::read_others_excluding(&quota_dir, &exclude, now_ms);
+            let skip = match check.map(|c| c.check) {
+                Some(crate::usage::seat_pool::PoolCheck::Mismatch) => Some(SKIP_POOL_UNCONFIRMED),
+                Some(crate::usage::seat_pool::PoolCheck::Ok) if !data.stdin_had_reading => {
+                    Some(SKIP_NO_RATE_LIMITS)
+                }
+                _ => Some(SKIP_ACCOUNT_UNVERIFIED),
+            };
+            (others, skip)
         } else {
             record_quota_diag(
                 &mut data,
                 &quota_dir,
-                filing_acct,
+                acct.as_ref(),
                 &root_hash,
                 &session,
                 now_ms,
-                false,
             )
         };
-        let skip = conflict_skip(pool_conflict, raw_skip);
-        if skip.is_none() {
+        if !is_token && skip.is_none() {
             if let Some(a) = &acct {
                 quota_account = a.alias.clone();
             }
         }
-        data.reading_unverified = skip_is_unverified(skip);
+        data.reading_unverified = match (is_token, check.as_ref()) {
+            (true, Some(c)) if c.check == crate::usage::seat_pool::PoolCheck::Ok => false,
+            (true, _) => true,
+            _ => skip_is_unverified(skip),
+        };
         data.unverified_label = match skip {
             Some(SKIP_ACCOUNT_UNVERIFIED) => Some(ACCOUNT_UNVERIFIED),
             Some(SKIP_READING_CONFLICT) => Some(READING_CONFLICT_LABEL),
@@ -143,8 +147,6 @@ pub fn run(ctx: &db::Context) -> Result<()> {
             Some(SKIP_NO_ORG_ID) => Some(NO_ORG_ID_LABEL),
             _ => None,
         };
-        data.stdin_had_reading = (stdin_reading.0.is_some() && stdin_reading.1.is_some())
-            || (stdin_reading.2.is_some() && stdin_reading.3.is_some());
         quota_skip = skip;
         quota_dups =
             crate::usage::quota::collapse_duplicates(crate::usage::quota::read_all(&quota_dir))
@@ -154,19 +156,12 @@ pub fn run(ctx: &db::Context) -> Result<()> {
                 .collect();
         data.others = others;
         data.own_org = acct.as_ref().and_then(|a| a.org.clone());
-        // rule A (PM 01M9DHV1PE): the pool the stdin reset times actually belong to, not the
-        // alias the login file derives (a /login after this session started leaves them apart)
         let snaps = crate::usage::quota::read_all(&quota_dir);
-        // PM 01M9DNGRZV: the bars are this process's reading (what its token really holds),
-        // floored by the SAME account's file within the same window, so an idle seat never
-        // lags a point behind. The account is the one whose two reset times match stdin's;
-        // no unique match means no floor, only the process's own value.
-        let blocked = pool_conflict
-            || matches!(
-                skip,
-                Some(SKIP_READING_CONFLICT) | Some(SKIP_ACCOUNT_UNVERIFIED)
-            );
-        let matched = if blocked {
+        // rule A (PM 01M9DHV1PE, login seats): the pool the stdin reset times actually belong
+        // to, not the alias the login file derives. A token seat never matches a file: it draws
+        // its own numbers and, once confirmed, names its registered pool.
+        let blocked = skip == Some(SKIP_READING_CONFLICT);
+        let matched = if is_token || blocked {
             None
         } else {
             crate::usage::quota::matched_account(
@@ -176,16 +171,25 @@ pub fn run(ctx: &db::Context) -> Result<()> {
                 tie_break_session(&session),
             )
         };
-        data.own_pool = matched
-            .as_ref()
-            .map(|s| {
-                s.org
-                    .clone()
-                    .unwrap_or_else(|| pool_label_for_alias(&s.alias))
-            })
-            .filter(|_| !data.reading_unverified);
+        data.own_pool = if is_token {
+            match check.as_ref() {
+                Some(c) if c.check == crate::usage::seat_pool::PoolCheck::Ok => c
+                    .pool_name
+                    .as_deref()
+                    .map(|p| p.chars().filter(|c| !c.is_control()).take(64).collect()),
+                _ => None,
+            }
+        } else {
+            matched
+                .as_ref()
+                .map(|s| {
+                    s.org
+                        .clone()
+                        .unwrap_or_else(|| pool_label_for_alias(&s.alias))
+                })
+                .filter(|_| !data.reading_unverified)
+        };
         data.own_alias_label = acct.as_ref().map(|a| pool_label_for_alias(&a.alias));
-        // what the merge with this login's file left on the bars, before stdin's own values
         let disk_render = (
             data.five_hour_pct,
             data.five_hour_resets_at,
@@ -199,20 +203,29 @@ pub fn run(ctx: &db::Context) -> Result<()> {
             disk_render,
             now_ms / 1000,
         );
+        if is_token {
+            drop_ended_windows(&mut data, now_ms / 1000);
+        }
         data.stale_for_s = row_stale_for_s(&data, matched.as_ref(), now_ms);
         data.names = crate::usage::names::load_default();
-        // G40: once `<live_dir>/quota/` exists the mirror is the only source on this row (design 7 rule 7).
-        // The session's own account is already on the bars from stdin `rate_limits`; its mirror
-        // entry would duplicate the 7d row (operator via PM 01M8VVB0A9), so it is dropped here —
-        // the same own-alias exclusion `read_others` applies on the G36 path.
-        let own_alias = acct
-            .as_ref()
-            .filter(|_| !blocked)
-            .map(|a| a.alias.as_str())
-            .unwrap_or("");
+        let own_aliases: Vec<&str> = if is_token {
+            match check.as_ref() {
+                Some(c) if c.check == crate::usage::seat_pool::PoolCheck::Ok => {
+                    c.aliases.iter().map(String::as_str).collect()
+                }
+                _ => Vec::new(),
+            }
+        } else if blocked {
+            Vec::new()
+        } else {
+            acct.as_ref()
+                .map(|a| a.alias.as_str())
+                .into_iter()
+                .collect()
+        };
         let loaded = crate::usage::quota_mirror_read::load_for_statusline(now_ms / 1000);
         data.mirror_no_data = loaded.as_ref().is_some_and(|e| e.is_empty());
-        data.mirror = loaded.map(|entries| drop_own_mirror_entry(entries, own_alias));
+        data.mirror = loaded.map(|entries| drop_own_mirror_entry(entries, &own_aliases));
         // G36: a background `usage collect` at most every 15 min (no SessionEnd hook needed).
         // Never from a test build: current_exe() would be the test harness.
         #[cfg(not(test))]
@@ -295,6 +308,10 @@ pub fn run(ctx: &db::Context) -> Result<()> {
         &quota_account,
         view_stdin,
         data.api_ms,
+        view_lane,
+        view_seat.as_deref(),
+        view_registered_pool.as_deref(),
+        view_pool_check,
     );
 
     // Task 8: fire-and-forget detached probe spawn (after render, non-blocking).
@@ -671,24 +688,6 @@ fn record_quota(
     session: &str,
     now_ms: i64,
 ) -> Vec<crate::usage::quota::Snapshot> {
-    record_quota_with(data, dir, acct, root, session, now_ms, false)
-}
-
-/// `pin`: this process's account is `CODEFORGE_ACCOUNT_ALIAS`, not the login file; with
-/// `acct` `None` it is a token lane without that override, pinned unattributed.
-/// The snapshot is filed under that alias with `root: None` (so `root_alias` does not
-/// adopt it), the login timeline is not observed, and the session is pinned. The session
-/// gate still runs with the override alias. Org and email are dropped.
-#[cfg(test)]
-fn record_quota_with(
-    data: &mut StatusInput,
-    dir: &std::path::Path,
-    acct: Option<&crate::usage::alias::Identity>,
-    root: &str,
-    session: &str,
-    now_ms: i64,
-    pin: bool,
-) -> Vec<crate::usage::quota::Snapshot> {
     // most tests are about the merge, not the first-reading hold: start from an established session
     let resets = (data.five_hour_resets_at, data.seven_day_resets_at);
     if let (Some(parent), Some(a)) = (dir.parent(), acct) {
@@ -696,7 +695,7 @@ fn record_quota_with(
             crate::usage::logins::establish_session(parent, root, session, &a.alias, now_ms);
         }
     }
-    record_quota_diag(data, dir, acct, root, session, now_ms, pin).0
+    record_quota_diag(data, dir, acct, root, session, now_ms).0
 }
 
 /// Margin on the process start time: `/proc` start times are rebuilt from whole-second `btime`
@@ -801,14 +800,6 @@ pub const SKIP_POOL_UNCONFIRMED: &str = "pool_unconfirmed";
 pub const SKIP_ACCOUNT_UNVERIFIED: &str = "account_unverified";
 pub const SKIP_READING_CONFLICT: &str = "reading_conflict";
 
-fn conflict_skip(conflict: bool, skip: Option<&'static str>) -> Option<&'static str> {
-    if conflict {
-        Some(SKIP_POOL_UNCONFIRMED)
-    } else {
-        skip
-    }
-}
-
 /// A run that filed nothing because the reading is not known to be this login's: the row draws
 /// the process's own numbers without the login's name (a Carry is the old account's reading, a Hold unknown).
 fn skip_is_unverified(skip: Option<&str>) -> bool {
@@ -823,7 +814,7 @@ fn skip_is_unverified(skip: Option<&str>) -> bool {
     )
 }
 
-/// Same as [`record_quota_with`], plus the reason nothing was written (see `SKIP_*`).
+/// Same as [`record_quota`], plus the reason nothing was written (see `SKIP_*`).
 fn record_quota_diag(
     data: &mut StatusInput,
     dir: &std::path::Path,
@@ -831,9 +822,7 @@ fn record_quota_diag(
     root: &str,
     session: &str,
     now_ms: i64,
-    pin: bool,
 ) -> (Vec<crate::usage::quota::Snapshot>, Option<&'static str>) {
-    use crate::usage::alias::Identity;
     use crate::usage::logins::{self, SessionGate};
     use crate::usage::quota::{merge_snapshot_with_warn, read_others, Seen, Snapshot, Window};
     let window = |pct: Option<f64>, at: Option<i64>, read_at_ms: i64| match (pct, at) {
@@ -848,40 +837,13 @@ fn record_quota_diag(
         }),
         _ => None,
     };
-    // an override never carries the login file's org or email
-    let filed = acct.map(|a| {
-        if pin {
-            Identity {
-                alias: a.alias.clone(),
-                org: None,
-                org_id: None,
-                email: None,
-                // the override is the whole identity: no login fact was used, so no tier
-                tier: crate::usage::alias::IdentityTier::None,
-            }
-        } else {
-            a.clone()
-        }
-    });
     // no login: unattributed, nothing written (PM 01M7052H79); the others are still read.
-    // A token lane without an override alias (`pin` and no account) pins its session
-    // unattributed, so collect does not file its requests under the login's account.
-    let Some(acct) = filed.as_ref() else {
-        if pin && crate::usage::quota::is_hash8(root) {
-            if let Some(parent) = dir.parent() {
-                let _ =
-                    logins::pin_session(parent, root, session, logins::PIN_UNATTRIBUTED, now_ms);
-            }
-        }
+    let Some(acct) = acct else {
         return (read_others(dir, "", now_ms), Some(SKIP_NO_LOGIN));
     };
-    // a pinned lane must not append itself to the root's login timeline
     let mut login_since_ms: Option<i64> = None;
     if let Some(parent) = dir.parent() {
-        if !pin
-            && crate::usage::quota::is_hash8(root)
-            && crate::usage::alias::valid_alias(&acct.alias)
-        {
+        if crate::usage::quota::is_hash8(root) && crate::usage::alias::valid_alias(&acct.alias) {
             if let Ok(t) = logins::observe(parent, root, &acct.alias, now_ms) {
                 login_since_ms = t.current_since_ms(&acct.alias);
             }
@@ -905,8 +867,7 @@ fn record_quota_diag(
                 let reading = (data.five_hour_resets_at, data.seven_day_resets_at);
                 reading_is_foreign(dir, prev, &acct.alias, reading, now_ms / 1000)
             };
-            // Evidence the reading is this account's own: a pinned lane (the account is the
-            // env's, no login to switch), every carried window dated like this account's file,
+            // Evidence the reading is this account's own: every carried window dated like this account's file,
             // a process that began after this login took over (its transcript, created at the
             // first message, or the Claude process itself for a resumed conversation, is not
             // older than the login's first sighting: no grace), or a first reading for an
@@ -920,7 +881,7 @@ fn record_quota_diag(
             // A changed percentage is none: a process that outlived a switch keeps getting new
             // responses of the old account.
             let fits = |prev: Option<&str>| {
-                pin || reading_fits(
+                reading_fits(
                     dir,
                     &acct.alias,
                     (data.five_hour_resets_at, data.seven_day_resets_at),
@@ -1007,18 +968,6 @@ fn record_quota_diag(
             }
         }
     }
-    // Pin only after the gate (and the judge): a conflict pins unattributed,
-    // anything else — including no reading or a carry — pins the alias.
-    if pin && crate::usage::quota::is_hash8(root) {
-        if let Some(parent) = dir.parent() {
-            if reading_conflict {
-                let _ =
-                    logins::pin_session(parent, root, session, logins::PIN_UNATTRIBUTED, now_ms);
-            } else if crate::usage::alias::valid_alias(&acct.alias) {
-                let _ = logins::pin_session(parent, root, session, &acct.alias, now_ms);
-            }
-        }
-    }
     // A reading of unknown age (first run of this session) is not assumed fresh: it takes the time of
     // the file's reading of the same window, so the merge falls back to the larger percentage.
     let disk = read_at_ms
@@ -1078,11 +1027,7 @@ fn record_quota_diag(
         org: acct.org.clone(),
         org_id: acct.org_id.clone(),
         email: acct.email.clone(),
-        root: if pin {
-            None
-        } else {
-            crate::usage::quota::is_hash8(root).then(|| root.to_string())
-        },
+        root: crate::usage::quota::is_hash8(root).then(|| root.to_string()),
         written_at_ms: now_ms,
         // the session's own login state is not reported in the row: the writer does not know
         auth_state: None,
@@ -1133,39 +1078,25 @@ fn record_quota_diag(
         let msg = crate::usage::quota_view::Tr::current()
             .t("quota.merge_refused", &[("alias", acct.alias.as_str())]);
         let refused = std::cell::Cell::new(false);
+        let other_org = std::cell::Cell::new(false);
         let w: &mut dyn FnMut(&str) = &mut |tok: &str| {
             if tok == "no_org_id" {
                 refused.set(true);
                 eprintln!("{msg}")
+            } else if tok == "org_mismatch" {
+                other_org.set(true);
             }
         };
-        let merge_res = if pin {
-            crate::usage::quota::merge_snapshot_verified(dir, &snap, true, Some(w))
-        } else {
-            merge_snapshot_with_warn(dir, &snap, Some(w))
-        };
+        let merge_res = merge_snapshot_with_warn(dir, &snap, Some(w));
         skip = match &merge_res {
             Err(_) => Some(SKIP_MERGE_ERROR),
             Ok(_) if refused.get() => Some(SKIP_NO_ORG_ID),
+            // another org's book: the reading contradicts the file
+            Ok(_) if other_org.get() => Some(SKIP_READING_CONFLICT),
             Ok(_) if !crate::usage::alias::valid_alias(&acct.alias) => Some(SKIP_INVALID_ALIAS),
             Ok(_) => None,
         };
         if let Ok((merged, _)) = merge_res {
-            // merge keeps an older file's root; an override must not become this root's alias
-            // (a refused merge changed nothing: the file on disk is the login's, root included)
-            let merged =
-                if pin && !refused.get() && merged.org_id.is_none() && merged.root.is_some() {
-                    let mut cleared = merged;
-                    cleared.root = None;
-                    let _ = crate::live::write_live_json(
-                        dir,
-                        &format!("{}.json", cleared.alias),
-                        &cleared.to_json(),
-                    );
-                    cleared
-                } else {
-                    merged
-                };
             // a window past its reset is unknown (quota.rs), on this account's own row too
             let live = |w: Option<Window>| w.filter(|w| w.resets_at * 1000 > now_ms);
             if let Some(w) = live(merged.five_hour) {
@@ -1251,11 +1182,11 @@ fn mirror_segment(
 /// `read_others` applies on the G36 path (operator via PM 01M8VVB0A9).
 fn drop_own_mirror_entry(
     entries: Vec<crate::usage::quota_mirror_read::QEntry>,
-    own_alias: &str,
+    own_aliases: &[&str],
 ) -> Vec<crate::usage::quota_mirror_read::QEntry> {
     entries
         .into_iter()
-        .filter(|e| e.alias != own_alias)
+        .filter(|e| !own_aliases.contains(&e.alias.as_str()))
         .collect()
 }
 
@@ -2194,6 +2125,16 @@ fn adopt_fresher_disk_windows(
 
 type StdinReading = (Option<f64>, Option<i64>, Option<f64>, Option<i64>);
 
+/// A window past its reset is unknown. A token seat has no file to take a newer one from.
+fn drop_ended_windows(data: &mut StatusInput, now_s: i64) {
+    if data.five_hour_resets_at.is_some_and(|at| at <= now_s) {
+        (data.five_hour_pct, data.five_hour_resets_at) = (None, None);
+    }
+    if data.seven_day_resets_at.is_some_and(|at| at <= now_s) {
+        (data.seven_day_pct, data.seven_day_resets_at) = (None, None);
+    }
+}
+
 /// The bars this row draws: the process's own stdin reading, then the login file's live window
 /// where the own one has ended. An unverified reading never borrows from that file (it is
 /// another account's, as far as this run knows): its ended windows are dropped instead.
@@ -2358,20 +2299,18 @@ const POOL_ALIAS_ENV: &str = "CODEFORGE_POOL_ALIAS_FILE";
 /// unset, missing, unreadable or has no such row. Only columns 1 and 3 are used; column 2 (a
 /// token file path) is never opened. Lines starting with `#` and blank lines are skipped.
 fn pool_name_from_table(text: &str, alias: &str) -> Option<String> {
-    text.lines()
-        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
-        .find_map(|l| {
-            let mut c = l.split('\t');
-            let (name, _path, acct) = (c.next()?, c.next()?, c.next()?);
-            (acct.trim() == alias && !name.trim().is_empty()).then(|| name.trim().to_string())
-        })
+    crate::usage::seat_pool::pool_name_for_alias(text, alias)
 }
 
 /// Table name for `alias`, or the alias itself; never fails and never blocks.
 fn pool_label_for_alias(alias: &str) -> String {
-    std::env::var(POOL_ALIAS_ENV)
+    let home = dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
+    let path = crate::usage::seat_pool::pool_alias_table_path(
+        std::env::var(POOL_ALIAS_ENV).ok().as_deref(),
+        &home,
+    );
+    std::fs::read_to_string(path)
         .ok()
-        .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|t| pool_name_from_table(&t, alias))
         .unwrap_or_else(|| alias.to_string())
 }
@@ -2431,7 +2370,11 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
     if let Some(age) = data.stale_for_s {
         usage_parts.push(tc(&format!("讀數過期 {}前", fmt_age(age)), REMAIN));
     }
-    if data.reading_unverified && data.five_hour_pct.is_none() && data.seven_day_pct.is_none() {
+    // no bar left although something was (or should have been) read: say why
+    if (data.reading_unverified || data.stdin_had_reading)
+        && data.five_hour_pct.is_none()
+        && data.seven_day_pct.is_none()
+    {
         let label = if data.stdin_had_reading {
             READING_EXPIRED_LABEL
         } else {
@@ -3289,8 +3232,8 @@ mod tests {
         assert_eq!(pool_label_for_alias("acct-00000002"), "acct-00000002");
         std::env::set_var(POOL_ALIAS_ENV, dir.join("missing.tsv"));
         assert_eq!(pool_label_for_alias("acct-00000001"), "acct-00000001");
+        // no assertion after this: unset falls back to the real `$HOME` table
         std::env::remove_var(POOL_ALIAS_ENV);
-        assert_eq!(pool_label_for_alias("acct-00000001"), "acct-00000001");
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -3452,28 +3395,19 @@ mod tests {
             ..Default::default()
         };
         let own = ident("acct-337c", Some("me@example.com"));
-        let others = record_quota_with(
-            &mut data,
-            &dir,
-            Some(&own),
-            "1a2b3c4d",
-            "sess-1",
-            now_ms,
-            false,
-        );
+        let others = record_quota(&mut data, &dir, Some(&own), "1a2b3c4d", "sess-1", now_ms);
         assert!(others.iter().all(|s| s.alias != own.alias), "{others:?}");
         let mut foreign = quota_snap("acct-9832", 0.77, Q_NOW + 4 * 3600);
         foreign.written_at_ms = now_ms;
         foreign.observed_at_ms = Some(now_ms);
         crate::usage::quota::merge_snapshot_with_warn(&dir, &foreign, None).unwrap();
-        let others = record_quota_with(
+        let others = record_quota(
             &mut data,
             &dir,
             Some(&own),
             "1a2b3c4d",
             "sess-1",
             now_ms + 1000,
-            false,
         );
         assert_eq!(others.len(), 1, "{others:?}");
         assert_eq!(others[0].alias, "acct-9832");
@@ -3651,14 +3585,13 @@ mod tests {
             account_for_process(Some("acct-aaaa1111"), false, None, Some(login_b())).unwrap();
         assert_eq!(acct.alias, "acct-bbbb2222");
         let mut data = reading();
-        record_quota_with(
+        record_quota(
             &mut data,
             &dir,
             Some(&acct),
             "1a2b3c4d",
             "sess-login",
             Q_NOW * 1000,
-            false,
         );
         assert!(
             dir.join("acct-bbbb2222.json").exists(),
@@ -3688,14 +3621,13 @@ mod tests {
         assert_eq!(acct.alias, "acct-aaaa1111");
         assert_eq!(acct.org_id, None, "the login's org_id must not be borrowed");
         let mut data = reading();
-        record_quota_with(
+        record_quota(
             &mut data,
             &dir,
             Some(&acct),
             "1a2b3c4d",
             "sess-token",
             Q_NOW * 1000,
-            true,
         );
         assert!(
             dir.join("acct-aaaa1111.json").exists(),
@@ -3892,12 +3824,17 @@ mod tests {
         assert_eq!(entries.len(), 2, "{entries:?}");
 
         // no login (empty own alias): nothing is dropped
-        let all = drop_own_mirror_entry(entries, "");
+        let all = drop_own_mirror_entry(entries, &[]);
         assert_eq!(all.len(), 2, "{all:?}");
 
-        let kept = drop_own_mirror_entry(all, "personal");
+        let kept = drop_own_mirror_entry(all, &["personal"]);
         assert!(!kept.iter().any(|e| e.alias == "personal"), "{kept:?}");
         assert!(kept.iter().any(|e| e.alias == "work"), "{kept:?}");
+        // several aliases at once (a confirmed pool with two aliases): both dropped
+        let entries =
+            crate::usage::quota_mirror_read::load_from(t.path(), now).expect("quota dir exists");
+        let kept = drop_own_mirror_entry(entries, &["personal", "work"]);
+        assert!(kept.is_empty(), "{kept:?}");
     }
 
     #[test]
@@ -4476,13 +4413,7 @@ mod tests {
 
     #[test]
     fn pool_conflict_helpers_and_skip() {
-        // Only the lane-decision conflict is a pool conflict; a reading that
-        // contradicts the file is a `reading_conflict` skip instead.
-        assert_eq!(
-            conflict_skip(true, Some(SKIP_NO_LOGIN)),
-            Some(SKIP_POOL_UNCONFIRMED)
-        );
-        assert_eq!(conflict_skip(false, None), None);
+        // A reading that contradicts the file is a `reading_conflict` skip instead.
         for skip in [
             SKIP_POOL_UNCONFIRMED,
             SKIP_ACCOUNT_UNVERIFIED,
@@ -4563,23 +4494,13 @@ mod tests {
             "1a2b3c4d",
             "s1",
             now_ms,
-            false,
         );
         assert_eq!(why, Some(SKIP_NO_RATE_LIMITS));
         // no login
-        let (_, why) =
-            record_quota_diag(&mut limits(), &dir, None, "1a2b3c4d", "s1", now_ms, false);
+        let (_, why) = record_quota_diag(&mut limits(), &dir, None, "1a2b3c4d", "s1", now_ms);
         assert_eq!(why, Some(SKIP_NO_LOGIN));
         // the first reading of a session with no file to match is held, not filed
-        let (_, why) = record_quota_diag(
-            &mut limits(),
-            &dir,
-            Some(&a),
-            "1a2b3c4d",
-            "s2",
-            now_ms,
-            false,
-        );
+        let (_, why) = record_quota_diag(&mut limits(), &dir, Some(&a), "1a2b3c4d", "s2", now_ms);
         assert_eq!(why, Some(SKIP_UNVERIFIED));
         assert!(!dir.join("acct-a.json").exists());
         // a new response on the same account is merged: no skip reason
@@ -4587,28 +4508,13 @@ mod tests {
         next.seven_day_pct = Some(0.76);
         // a new response alone is no evidence; a process begun under this login is
         next.session_started_ms = Some(now_ms);
-        let (_, why) = record_quota_diag(
-            &mut next,
-            &dir,
-            Some(&a),
-            "1a2b3c4d",
-            "s2",
-            now_ms + 500,
-            false,
-        );
+        let (_, why) = record_quota_diag(&mut next, &dir, Some(&a), "1a2b3c4d", "s2", now_ms + 500);
         assert_eq!(why, None);
         assert!(dir.join("acct-a.json").exists());
         // same session, same reading, now under another alias: the pre-switch carry-over
         let b = ident("acct-b", None);
-        let (_, why) = record_quota_diag(
-            &mut next,
-            &dir,
-            Some(&b),
-            "1a2b3c4d",
-            "s2",
-            now_ms + 1000,
-            false,
-        );
+        let (_, why) =
+            record_quota_diag(&mut next, &dir, Some(&b), "1a2b3c4d", "s2", now_ms + 1000);
         assert_eq!(why, Some(SKIP_SESSION_CARRY));
         assert!(!dir.join("acct-b.json").exists());
     }
@@ -4631,7 +4537,6 @@ mod tests {
             "1a2b3c4d",
             sess,
             now_ms,
-            false,
         );
         assert_ne!(why, Some(SKIP_UNVERIFIED), "{sess} held");
     }
@@ -4680,7 +4585,6 @@ mod tests {
                 "1a2b3c4d",
                 "s1",
                 now_ms,
-                false,
             );
             assert_ne!(why, Some(SKIP_UNVERIFIED));
         };
@@ -4758,7 +4662,6 @@ mod tests {
             "1a2b3c4d",
             sess,
             now_ms,
-            false,
         );
         d.reading_unverified = skip_is_unverified(why);
         d.own_org = Some("login-org".into());
@@ -5081,9 +4984,15 @@ mod tests {
                 ..Default::default()
             };
             let stdin = own_windows(&token);
-            let (_, why) =
-                record_quota_diag(&mut token, &dir, None, "1a2b3c4d", "sess-t", now_ms, true);
-            assert_eq!(why, Some(SKIP_NO_LOGIN));
+            let (_, why) = record_quota_diag(
+                &mut token,
+                &dir,
+                Some(&ident("acct-c", None)),
+                "1a2b3c4d",
+                "sess-t",
+                now_ms,
+            );
+            assert_eq!(why, Some(SKIP_UNVERIFIED));
             token.reading_unverified = skip_is_unverified(why);
             let disk = own_windows(&token);
             settle_own_bars(&mut token, stdin, None, disk, now_s);
@@ -5478,27 +5387,28 @@ mod tests {
         assert_eq!(v["identity_tier"], "present");
         assert_eq!(v["observed_at_ms"], now_ms);
         assert_eq!(v["written_at_ms"], now_ms);
-        // an override lane never read a login file: the tier says so explicitly
+        // a login identity with no tier backing keeps saying so explicitly
+        let mut no_tier = ident("acct-p", Some("me@example.com"));
+        no_tier.tier = crate::usage::alias::IdentityTier::None;
         let mut data = StatusInput {
             five_hour_pct: Some(0.5),
             five_hour_resets_at: Some(Q_NOW + 3600),
             ..Default::default()
         };
-        record_quota_with(
+        record_quota(
             &mut data,
             &dir,
-            Some(&ident("acct-p", Some("me@example.com"))),
+            Some(&no_tier),
             "1a2b3c4d",
             "sess-2",
             now_ms + 1000,
-            true,
         );
         let v: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(dir.join("acct-p.json")).unwrap())
                 .unwrap();
         assert_eq!(
             v["identity_tier"], "none",
-            "an override never claims a login tier"
+            "a no-tier login identity never claims a tier"
         );
         assert_eq!(v["observed_at_ms"], now_ms + 1000);
     }
@@ -5541,111 +5451,6 @@ mod tests {
             Some(crate::usage::alias::IdentityTier::Present),
             "a writer with no tier must not erase the known one"
         );
-    }
-
-    /// Setup-token lane (PM 01M76F3F): the override alias is filed with `root: null`,
-    /// the login timeline is not touched, and the session is pinned. No written file contains `@`.
-    #[test]
-    fn an_override_files_under_that_alias_with_no_root_and_pins_the_session() {
-        let base = tempfile::tempdir().unwrap();
-        let dir = base.path().join("codeforge/usage/quota");
-        let now_ms = Q_NOW * 1000;
-        let root = "1a2b3c4d";
-        std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
-        let usage = dir.parent().unwrap();
-        crate::usage::logins::observe(usage, root, "acct-aaaaaaaa", now_ms - 10_000).unwrap();
-        let logins_path = usage.join(format!("logins-{root}.json"));
-        let before = std::fs::read(&logins_path).unwrap();
-        let mut data = StatusInput {
-            five_hour_pct: Some(0.4),
-            five_hour_resets_at: Some(Q_NOW + 3600),
-            seven_day_pct: Some(0.2),
-            seven_day_resets_at: Some(Q_NOW + 86_400),
-            ..Default::default()
-        };
-        // an email on the identity must not survive: the override carries neither org nor email
-        record_quota_with(
-            &mut data,
-            &dir,
-            Some(&ident("acct-bbbbbbbb", Some("me@example.com"))),
-            root,
-            "sess-token",
-            now_ms,
-            true,
-        );
-        let snap: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(dir.join("acct-bbbbbbbb.json")).unwrap())
-                .unwrap();
-        assert_eq!(snap["alias"], "acct-bbbbbbbb");
-        assert_eq!(snap["root"], serde_json::Value::Null);
-        assert_eq!(snap["org"], serde_json::Value::Null);
-        assert_eq!(snap["email"], serde_json::Value::Null);
-        assert_eq!(
-            std::fs::read(&logins_path).unwrap(),
-            before,
-            "login timeline changed"
-        );
-        let pins: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(usage.join(format!("pins-{root}.json"))).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(pins["sess-token"]["alias"], "acct-bbbbbbbb");
-        assert_eq!(pins["sess-token"]["at_ms"], now_ms);
-        let sessions =
-            std::fs::read_to_string(usage.join(format!("sessions-{root}.json"))).unwrap();
-        assert!(sessions.contains("sess-token"), "{sessions}");
-        assert!(sessions.contains("acct-bbbbbbbb"), "{sessions}");
-        assert_tree_has_no_at(usage);
-    }
-
-    /// A token lane without an override alias (hangar 01M77KXH): nothing is filed under
-    /// any account, the login timeline is untouched, and the session is pinned unattributed.
-    #[test]
-    fn a_token_lane_without_an_override_pins_the_session_unattributed() {
-        let base = tempfile::tempdir().unwrap();
-        let dir = base.path().join("codeforge/usage/quota");
-        let now_ms = Q_NOW * 1000;
-        let root = "1a2b3c4d";
-        std::fs::create_dir_all(&dir).unwrap();
-        let usage = dir.parent().unwrap();
-        crate::usage::logins::observe(usage, root, "acct-aaaaaaaa", now_ms - 10_000).unwrap();
-        let logins_path = usage.join(format!("logins-{root}.json"));
-        let before = std::fs::read(&logins_path).unwrap();
-        let mut data = StatusInput {
-            five_hour_pct: Some(0.4),
-            five_hour_resets_at: Some(Q_NOW + 3600),
-            ..Default::default()
-        };
-        record_quota_with(&mut data, &dir, None, root, "sess-tok", now_ms, true);
-        assert_eq!(
-            std::fs::read_dir(&dir).unwrap().count(),
-            0,
-            "a snapshot was filed"
-        );
-        assert_eq!(std::fs::read(&logins_path).unwrap(), before);
-        let pins: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(usage.join(format!("pins-{root}.json"))).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(
-            pins["sess-tok"]["alias"],
-            crate::usage::logins::PIN_UNATTRIBUTED
-        );
-    }
-
-    fn assert_tree_has_no_at(dir: &std::path::Path) {
-        let mut stack = vec![dir.to_path_buf()];
-        while let Some(d) = stack.pop() {
-            for ent in std::fs::read_dir(&d).unwrap() {
-                let p = ent.unwrap().path();
-                if p.is_dir() {
-                    stack.push(p);
-                } else {
-                    let body = std::fs::read(&p).unwrap();
-                    assert!(!body.contains(&b'@'), "{} contains @", p.display());
-                }
-            }
-        }
     }
 
     /// cuda, re-login at 17:12: session S was on A and still holds A's window (96%, reset
@@ -6323,7 +6128,6 @@ mod tests {
             "1a2b3c4d",
             "s1",
             now_ms,
-            false,
         )
         .1
     }
