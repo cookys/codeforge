@@ -10,6 +10,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const ALIAS: &str = "acct-11111111";
 const UNCONFIRMED: &str = "池名待確認";
+const CONFLICT: &str = "讀數矛盾";
+const UNVERIFIED_ACCOUNT: &str = "帳號未核對";
 
 struct Sandbox {
     tmp: tempfile::TempDir,
@@ -55,6 +57,10 @@ impl Sandbox {
     }
 
     fn run(&self, args: &[&str], token: bool, stdin: &str) -> String {
+        self.run_alias(args, token, None, stdin)
+    }
+
+    fn run_alias(&self, args: &[&str], token: bool, alias: Option<&str>, stdin: &str) -> String {
         let mut c = Command::new(env!("CARGO_BIN_EXE_codeforge"));
         c.args(args)
             .current_dir(self.path("proj"))
@@ -78,6 +84,9 @@ impl Sandbox {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if let Some(a) = alias {
+            c.env("CODEFORGE_ACCOUNT_ALIAS", a);
+        }
         if token {
             // presence only is read; this is not a credential
             c.env("CLAUDE_CODE_OAUTH_TOKEN", "fake-for-test");
@@ -117,6 +126,122 @@ impl Sandbox {
             .clone()
     }
 
+    /// Move every recorded time `secs` into the past, in the quota files and the session
+    /// gate alike: as if that long had passed.
+    fn age(&self, secs: i64) {
+        fn shift(v: &mut Value, ms: i64) {
+            match v {
+                Value::Object(o) => {
+                    for (k, x) in o.iter_mut() {
+                        let timed = matches!(
+                            k.as_str(),
+                            "at_ms" | "seen_at_ms" | "written_at_ms" | "observed_at_ms"
+                        );
+                        match x.as_i64() {
+                            // the sign of a time carries meaning: keep it
+                            Some(t) if timed => *x = json!(t - ms * t.signum()),
+                            _ => shift(x, ms),
+                        }
+                    }
+                }
+                Value::Array(a) => a.iter_mut().for_each(|x| shift(x, ms)),
+                _ => {}
+            }
+        }
+        let usage = self.path("live/codeforge/usage");
+        for dir in [usage.clone(), usage.join("quota")] {
+            for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                let ours = e.path().parent() == Some(usage.join("quota").as_path())
+                    || name.starts_with("sessions-");
+                if !ours || !name.ends_with(".json") {
+                    continue;
+                }
+                let mut v: Value =
+                    serde_json::from_str(&std::fs::read_to_string(e.path()).unwrap()).unwrap();
+                shift(&mut v, secs * 1000);
+                std::fs::write(e.path(), v.to_string()).unwrap();
+            }
+        }
+    }
+
+    fn quota_files(&self) -> Vec<(String, Value)> {
+        let dir = self.path("live/codeforge/usage/quota");
+        let mut out: Vec<(String, Value)> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".json"))
+            .map(|e| {
+                let text = std::fs::read_to_string(e.path()).unwrap();
+                (
+                    e.file_name().to_string_lossy().into_owned(),
+                    serde_json::from_str(&text).unwrap(),
+                )
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    fn put_book(&self, alias: &str, book: &Value) {
+        self.put(
+            &format!("live/codeforge/usage/quota/{alias}.json"),
+            &book.to_string(),
+        );
+    }
+
+    /// No registration and no launch record for this seat.
+    fn unregister(&self) {
+        std::fs::rename(
+            self.path("home/.local/state/fleet/seat-pool/s1.json"),
+            self.path("registration.off"),
+        )
+        .unwrap();
+    }
+
+    fn login_as(&self, email: &str, org_uuid: Option<&str>) {
+        let mut a = json!({
+            "accountUuid": format!("account-of-{email}"),
+            "emailAddress": email,
+            "organizationName": "Test Org",
+        });
+        if let Some(o) = org_uuid {
+            a["organizationUuid"] = json!(o);
+        }
+        self.put(
+            "cfg/.claude.json",
+            &json!({ "oauthAccount": a }).to_string(),
+        );
+    }
+
+    /// The alias the statusline derived for the current login (from its login timeline).
+    fn login_alias(&self) -> String {
+        for e in std::fs::read_dir(self.path("live/codeforge/usage"))
+            .unwrap()
+            .flatten()
+        {
+            if e.file_name().to_string_lossy().starts_with("logins-") {
+                let v: Value =
+                    serde_json::from_str(&std::fs::read_to_string(e.path()).unwrap()).unwrap();
+                let last = v["entries"].as_array().unwrap().last().unwrap();
+                return last["alias"].as_str().unwrap().to_string();
+            }
+        }
+        panic!("no login timeline");
+    }
+
+    /// A login seat whose session `sid` is bound to its account, with a book holding `five`.
+    fn bound_login(&self, sid: &str, five: (u32, i64)) -> String {
+        self.login_as("t@example.invalid", Some("org-uuid-1"));
+        self.statusline(false, &reading(sid, Some(five), None));
+        let alias = self.login_alias();
+        self.put_book(&alias, &book(&alias, five, None));
+        self.statusline(false, &reading(sid, Some(five), None));
+        assert!(self.view(sid)["skip_reason"].is_null(), "setup");
+        alias
+    }
+
     fn pinned(&self, sid: &str) -> String {
         let dir = self.path("live/codeforge/usage");
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -130,6 +255,34 @@ impl Sandbox {
         }
         String::new()
     }
+}
+
+fn book(alias: &str, five: (u32, i64), org_id: Option<&str>) -> Value {
+    let now_ms = soon(0) * 1000;
+    json!({
+        "schema": "codeforge.quota/1",
+        "alias": alias,
+        "org": null,
+        "org_id": org_id,
+        "email": null,
+        "root": null,
+        "written_at_ms": now_ms,
+        "five_hour": {
+            "pct": f64::from(five.0) / 100.0,
+            "resets_at": five.1,
+            "seen_at_ms": now_ms,
+            "seen_by": "planted",
+        },
+        "seven_day": null,
+    })
+}
+
+/// (pct, resets_at) of the five hour window on disk.
+fn five_of(book: &Value) -> (f64, i64) {
+    (
+        book["five_hour"]["pct"].as_f64().unwrap(),
+        book["five_hour"]["resets_at"].as_i64().unwrap(),
+    )
 }
 
 fn soon(secs: i64) -> i64 {
@@ -188,9 +341,9 @@ fn a_running_window_dated_apart_from_the_file_is_a_conflict() {
     s.statusline(true, &reading("first", Some((40, soon(3600))), None));
     let before = s.quota_file().unwrap();
     let line = s.statusline(true, &reading("other", Some((5, soon(3 * 3600))), None));
-    assert!(line.contains(UNCONFIRMED), "{line:?}");
+    assert!(line.contains(CONFLICT), "{line:?}");
     assert_eq!(s.quota_file().unwrap(), before);
-    assert_eq!(s.view("other")["skip_reason"], "pool_unconfirmed");
+    assert_eq!(s.view("other")["skip_reason"], "reading_conflict");
     assert_eq!(s.pinned("other"), "unattributed");
 }
 
@@ -223,22 +376,253 @@ fn only_seven_day_and_no_rate_limits() {
 }
 
 #[test]
-fn a_book_with_a_known_org_still_refuses_the_lane_reading() {
+fn a_verified_lane_files_into_a_book_with_a_known_org() {
     let s = Sandbox::new();
     let at = soon(3600);
     s.statusline(true, &reading("seed", Some((40, at)), None));
-    let mut book = s.quota_file().unwrap();
-    book["org_id"] = json!("org-known");
-    book["root"] = json!("0a1b2c3d");
-    s.put(
-        &format!("live/codeforge/usage/quota/{ALIAS}.json"),
-        &book.to_string(),
-    );
+    let mut planted = s.quota_file().unwrap();
+    planted["org_id"] = json!("org-known");
+    planted["org"] = json!("Known Org");
+    planted["email"] = json!("k@example.invalid");
+    planted["root"] = json!("0a1b2c3d");
+    planted["identity_tier"] = json!("present");
+    s.put_book(ALIAS, &planted);
     s.statusline(true, &reading("lane", Some((50, at)), None));
-    assert_eq!(s.quota_file().unwrap(), book);
     let q = s.view("lane");
-    assert_eq!(q["skip_reason"], "merge_refused_no_org_id");
-    assert_eq!(q["account"], "unknown");
+    assert!(q["skip_reason"].is_null(), "{q}");
+    assert_eq!(q["account"], ALIAS);
+    let after = s.quota_file().unwrap();
+    assert_eq!(five_of(&after), (0.5, at));
+    for k in ["org_id", "org", "email", "root", "identity_tier"] {
+        assert_eq!(after[k], planted[k], "{k}");
+    }
+}
+
+#[test]
+fn an_early_reset_replaces_an_aged_book_for_a_verified_lane() {
+    let s = Sandbox::new();
+    let (old_at, new_at) = (soon(3600), soon(4 * 3600));
+    let mut planted = book(ALIAS, (90, old_at), Some("org-known"));
+    planted["root"] = json!("0a1b2c3d");
+    s.put_book(ALIAS, &planted);
+    s.age(3600);
+    let line = s.statusline(true, &reading("new", Some((2, new_at)), None));
+    assert!(!line.contains(CONFLICT), "{line:?}");
+    let after = s.quota_file().unwrap();
+    assert_eq!(five_of(&after), (0.02, new_at));
+    assert_eq!(after["org_id"], "org-known");
+    assert_eq!(after["root"], "0a1b2c3d");
+    assert_eq!(s.pinned("new"), ALIAS);
+}
+
+#[test]
+fn an_early_reset_replaces_an_aged_book_for_a_bound_login() {
+    let s = Sandbox::new();
+    let (old_at, new_at) = (soon(3600), soon(4 * 3600));
+    let alias = s.bound_login("me", (90, old_at));
+    s.age(3600);
+    let line = s.statusline(false, &reading("me", Some((2, new_at)), None));
+    assert!(!line.contains(CONFLICT), "{line:?}");
+    let q = s.view("me");
+    assert!(q["skip_reason"].is_null(), "{q}");
+    let files = s.quota_files();
+    let after = &files.iter().find(|f| f.0.starts_with(&alias)).unwrap().1;
+    assert_eq!(five_of(after), (0.02, new_at));
+}
+
+#[test]
+fn a_session_that_saw_the_reset_itself_replaces_at_once() {
+    let s = Sandbox::new();
+    let (old_at, new_at) = (soon(3600), soon(4 * 3600));
+    // twice: the first sighting's age is unknown, the second reading is a new response
+    s.statusline(true, &reading("me", Some((80, old_at)), None));
+    s.statusline(true, &reading("me", Some((90, old_at)), None));
+    s.age(2);
+    s.statusline(true, &reading("me", Some((2, new_at)), None));
+    let q = s.view("me");
+    assert!(q["skip_reason"].is_null(), "{q}");
+    assert_eq!(five_of(&s.quota_file().unwrap()), (0.02, new_at));
+}
+
+#[test]
+fn a_window_past_its_reset_gives_way() {
+    let s = Sandbox::new();
+    s.put_book(ALIAS, &book(ALIAS, (90, soon(-60)), None));
+    let at = soon(4 * 3600);
+    s.statusline(true, &reading("next", Some((3, at)), None));
+    assert_eq!(five_of(&s.quota_file().unwrap()), (0.03, at));
+}
+
+#[test]
+fn an_idle_session_resending_the_old_window_changes_nothing() {
+    let s = Sandbox::new();
+    let (old_at, new_at) = (soon(3600), soon(4 * 3600));
+    s.statusline(true, &reading("idle", Some((80, old_at)), None));
+    s.statusline(true, &reading("idle", Some((90, old_at)), None));
+    s.age(3600);
+    s.statusline(true, &reading("busy", Some((2, new_at)), None));
+    let after = s.quota_file().unwrap();
+    assert_eq!(five_of(&after), (0.02, new_at), "setup");
+    let line = s.statusline(true, &reading("idle", Some((90, old_at)), None));
+    assert!(!line.contains(CONFLICT), "older, not a conflict: {line:?}");
+    assert!(s.view("idle")["skip_reason"].is_null());
+    assert_eq!(five_of(&s.quota_file().unwrap()), (0.02, new_at));
+}
+
+#[test]
+fn an_ended_reading_window_leaves_the_book_alone() {
+    let s = Sandbox::new();
+    let at = soon(3600);
+    s.put_book(ALIAS, &book(ALIAS, (20, at), None));
+    let line = s.statusline(true, &reading("late", Some((99, soon(-60))), None));
+    assert!(!line.contains(CONFLICT), "{line:?}");
+    assert!(
+        line.contains("讀數已過期") || line.contains("20%"),
+        "{line:?}"
+    );
+    assert_eq!(five_of(&s.quota_file().unwrap()), (0.2, at));
+}
+
+#[test]
+fn an_unknown_age_reading_with_an_earlier_reset_is_refused_however_old_the_book() {
+    let s = Sandbox::new();
+    let at = soon(4 * 3600);
+    s.put_book(ALIAS, &book(ALIAS, (20, at), None));
+    s.age(3600);
+    let before = s.quota_file().unwrap();
+    for _ in 0..2 {
+        let line = s.statusline(true, &reading("who", Some((70, soon(3600))), None));
+        assert!(line.contains(CONFLICT), "{line:?}");
+        assert!(line.contains("70%"), "{line:?}");
+    }
+    assert_eq!(s.quota_file().unwrap(), before);
+    assert_eq!(s.view("who")["skip_reason"], "reading_conflict");
+    assert_eq!(s.pinned("who"), "unattributed");
+}
+
+#[test]
+fn two_sessions_disagreeing_within_ten_minutes_never_overwrite_by_resending() {
+    for other_at in [soon(1800), soon(4 * 3600)] {
+        let s = Sandbox::new();
+        s.statusline(true, &reading("a", Some((40, soon(3600))), None));
+        let before = s.quota_file().unwrap();
+        let line = s.statusline(true, &reading("b", Some((5, other_at)), None));
+        assert!(line.contains(CONFLICT), "{line:?}");
+        assert_eq!(s.quota_file().unwrap(), before);
+        s.age(11 * 60);
+        let before = s.quota_file().unwrap();
+        s.statusline(true, &reading("b", Some((5, other_at)), None));
+        assert_eq!(s.quota_file().unwrap(), before, "a re-send is no newer");
+        assert_eq!(s.view("b")["skip_reason"], "reading_conflict");
+    }
+}
+
+#[test]
+fn a_new_response_after_ten_minutes_corrects_the_book_either_way() {
+    let s = Sandbox::new();
+    s.statusline(true, &reading("a", Some((40, soon(4 * 3600))), None));
+    let at = soon(3600);
+    s.statusline(true, &reading("b", Some((5, at)), None));
+    assert_eq!(s.view("b")["skip_reason"], "reading_conflict");
+    s.age(11 * 60);
+    s.statusline(true, &reading("b", Some((6, at)), None));
+    assert!(s.view("b")["skip_reason"].is_null());
+    assert_eq!(five_of(&s.quota_file().unwrap()), (0.06, at));
+}
+
+#[test]
+fn an_unregistered_lane_writes_no_account_file() {
+    for alias in [Some(ALIAS), None] {
+        let s = Sandbox::new();
+        s.unregister();
+        s.put_book(ALIAS, &book(ALIAS, (20, soon(3600)), None));
+        let before = s.quota_files();
+        let line = s.run_alias(
+            &["statusline"],
+            true,
+            alias,
+            &reading("u", Some((55, soon(3600))), Some((7, soon(86400)))).to_string(),
+        );
+        assert!(line.contains(UNVERIFIED_ACCOUNT), "{alias:?} {line:?}");
+        assert!(line.contains("55%"), "{line:?}");
+        assert_eq!(s.quota_files(), before, "{alias:?}");
+        let q = s.view("u");
+        assert_eq!(q["skip_reason"], "account_unverified");
+        assert_eq!(q["account"], "unknown");
+        assert_eq!(q["own"]["five_hour"]["pct"], 0.55);
+        assert_eq!(s.pinned("u"), alias.unwrap_or("unattributed"));
+    }
+}
+
+#[test]
+fn an_env_alias_the_table_gives_to_no_row_of_the_registered_pool_is_unverified() {
+    let s = Sandbox::new();
+    // pool-a is listed, but under another account than the env's
+    let line = s.run_alias(
+        &["statusline"],
+        true,
+        Some("acct-33333333"),
+        &reading("t", Some((5, soon(3600))), None).to_string(),
+    );
+    assert!(line.contains(UNVERIFIED_ACCOUNT), "{line:?}");
+    assert!(s.quota_files().is_empty());
+}
+
+#[test]
+fn a_registered_env_alias_is_verified() {
+    let s = Sandbox::new();
+    s.run_alias(
+        &["statusline"],
+        true,
+        Some(ALIAS),
+        &reading("t", Some((5, soon(3600))), None).to_string(),
+    );
+    assert_eq!(s.view("t")["account"], ALIAS);
+    assert!(s.quota_file().is_some());
+}
+
+#[test]
+fn a_login_without_an_org_id_is_refused_by_name() {
+    let s = Sandbox::new();
+    s.login_as("p@example.invalid", None);
+    let at = soon(3600);
+    s.statusline(false, &reading("me", Some((5, at)), None));
+    let alias = s.login_alias();
+    s.put_book(&alias, &book(&alias, (5, at), Some("org-known")));
+    let line = s.statusline(false, &reading("me", Some((9, at)), None));
+    assert!(line.contains("缺組織碼"), "{line:?}");
+    assert!(line.contains("9%"), "{line:?}");
+    assert_eq!(s.view("me")["skip_reason"], "merge_refused_no_org_id");
+    assert_eq!(s.quota_files()[0].1["five_hour"]["pct"], 0.05);
+}
+
+#[test]
+fn an_unknown_or_switched_login_says_the_login_needs_checking() {
+    let s = Sandbox::new();
+    s.login_as("t@example.invalid", Some("org-uuid-1"));
+    let input = reading("me", Some((5, soon(3600))), None);
+    let line = s.statusline(false, &input);
+    assert_eq!(s.view("me")["skip_reason"], "session_unverified");
+    assert!(line.contains("登入待核對"), "{line:?}");
+
+    let s = Sandbox::new();
+    let at = soon(3600);
+    s.bound_login("me", (5, at));
+    s.login_as("other@example.invalid", Some("org-uuid-2"));
+    let line = s.statusline(false, &reading("me", Some((5, at)), None));
+    assert_eq!(s.view("me")["skip_reason"], "session_carry_other_alias");
+    assert!(line.contains("登入待核對"), "{line:?}");
+}
+
+#[test]
+fn with_no_live_window_the_row_says_why() {
+    let s = Sandbox::new();
+    s.unregister();
+    let line = s.statusline(true, &reading("old", Some((5, soon(-60))), None));
+    assert!(line.contains("讀數已過期"), "{line:?}");
+    let line = s.statusline(true, &json!({"session_id": "none"}));
+    assert!(line.contains("未收到讀數"), "{line:?}");
+    assert!(line.contains(UNVERIFIED_ACCOUNT), "{line:?}");
 }
 
 #[test]
