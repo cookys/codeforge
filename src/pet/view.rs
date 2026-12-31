@@ -140,7 +140,8 @@ pub fn build_session_view(
         "brain": { "light": brain_light },
         // Diagnostic: why this statusline run wrote no quota file (`null` = reading was merged).
         // Values: no_rate_limits, no_login, session_carry_other_alias, merge_refused_no_org_id,
-        // merge_error, invalid_alias, pool_unconfirmed (statusline.rs `SKIP_*`).
+        // merge_error, invalid_alias, pool_unconfirmed, account_unverified, reading_conflict,
+        // session_unverified (statusline.rs `SKIP_*`).
         // `account`: the alias this run handed a reading to the quota file with (skip_reason is
         // `null`), else "unknown" (all seats, login-type too).
         // `own`: this process's stdin `rate_limits` only, saved before the quota-file merge —

@@ -73,6 +73,62 @@ pub const MAX_SEEN_SESSIONS: usize = 32;
 pub const PCT_CAP: f64 = 1.5;
 /// Two `resets_at` closer than this are the same window (sessions may round differently).
 pub const SAME_WINDOW_S: i64 = 600;
+/// How far apart two observations must be to settle which reading is newer.
+pub const NEAR_MS: i64 = 10 * 60 * 1000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Merge,
+    Keep,
+    Conflict,
+}
+
+/// Judge whether a reading (`resets_at`, in seconds) may replace `file`'s window.
+/// `file_written_at_ms`, `read_at_ms`, `first_seen_ms` and `now_ms` are milliseconds;
+/// `file`'s `seen.at_ms` (falling back to `file_written_at_ms`) is the observation time.
+pub fn judge_window(
+    file: Option<&Window>,
+    file_written_at_ms: i64,
+    resets_at: i64,
+    read_at_ms: Option<i64>,
+    first_seen_ms: i64,
+    session: &str,
+    now_ms: i64,
+) -> Verdict {
+    let Some(file) = file else {
+        return Verdict::Merge;
+    };
+    if file.resets_at.saturating_mul(1000) <= now_ms
+        || (resets_at - file.resets_at).abs() < SAME_WINDOW_S
+    {
+        return Verdict::Merge;
+    }
+    if resets_at.saturating_mul(1000) <= now_ms {
+        return Verdict::Keep;
+    }
+    let obs = file.seen.as_ref().map_or(file_written_at_ms, |s| s.at_ms);
+    let later = resets_at > file.resets_at;
+    match read_at_ms {
+        Some(t) => {
+            if t - obs >= NEAR_MS {
+                Verdict::Merge
+            } else if obs - t >= NEAR_MS {
+                Verdict::Keep
+            } else if t > obs && later && file.seen.as_ref().is_some_and(|s| s.session == session) {
+                Verdict::Merge
+            } else {
+                Verdict::Conflict
+            }
+        }
+        None => {
+            if later && first_seen_ms - obs >= NEAR_MS {
+                Verdict::Merge
+            } else {
+                Verdict::Conflict
+            }
+        }
+    }
+}
 
 /// Upstream's "no real reset time" marker: some account rows carry 2100-01-01 when the
 /// provider never resets. A window stamped with it would read live forever (B88).
@@ -545,6 +601,18 @@ fn wider_than_0600(_path: &Path) -> bool {
 pub fn merge_snapshot_with_warn(
     dir: &Path,
     snap: &Snapshot,
+    warn: Option<&mut dyn FnMut(&str)>,
+) -> std::io::Result<(Snapshot, bool)> {
+    merge_snapshot_verified(dir, snap, false, warn)
+}
+
+/// [`merge_snapshot_with_warn`] with a verified writer: when `verified` and the file
+/// knows an `org_id` that `snap` does not carry, the merge is not refused; the file's
+/// `org`, `org_id`, `email`, `root` and `identity_tier` are preserved.
+pub fn merge_snapshot_verified(
+    dir: &Path,
+    snap: &Snapshot,
+    verified: bool,
     mut warn: Option<&mut dyn FnMut(&str)>,
 ) -> std::io::Result<(Snapshot, bool)> {
     if !valid_alias(&snap.alias) {
@@ -565,7 +633,7 @@ pub fn merge_snapshot_with_warn(
             // numbers leaked into a different org's file and read high (PM 01M8H0K7F, two books under
             // one acct-61468014). Derived aliases already split known orgs, so only a no-org writer
             // can reach a known-org file. Refuse the merge; the pin must resolve its own org_id.
-            if snap.org_id.is_none() && old.org_id.is_some() {
+            if !verified && snap.org_id.is_none() && old.org_id.is_some() {
                 if let Some(w) = warn.as_mut() {
                     // a machine token, not display text: the caller owns the wording (B97)
                     w("no_org_id");
@@ -578,14 +646,35 @@ pub fn merge_snapshot_with_warn(
             // the merge (older or lower readings) keeps the old time, so a stale value still ages out
             let took = |m: &Option<Window>, n: &Option<Window>| n.is_some() && m == n;
             let taken = took(&five_hour, &snap.five_hour) || took(&seven_day, &snap.seven_day);
+            let preserve_identity = verified && old.org_id.is_some() && snap.org_id.is_none();
             Snapshot {
                 alias: snap.alias.clone(),
-                org: snap.org.clone().or_else(|| old.org.clone()),
-                org_id: snap.org_id.clone().or_else(|| old.org_id.clone()),
-                email: snap.email.clone().or_else(|| old.email.clone()),
-                root: snap.root.clone().or_else(|| old.root.clone()),
+                org: if preserve_identity {
+                    old.org.clone()
+                } else {
+                    snap.org.clone().or_else(|| old.org.clone())
+                },
+                org_id: if preserve_identity {
+                    old.org_id.clone()
+                } else {
+                    snap.org_id.clone().or_else(|| old.org_id.clone())
+                },
+                email: if preserve_identity {
+                    old.email.clone()
+                } else {
+                    snap.email.clone().or_else(|| old.email.clone())
+                },
+                root: if preserve_identity {
+                    old.root.clone()
+                } else {
+                    snap.root.clone().or_else(|| old.root.clone())
+                },
                 auth_state: snap.auth_state.or(old.auth_state),
-                identity_tier: snap.identity_tier.or(old.identity_tier),
+                identity_tier: if preserve_identity {
+                    old.identity_tier
+                } else {
+                    snap.identity_tier.or(old.identity_tier)
+                },
                 // an observation taken this turn wins; a writer that does not observe keeps the
                 // file's older observation rather than inventing one
                 observed_at_ms: snap.observed_at_ms.or(old.observed_at_ms),
@@ -899,6 +988,217 @@ mod tests {
             seven_day: w(seven),
             seen_sessions: Vec::new(),
         }
+    }
+
+    #[test]
+    fn judge_window_covers_every_branch() {
+        let w = |resets_at: i64, seen: Option<(i64, &str)>| Window {
+            pct: 0.5,
+            resets_at,
+            seen: seen.map(|(at_ms, session)| Seen {
+                at_ms,
+                session: session.to_string(),
+            }),
+        };
+        let now = NOW_MS;
+        let now_s = NOW_S;
+        // no file
+        assert_eq!(
+            judge_window(None, 0, now_s + 3600, None, 0, "s1", now),
+            Verdict::Merge
+        );
+        // file window already expired
+        assert_eq!(
+            judge_window(
+                Some(&w(now_s, Some((now - 1000, "s1")))),
+                now - 1000,
+                now_s + 7200,
+                Some(now),
+                0,
+                "s1",
+                now
+            ),
+            Verdict::Merge
+        );
+        // same window
+        assert_eq!(
+            judge_window(
+                Some(&w(now_s + 3600, None)),
+                now,
+                now_s + 3600 + SAME_WINDOW_S - 1,
+                None,
+                0,
+                "s1",
+                now
+            ),
+            Verdict::Merge
+        );
+        // reading window expired
+        assert_eq!(
+            judge_window(
+                Some(&w(now_s + 7200, Some((now, "s1")))),
+                now,
+                now_s,
+                Some(now),
+                0,
+                "s1",
+                now
+            ),
+            Verdict::Keep
+        );
+        let file = w(now_s + 3600, Some((now - 1000, "s1")));
+        // read clearly newer than observation
+        assert_eq!(
+            judge_window(
+                Some(&file),
+                now - 1000,
+                now_s + 7200,
+                Some(now - 1000 + NEAR_MS),
+                0,
+                "s1",
+                now
+            ),
+            Verdict::Merge
+        );
+        // read clearly older than observation
+        assert_eq!(
+            judge_window(
+                Some(&file),
+                now - 1000,
+                now_s + 7200,
+                Some(now - 1000 - NEAR_MS),
+                0,
+                "s1",
+                now
+            ),
+            Verdict::Keep
+        );
+        // close, later, same session
+        assert_eq!(
+            judge_window(
+                Some(&file),
+                now - 1000,
+                now_s + 7200,
+                Some(now),
+                0,
+                "s1",
+                now
+            ),
+            Verdict::Merge
+        );
+        // close, later, different session
+        assert_eq!(
+            judge_window(
+                Some(&file),
+                now - 1000,
+                now_s + 7200,
+                Some(now),
+                0,
+                "other",
+                now
+            ),
+            Verdict::Conflict
+        );
+        // close, earlier reset
+        assert_eq!(
+            judge_window(
+                Some(&file),
+                now - 1000,
+                now_s + 1800,
+                Some(now),
+                0,
+                "s1",
+                now
+            ),
+            Verdict::Conflict
+        );
+        // close, same time as observation
+        assert_eq!(
+            judge_window(
+                Some(&file),
+                now - 1000,
+                now_s + 7200,
+                Some(now - 1000),
+                0,
+                "s1",
+                now
+            ),
+            Verdict::Conflict
+        );
+        // no seen: observation falls back to file_written_at_ms
+        let bare = w(now_s + 3600, None);
+        assert_eq!(
+            judge_window(
+                Some(&bare),
+                now - 1000,
+                now_s + 7200,
+                Some(now - 1000 + NEAR_MS),
+                0,
+                "s1",
+                now
+            ),
+            Verdict::Merge
+        );
+        // unknown read age: first seen clearly after observation, later window
+        assert_eq!(
+            judge_window(
+                Some(&file),
+                now - 1000,
+                now_s + 7200,
+                None,
+                now - 1000 + NEAR_MS,
+                "s1",
+                now
+            ),
+            Verdict::Merge
+        );
+        // unknown read age, not later
+        assert_eq!(
+            judge_window(
+                Some(&file),
+                now - 1000,
+                now_s + 1800,
+                None,
+                now - 1000 + NEAR_MS,
+                "s1",
+                now
+            ),
+            Verdict::Conflict
+        );
+        // unknown read age, first seen too close
+        assert_eq!(
+            judge_window(Some(&file), now - 1000, now_s + 7200, None, now, "s1", now),
+            Verdict::Conflict
+        );
+    }
+
+    #[test]
+    fn verified_merge_preserves_old_identity_when_snap_has_no_org_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut old = snap("acct-a", NOW_MS - 1000, Some((0.4, NOW_S + 3600)), None);
+        old.org = Some("Org".into());
+        old.org_id = Some("org-1".into());
+        old.email = Some("a@example.com".into());
+        old.root = Some("1a2b3c4d".into());
+        old.identity_tier = Some(crate::usage::alias::IdentityTier::Present);
+        merge_snapshot(dir.path(), &old).unwrap();
+        let mut new = snap("acct-a", NOW_MS, Some((0.6, NOW_S + 3600)), None);
+        new.org = Some("Other".into());
+        new.email = Some("b@example.com".into());
+        new.root = Some("deadbeef".into());
+        new.identity_tier = Some(crate::usage::alias::IdentityTier::None);
+        let (merged, wrote) = merge_snapshot_verified(dir.path(), &new, true, None).unwrap();
+        assert!(wrote);
+        assert_eq!(merged.org_id.as_deref(), Some("org-1"));
+        assert_eq!(merged.org.as_deref(), Some("Org"));
+        assert_eq!(merged.email.as_deref(), Some("a@example.com"));
+        assert_eq!(merged.root.as_deref(), Some("1a2b3c4d"));
+        assert_eq!(merged.identity_tier, old.identity_tier);
+        assert_eq!(merged.five_hour.as_ref().unwrap().pct, 0.6);
+        // unverified still refuses
+        let (kept, wrote) = merge_snapshot(dir.path(), &new).unwrap();
+        assert!(!wrote);
+        assert_eq!(kept.five_hour.as_ref().unwrap().pct, 0.6);
     }
 
     #[test]

@@ -22,7 +22,7 @@ pub struct Registration {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Decision {
-    Adopt(String),
+    Adopt { alias: String, verified: bool },
     Conflict,
     Unregistered,
 }
@@ -204,7 +204,36 @@ pub fn decide(
         {
             return Decision::Conflict;
         }
-        return Decision::Adopt(alias.to_string());
+        let verified = {
+            let has_reg_pool = reg.is_some_and(|r| {
+                r.kind.as_deref() == Some("token")
+                    && r.decl.as_deref() == Some("ok")
+                    && r.pool.is_some()
+            });
+            has_reg_pool || launch_pool.is_some()
+        } && {
+            // A table that lists a pool but never maps it to this alias does not verify it.
+            let mut pools: Vec<&str> = Vec::new();
+            if let Some(p) = reg.and_then(|r| r.pool.as_deref()) {
+                pools.push(p);
+            }
+            if let Some(p) = launch_pool {
+                if !pools.contains(&p) {
+                    pools.push(p);
+                }
+            }
+            pools.iter().all(|p| match table {
+                Some(t) => {
+                    let mapped = table_aliases_for_pool(t, p);
+                    mapped.is_empty() || mapped.iter().any(|a| a == alias)
+                }
+                None => true,
+            })
+        };
+        return Decision::Adopt {
+            alias: alias.to_string(),
+            verified,
+        };
     }
     // Rule A
     let Some(reg) = reg else {
@@ -239,7 +268,10 @@ pub fn decide(
             return Decision::Conflict;
         }
     }
-    Decision::Adopt(alias)
+    Decision::Adopt {
+        alias,
+        verified: true,
+    }
 }
 
 pub fn decide_from_disk(
@@ -304,7 +336,10 @@ mod tests {
                 Some("pool-a"),
                 Some(TABLE)
             ),
-            Decision::Adopt("acct-11111111".into())
+            Decision::Adopt {
+                alias: "acct-11111111".into(),
+                verified: true
+            }
         );
         assert_eq!(
             decide(
@@ -313,7 +348,10 @@ mod tests {
                 None,
                 Some(TABLE)
             ),
-            Decision::Adopt("acct-11111111".into())
+            Decision::Adopt {
+                alias: "acct-11111111".into(),
+                verified: true
+            }
         );
     }
     #[test]
@@ -398,7 +436,10 @@ mod tests {
                 Some("pool-a"),
                 Some(TABLE)
             ),
-            Decision::Adopt("acct-11111111".into())
+            Decision::Adopt {
+                alias: "acct-11111111".into(),
+                verified: true
+            }
         );
         assert_eq!(
             decide(
@@ -422,11 +463,17 @@ mod tests {
         // missing reg/table never conflict
         assert_eq!(
             decide(Some("acct-11111111"), None, None, None),
-            Decision::Adopt("acct-11111111".into())
+            Decision::Adopt {
+                alias: "acct-11111111".into(),
+                verified: false
+            }
         );
         assert_eq!(
             decide(Some("acct-11111111"), None, None, Some(TABLE)),
-            Decision::Adopt("acct-11111111".into())
+            Decision::Adopt {
+                alias: "acct-11111111".into(),
+                verified: false
+            }
         );
     }
     #[test]
@@ -446,7 +493,10 @@ mod tests {
         std::fs::write(&t, TABLE).unwrap();
         assert_eq!(
             decide_from_disk(None, home.path(), Some("s1"), Some(&t)),
-            Decision::Adopt("acct-11111111".into())
+            Decision::Adopt {
+                alias: "acct-11111111".into(),
+                verified: true
+            }
         );
         // newer plain wins
         write(
@@ -461,7 +511,10 @@ mod tests {
         );
         assert_eq!(
             decide_from_disk(None, home.path(), Some("s1"), Some(&t)),
-            Decision::Adopt("acct-22222222".into())
+            Decision::Adopt {
+                alias: "acct-22222222".into(),
+                verified: true
+            }
         );
         // tie -> courier
         write(
@@ -471,7 +524,10 @@ mod tests {
         );
         assert_eq!(
             decide_from_disk(None, home.path(), Some("s1"), Some(&t)),
-            Decision::Adopt("acct-11111111".into())
+            Decision::Adopt {
+                alias: "acct-11111111".into(),
+                verified: true
+            }
         );
     }
     #[test]

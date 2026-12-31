@@ -17,6 +17,9 @@ use std::path::Path;
 
 const MAX_LOGINS: usize = 64;
 const MAX_SESSIONS: usize = 512;
+/// How long a session's reading record is kept: longer than the seven-day window, so an idle
+/// session's re-send never outlives its record and comes back as a reading of unknown age.
+const SESSION_KEEP_MS: i64 = 8 * 24 * 3600 * 1000;
 const LOGIN_MAX_BYTES: u64 = 32 * 1024;
 const SESSION_MAX_BYTES: u64 = 256 * 1024;
 
@@ -222,7 +225,6 @@ pub fn session_gate_at(
         None,
         &|_| false,
         &|_: Option<&str>| true,
-        &|| false,
     )
 }
 
@@ -241,8 +243,7 @@ pub fn session_gate_at(
 /// previous window, not evidence of the new one).
 /// A session with
 /// no entry and no evidence gets [`SessionGate::Hold`]: nothing is recorded or filed, and a new
-/// fingerprint alone does not change that. A session already bound to this alias merges unless
-/// `contradicts()` (a carried window dated differently from a live window in the alias's file).
+/// fingerprint alone does not change that.
 #[allow(clippy::too_many_arguments)]
 pub fn session_gate_at_with(
     dir: &Path,
@@ -254,7 +255,6 @@ pub fn session_gate_at_with(
     api_ms: Option<i64>,
     foreign: &dyn Fn(&str) -> bool,
     evidence: &dyn Fn(Option<&str>) -> bool,
-    contradicts: &dyn Fn() -> bool,
 ) -> Result<(SessionGate, Option<i64>)> {
     if !usable_session(session) || !valid_alias(alias) || !clean_fp(fp) {
         return Ok((SessionGate::Merge, None));
@@ -280,11 +280,6 @@ pub fn session_gate_at_with(
     if !bound_here && !evidence(sessions.get(session).map(|p| p.alias.as_str())) {
         return Ok((SessionGate::Hold, None));
     }
-    // A session already bound here still cannot file a window that plainly disagrees with one the
-    // file knows and that has not ended (an expired or rolled window is no disagreement).
-    if bound_here && contradicts() {
-        return Ok((SessionGate::Hold, None));
-    }
     let same = matches!(
         sessions.get(session),
         Some(prev) if prev.alias == alias && prev.fp == fp
@@ -299,6 +294,9 @@ pub fn session_gate_at_with(
         );
     let read_at = match sessions.get(session) {
         Some(_) if fresh => Some(now_ms),
+        // A negative `at_ms` means the age is unknown: the absolute value is when the
+        // session was first seen, so a resend of the same fingerprint has no read time.
+        Some(prev) if same && prev.at_ms < 0 => None,
         Some(prev) if same => Some(prev.at_ms.min(now_ms)),
         Some(_) => Some(now_ms),
         None => None,
@@ -326,6 +324,41 @@ pub fn session_gate_at_with(
     Ok((SessionGate::Merge, read_at))
 }
 
+/// Mark `session`'s recorded age unknown: a positive `at_ms` becomes its negation
+/// (the JSON shape is unchanged) and the file is written back. No-op when there is
+/// no usable entry or it is already non-positive.
+pub fn mark_age_unknown(dir: &Path, root: &str, session: &str) -> Result<()> {
+    if !usable_session(session) {
+        return Ok(());
+    }
+    let name = state_file("sessions", root)?;
+    let path = dir.join(&name);
+    let mut sessions = match load_bytes(&path, SESSION_MAX_BYTES)? {
+        Loaded::Data(buf) => parse_sessions(&buf).unwrap_or_default(),
+        Loaded::Missing | Loaded::Foreign => BTreeMap::new(),
+    };
+    if let Some(entry) = sessions.get_mut(session) {
+        if entry.at_ms > 0 {
+            entry.at_ms = -entry.at_ms;
+            write_json(dir, &name, &sessions_json(&sessions))?;
+        }
+    }
+    Ok(())
+}
+
+/// When `session` was first seen, as the absolute value of its recorded `at_ms`
+/// (a negative value marks an unknown age). `None` when there is no entry.
+pub fn first_seen_ms(dir: &Path, root: &str, session: &str) -> Option<i64> {
+    if !usable_session(session) {
+        return None;
+    }
+    let name = state_file("sessions", root).ok()?;
+    match load_bytes(&dir.join(&name), SESSION_MAX_BYTES) {
+        Ok(Loaded::Data(buf)) => parse_sessions(&buf)?.get(session).map(|e| e.at_ms.abs()),
+        _ => None,
+    }
+}
+
 /// Test fixture: file an established (not held) entry for a session that has none, so a test of
 /// the merge itself does not start from the first-reading hold.
 #[cfg(test)]
@@ -348,7 +381,6 @@ pub fn establish_session(dir: &Path, root: &str, session: &str, alias: &str, now
             None,
             &|_| false,
             &|_: Option<&str>| true,
-            &|| false,
         );
     }
 }
@@ -479,12 +511,18 @@ fn parse_pins(buf: &[u8]) -> Option<BTreeMap<String, PinSeen>> {
 }
 
 fn prune_sessions(map: &mut BTreeMap<String, SessionSeen>, now_ms: i64, keep: &str) {
-    map.retain(|_, e| now_ms.saturating_sub(e.at_ms) <= MAX_AGE_MS);
+    // A negative `at_ms` marks an unknown age; its absolute value is the first-seen time.
+    map.retain(|_, e| now_ms.saturating_sub(e.at_ms.abs()) <= SESSION_KEEP_MS);
     while map.len() > MAX_SESSIONS {
         let oldest = map
             .iter()
             .filter(|(k, _)| k.as_str() != keep)
-            .min_by(|a, b| a.1.at_ms.cmp(&b.1.at_ms).then_with(|| a.0.cmp(b.0)))
+            .min_by(|a, b| {
+                a.1.at_ms
+                    .abs()
+                    .cmp(&b.1.at_ms.abs())
+                    .then_with(|| a.0.cmp(b.0))
+            })
             .map(|(k, _)| k.clone());
         match oldest {
             Some(k) => {
@@ -753,7 +791,7 @@ mod tests {
     fn session_entries_past_max_age_are_pruned_and_the_file_caps_at_512() {
         let dir = tempfile::tempdir().unwrap();
         let later = 10_000_000_000;
-        let edge = later - MAX_AGE_MS;
+        let edge = later - SESSION_KEEP_MS;
         session_gate(
             dir.path(),
             ROOT,
@@ -889,5 +927,35 @@ mod tests {
         assert!(v.get("s0000").is_none());
         assert!(v.get("s0001").is_some());
         assert!(v.get("s0512").is_some());
+    }
+
+    #[test]
+    fn mark_age_unknown_makes_resends_unknown_and_survives_prune() {
+        let dir = tempfile::tempdir().unwrap();
+        let fp = rate_fingerprint(Some(0.5), Some(100), Some(0.96), Some(200));
+        let (gate, at) =
+            session_gate_at(dir.path(), ROOT, "sess-u", "acct-aaaaaaaa", &fp, 1_000).unwrap();
+        assert_eq!((gate, at), (SessionGate::Merge, None));
+        let (_, at) =
+            session_gate_at(dir.path(), ROOT, "sess-u", "acct-aaaaaaaa", &fp, 2_000).unwrap();
+        assert_eq!(at, Some(1_000));
+        mark_age_unknown(dir.path(), ROOT, "sess-u").unwrap();
+        assert_eq!(first_seen_ms(dir.path(), ROOT, "sess-u"), Some(1_000));
+        let (_, at) =
+            session_gate_at(dir.path(), ROOT, "sess-u", "acct-aaaaaaaa", &fp, 3_000).unwrap();
+        assert_eq!(at, None);
+        let fp2 = rate_fingerprint(Some(0.5), Some(100), Some(0.07), Some(300));
+        let (_, at) =
+            session_gate_at(dir.path(), ROOT, "sess-u", "acct-aaaaaaaa", &fp2, 4_000).unwrap();
+        assert_eq!(at, Some(4_000));
+        let later = 10_000_000_000;
+        let edge = later - SESSION_KEEP_MS;
+        session_gate(dir.path(), ROOT, "edge-u", "acct-aaaaaaaa", "1|0|0|0", edge).unwrap();
+        mark_age_unknown(dir.path(), ROOT, "edge-u").unwrap();
+        session_gate(dir.path(), ROOT, "new-u", "acct-aaaaaaaa", "2|0|0|0", later).unwrap();
+        let body = std::fs::read_to_string(dir.path().join("sessions-1a2b3c4d.json")).unwrap();
+        assert!(body.contains("edge-u"), "{body}");
+        assert_eq!(first_seen_ms(dir.path(), ROOT, "edge-u"), Some(edge));
+        assert_eq!(first_seen_ms(dir.path(), ROOT, "missing"), None);
     }
 }
