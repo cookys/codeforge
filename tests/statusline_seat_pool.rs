@@ -269,3 +269,23 @@ fn session_start_pins_what_the_statusline_would() {
     );
     assert_eq!(s.pinned("hook-bad"), "unattributed");
 }
+
+#[test]
+fn an_unconfirmed_seat_dates_its_reading_from_when_the_numbers_changed() {
+    let s = Sandbox::new();
+    s.launch_pool("pool-b");
+    let (five, seven) = (soon(3600), soon(3 * 86_400));
+    let read_at = |s: &Sandbox| s.view("t")["own"]["read_at_ms"].clone();
+    let old = reading("t", Some((4, five)), Some((7, seven)));
+    s.statusline(true, &old);
+    assert!(read_at(&s).is_null(), "a first reading has an unknown age");
+    s.statusline(true, &old);
+    assert!(read_at(&s).is_null(), "re-sent: still unknown");
+    s.statusline(true, &reading("t", Some((5, five)), Some((7, seven))));
+    let at = read_at(&s);
+    assert!(at.is_i64(), "{at}");
+    s.statusline(true, &reading("t", Some((5, five)), Some((7, seven))));
+    assert_eq!(read_at(&s), at, "re-sent: keeps its first time");
+    assert_eq!(s.view("t")["account"], "unknown");
+    assert!(s.quota_file().is_none());
+}

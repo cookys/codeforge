@@ -146,8 +146,9 @@ pub fn build_session_view(
         // `own`: this process's stdin `rate_limits` only, saved before the quota-file merge —
         // never what is drawn, never a quota file. A window with pct or resets_at missing is null
         // (never 0); with no reading both are null and `own` is still there. Readers: a window
-        // whose resets_at has passed is not a current value. `read_at_ms` is only the
-        // session-gate return time, else null. No alias, org or email inside `own`.
+        // whose resets_at has passed is not a current value. `read_at_ms` is when
+        // this reading was first seen: the session gate's time, else [`own_first_seen_ms`]; null
+        // when unknown. No alias, org or email inside `own`.
         "quota": {
             "skip_reason": quota_skip,
             "duplicates": quota_duplicates,
@@ -169,6 +170,26 @@ pub fn write_session_view_to(base: &Path, value: &Value) -> io::Result<()> {
     crate::live::write_live_json(&base.join(DIR).join(SESSION_DIR), &name, value)
 }
 
+/// When the reading in `value` was first seen, for a run the session gate gave no time: the same
+/// numbers as this session's previous view keep that view's time (an idle seat re-sends an old
+/// reading), other numbers were first seen now. No previous reading to compare = unknown.
+fn own_first_seen_ms(prev: Option<&Value>, value: &Value, now_ms: i64) -> Option<i64> {
+    let windows = |v: &Value| {
+        let own = &v["quota"]["own"];
+        (own["five_hour"].clone(), own["seven_day"].clone())
+    };
+    let new = windows(value);
+    let old = windows(prev.filter(|p| p["session_id"] == value["session_id"])?);
+    let none = (Value::Null, Value::Null);
+    if new == none || old == none {
+        None
+    } else if new == old {
+        prev?["quota"]["own"]["read_at_ms"].as_i64()
+    } else {
+        Some(now_ms)
+    }
+}
+
 /// Best-effort: failure prints one stderr line, like [`publish`].
 #[allow(clippy::too_many_arguments)]
 pub fn write_session_view(
@@ -184,7 +205,8 @@ pub fn write_session_view(
     own_read_at_ms: Option<i64>,
 ) {
     let (base, _source) = crate::live::resolve_live_base();
-    let value = build_session_view(
+    let now = chrono::Utc::now();
+    let mut value = build_session_view(
         raw_sid,
         memory_light,
         active,
@@ -195,8 +217,19 @@ pub fn write_session_view(
         quota_account,
         stdin_reading,
         own_read_at_ms,
-        &chrono::Utc::now().to_rfc3339(),
+        &now.to_rfc3339(),
     );
+    if own_read_at_ms.is_none() {
+        let name = format!("{}.json", crate::live::sanitize_session_id(raw_sid));
+        let prev = std::fs::read(base.join(DIR).join(SESSION_DIR).join(name))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+        value["quota"]["own"]["read_at_ms"] = json!(own_first_seen_ms(
+            prev.as_ref(),
+            &value,
+            now.timestamp_millis()
+        ));
+    }
     if let Err(e) = write_session_view_to(&base, &value) {
         eprintln!("codeforge: failed to write session view: {e}");
     }
