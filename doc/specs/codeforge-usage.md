@@ -208,6 +208,8 @@ statusline 每次渲染，以及 `usage collect` 對每個解析出登入的 Cla
 不寫進任何額度檔，但自己的狀態列照畫這個行程收到的 5 小時、7 日數字和重置時間，帳號名那一格依 `skip_reason` 寫原因字樣（`pool_unconfirmed` → 「池名待確認」、`account_unverified` → 「帳號未核對」、`reading_conflict` → 「讀數矛盾」、`session_unverified`／`session_carry_other_alias` → 「登入待核對」、`merge_refused_no_org_id` → 「缺組織碼」），不寫登入檔的名字，
 也不拿登入檔那個帳號的窗來補。已過重置時間的窗不畫；一個窗都不剩時，依本次 stdin 是否帶有任一窗的 `pct` + `resets_at`：有 → 「讀數已過期」，沒有 → 「未收到讀數」（不再寫「讀數待查」）。Claude 這次沒傳 5 小時就寫「5h 未提供」。
 
+登入席換帳號後接續同一個 session（PM 01MB5YKD）：讀數的重置時間和舊帳號的檔相同時，預設當成舊帳號的讀數（`session_carry_other_alias`），不寫。但 Claude 行程的開始時間已知，而且比這個登入第一次被看到晚 2 秒以上時，行程不可能還拿著舊帳號的憑證，照樣寫進目前登入的帳號；舊帳號的檔不動。看不到行程開始時間（只剩對話紀錄的時間）不放寬；和上次記錄的數字、重置時間完全相同的那一筆仍不寫，可能是舊讀數重送。
+
 登入型行程（沒有 `CLAUDE_CODE_OAUTH_TOKEN`）不採用 `CODEFORGE_ACCOUNT_ALIAS`（fleet 01MAPKT87E）：實際登入的帳號才是身分，覆寫只在有權杖時成立。別名與登入推出的別名不符時以登入為準，session 檢視 `quota.warn` 寫 `alias_overridden_by_login`（不含 email）。`codeforge.quota/1` 檔一律有 `org_id` 鍵：已知寫值，覆寫路徑不知道就寫 `null`（讀取端視同缺欄位），不借別人的。
 
 **註冊席位池歸屬（`usage::seat_pool`）**：token lane 在 `lane_pin` 回 Some 之後，再依 `FLEET_SEAT` 與對照表查 `<home>/.local/state/fleet/` 下的來源（讀取上限：紀錄 64 KiB、表格 256 KiB，`open_no_follow`、只讀正規檔、不跟隨 FIFO）：`seat-pool-courier/<seat>.json` 與 `seat-pool/<seat>.json`（只取 `pool`、`quota_alias`、`kind`、`decl`、`written_at_ms`、`registered_by`，不解析 `pool_key`；`registered_by == "courier-derived"` 視同不存在；兩者皆存時取 `written_at_ms` 較大者、相等取 courier）、`seat-launch-records/<seat>.json`（只取 `pool`）、對照表 TSV（第 1 欄 pool 名、第 3 欄帳號別名；第 2 欄是 token 檔路徑，只拿來和 `=` 比對，永不開啟或使用）。欄位型別錯誤或空字串視同缺欄。席位名為空或含 `/`、`\`、`..` 時不讀任何紀錄。

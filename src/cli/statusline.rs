@@ -863,9 +863,14 @@ fn record_quota_diag(
                 data.seven_day_pct,
                 data.seven_day_resets_at,
             );
+            // A process known to have begun under this login cannot be answering with the old
+            // account's credentials: equal reset times (the old file may have been filled by
+            // mistake) do not make its reading foreign. A transcript's age is not enough here.
+            let began_here = data.process_started_ms.is_some()
+                && started_after_login(None, data.process_started_ms, login_since_ms);
             let foreign = |prev: &str| {
                 let reading = (data.five_hour_resets_at, data.seven_day_resets_at);
-                reading_is_foreign(dir, prev, &acct.alias, reading, now_ms / 1000)
+                !began_here && reading_is_foreign(dir, prev, &acct.alias, reading, now_ms / 1000)
             };
             // Evidence the reading is this account's own: every carried window dated like this account's file,
             // a process that began after this login took over (its transcript, created at the
@@ -6396,7 +6401,7 @@ mod tests {
 
     // PM 01MB5YKD: the old account's file can carry this very window (it was filed there by
     // mistake). A process known to have begun under the new login is not talked out of its own
-    // reading by that; without the process time, or with the reading unchanged, it still is.
+    // reading by that; without the process time it still is.
     #[test]
     fn a_process_begun_under_the_new_login_files_a_window_dated_like_the_old_accounts() {
         let now_ms = Q_NOW * 1000;
