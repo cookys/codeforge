@@ -19,6 +19,8 @@ pub fn run(ctx: &db::Context) -> Result<()> {
     let quota_warn: Option<&'static str>;
     // "<dropped>><kept>" for an account filed under an org and a no-org alias (see `quota::collapse_duplicates`)
     let quota_dups: Vec<String>;
+    let mut quota_account = "unknown".to_string();
+    let view_stdin: StdinReading;
     let raw_sid = raw["session_id"].as_str().unwrap_or("");
     // The statusline is always one line and never draws the pet: the pet lives in its own tab
     // (operator via PM 01M7MEY1, 2026-11-17). It used to draw a full RPG box unless a fresh
@@ -41,6 +43,7 @@ pub fn run(ctx: &db::Context) -> Result<()> {
         // Decision lives in usage::lane_pin (also used at SessionStart for headless -p).
         let lane = crate::usage::lane_pin::lane_pin_from_env();
         let pin = lane.is_some();
+        let lane_conflict = lane.as_ref().is_some_and(|l| l.conflict);
         let (config_dir, acct) = if let Some(lane) = &lane {
             let acct = lane
                 .override_alias
@@ -83,11 +86,29 @@ pub fn run(ctx: &db::Context) -> Result<()> {
         } else {
             crate::cli::proc_start::claude_start_ms()
         };
-        let (others, skip) = if pin {
+        view_stdin = stdin_reading;
+        // Rule C: a settled token-lane alias contradicted by stdin reset times is a conflict.
+        let contradicts = pin
+            && acct.as_ref().is_some_and(|a| {
+                reading_contradicts(
+                    &quota_dir,
+                    &a.alias,
+                    (stdin_reading.1, stdin_reading.3),
+                    now_ms / 1000,
+                )
+            });
+        let pool_conflict = is_pool_conflict(
+            lane_conflict,
+            pin,
+            acct.as_ref().map(|a| a.alias.as_str()),
+            contradicts,
+        );
+        let filing_acct = if pool_conflict { None } else { acct.as_ref() };
+        let (others, raw_skip) = if pin {
             record_quota_diag(
                 &mut data,
                 &quota_dir,
-                acct.as_ref(),
+                filing_acct,
                 &root_hash,
                 &session,
                 now_ms,
@@ -97,13 +118,19 @@ pub fn run(ctx: &db::Context) -> Result<()> {
             record_quota_diag(
                 &mut data,
                 &quota_dir,
-                acct.as_ref(),
+                filing_acct,
                 &root_hash,
                 &session,
                 now_ms,
                 false,
             )
         };
+        let skip = conflict_skip(pool_conflict, raw_skip);
+        if skip.is_none() {
+            if let Some(a) = &acct {
+                quota_account = a.alias.clone();
+            }
+        }
         data.reading_unverified = skip_is_unverified(skip);
         quota_skip = skip;
         quota_dups =
@@ -121,12 +148,16 @@ pub fn run(ctx: &db::Context) -> Result<()> {
         // floored by the SAME account's file within the same window, so an idle seat never
         // lags a point behind. The account is the one whose two reset times match stdin's;
         // no unique match means no floor, only the process's own value.
-        let matched = crate::usage::quota::matched_account(
-            snaps,
-            stdin_reading.1,
-            stdin_reading.3,
-            tie_break_session(&session),
-        );
+        let matched = if pool_conflict {
+            None
+        } else {
+            crate::usage::quota::matched_account(
+                snaps,
+                stdin_reading.1,
+                stdin_reading.3,
+                tie_break_session(&session),
+            )
+        };
         data.own_pool = matched
             .as_ref()
             .map(|s| {
@@ -156,7 +187,11 @@ pub fn run(ctx: &db::Context) -> Result<()> {
         // The session's own account is already on the bars from stdin `rate_limits`; its mirror
         // entry would duplicate the 7d row (operator via PM 01M8VVB0A9), so it is dropped here —
         // the same own-alias exclusion `read_others` applies on the G36 path.
-        let own_alias = acct.as_ref().map(|a| a.alias.as_str()).unwrap_or("");
+        let own_alias = acct
+            .as_ref()
+            .filter(|_| !pool_conflict)
+            .map(|a| a.alias.as_str())
+            .unwrap_or("");
         let loaded = crate::usage::quota_mirror_read::load_for_statusline(now_ms / 1000);
         data.mirror_no_data = loaded.as_ref().is_some_and(|e| e.is_empty());
         data.mirror = loaded.map(|entries| drop_own_mirror_entry(entries, own_alias));
@@ -239,6 +274,9 @@ pub fn run(ctx: &db::Context) -> Result<()> {
         quota_skip,
         &quota_dups,
         quota_warn,
+        &quota_account,
+        view_stdin,
+        data.api_ms,
     );
 
     // Task 8: fire-and-forget detached probe spawn (after render, non-blocking).
@@ -753,11 +791,34 @@ pub const SKIP_SESSION_CARRY: &str = "session_carry_other_alias";
 pub const SKIP_UNVERIFIED: &str = "session_unverified";
 pub const SKIP_NO_ORG_ID: &str = "merge_refused_no_org_id";
 pub const SKIP_MERGE_ERROR: &str = "merge_error";
+pub const SKIP_POOL_UNCONFIRMED: &str = "pool_unconfirmed";
+
+/// Rule C / lane conflict: a lane decision conflict, or (token lane only) a
+/// settled alias whose file contradicts the stdin reset times.
+fn is_pool_conflict(
+    lane_conflict: bool,
+    pin: bool,
+    settled_alias: Option<&str>,
+    contradicts: bool,
+) -> bool {
+    lane_conflict || (pin && settled_alias.is_some() && contradicts)
+}
+
+fn conflict_skip(conflict: bool, skip: Option<&'static str>) -> Option<&'static str> {
+    if conflict {
+        Some(SKIP_POOL_UNCONFIRMED)
+    } else {
+        skip
+    }
+}
 
 /// A run that filed nothing because the reading is not known to be this login's: the row draws
 /// the process's own numbers without the login's name (a Carry is the old account's reading, a Hold unknown).
 fn skip_is_unverified(skip: Option<&str>) -> bool {
-    matches!(skip, Some(SKIP_UNVERIFIED) | Some(SKIP_SESSION_CARRY))
+    matches!(
+        skip,
+        Some(SKIP_UNVERIFIED) | Some(SKIP_SESSION_CARRY) | Some(SKIP_POOL_UNCONFIRMED)
+    )
 }
 
 /// Same as [`record_quota_with`], plus the reason nothing was written (see `SKIP_*`).
@@ -1026,7 +1087,8 @@ fn record_quota_diag(
         };
         if let Ok((merged, _)) = merge_res {
             // merge keeps an older file's root; an override must not become this root's alias
-            let merged = if pin && merged.root.is_some() {
+            // (a refused merge changed nothing: the file on disk is the login's, root included)
+            let merged = if pin && !refused.get() && merged.root.is_some() {
                 let mut cleared = merged;
                 cleared.root = None;
                 let _ = crate::live::write_live_json(
@@ -4327,6 +4389,24 @@ mod tests {
         render_line(&mut out, &d, 200).unwrap();
         let plain = strip_ansi(&String::from_utf8(out).unwrap());
         assert!(plain.contains("v2.1.354") && !plain.contains('⬆') && !plain.contains("2.1.340"));
+    }
+
+    #[test]
+    fn pool_conflict_helpers_rule_c_and_skip() {
+        assert!(is_pool_conflict(true, false, None, false));
+        assert!(is_pool_conflict(false, true, Some("acct-11111111"), true));
+        assert!(
+            !is_pool_conflict(false, false, Some("acct-11111111"), true),
+            "rule C is token-lane only"
+        );
+        assert!(!is_pool_conflict(false, true, None, true));
+        assert!(!is_pool_conflict(false, true, Some("acct-11111111"), false));
+        assert_eq!(
+            conflict_skip(true, Some(SKIP_NO_LOGIN)),
+            Some(SKIP_POOL_UNCONFIRMED)
+        );
+        assert_eq!(conflict_skip(false, None), None);
+        assert!(skip_is_unverified(Some(SKIP_POOL_UNCONFIRMED)));
     }
 
     #[test]

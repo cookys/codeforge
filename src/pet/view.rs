@@ -121,8 +121,17 @@ pub fn build_session_view(
     quota_skip: Option<&str>,
     quota_duplicates: &[String],
     quota_warn: Option<&str>,
+    quota_account: &str,
+    stdin_reading: (Option<f64>, Option<i64>, Option<f64>, Option<i64>),
+    api_ms: Option<i64>,
     written_at: &str,
 ) -> Value {
+    let own_window = |pct: Option<f64>, at: Option<i64>| -> Value {
+        match (pct, at) {
+            (Some(p), Some(at)) => json!({"pct": p, "resets_at": at}),
+            _ => Value::Null,
+        }
+    };
     json!({
         "schema": SESSION_SCHEMA,
         "session_id": raw_sid,
@@ -131,13 +140,28 @@ pub fn build_session_view(
         "brain": { "light": brain_light },
         // Diagnostic: why this statusline run wrote no quota file (`null` = reading was merged).
         // Values: no_rate_limits, no_login, session_carry_other_alias, merge_refused_no_org_id,
-        // merge_error, invalid_alias (statusline.rs `SKIP_*`).
-        // `duplicates`: "<dropped>><kept>" for one account filed under an org and a no-org alias
-        // (quota::collapse_duplicates); the newer reading is the one drawn.
-        // `warn`: a note that does not stop the reading being filed; `null` = none. Value:
-        // alias_overridden_by_login (the env alias differed from the login's alias and the
-        // login won; usage::alias `WARN_ALIAS_OVERRIDDEN`).
-        "quota": { "skip_reason": quota_skip, "duplicates": quota_duplicates, "warn": quota_warn },
+        // merge_error, invalid_alias, pool_unconfirmed (statusline.rs `SKIP_*`).
+        // `account`: the alias this run handed a reading to the quota file with (skip_reason is
+        // `null`), else "unknown" (all seats, login-type too).
+        // `own`: this process's stdin `rate_limits` only, saved before the quota-file merge —
+        // never what is drawn, never a quota file. A window with pct or resets_at missing is null
+        // (never 0); with no reading both are null and `own` is still there. Readers: a window
+        // whose resets_at has passed is not a current value. `read_at_ms` is when
+        // a response last brought it ([`own_read_at_ms`], filled at write; null = unknown);
+        // `api_ms` is the process's cumulative API time, kept to tell the next run's response
+        // from a re-send. No alias, org or email inside `own`.
+        "quota": {
+            "skip_reason": quota_skip,
+            "duplicates": quota_duplicates,
+            "warn": quota_warn,
+            "account": quota_account,
+            "own": {
+                "five_hour": own_window(stdin_reading.0, stdin_reading.1),
+                "seven_day": own_window(stdin_reading.2, stdin_reading.3),
+                "read_at_ms": null,
+                "api_ms": api_ms,
+            },
+        },
     })
 }
 
@@ -148,7 +172,36 @@ pub fn write_session_view_to(base: &Path, value: &Value) -> io::Result<()> {
     crate::live::write_live_json(&base.join(DIR).join(SESSION_DIR), &name, value)
 }
 
+/// When a response last brought the reading in `value`, judged against this session's previous
+/// view: other numbers, or a larger cumulative API time, are a new response (now); otherwise the
+/// run re-sent an old reading and it keeps its time. No previous view with `own` = unknown.
+fn own_read_at_ms(prev: Option<&Value>, value: &Value, now_ms: i64) -> Option<i64> {
+    let prev = prev.filter(|p| p["session_id"] == value["session_id"])?;
+    let (old, new) = (&prev["quota"]["own"], &value["quota"]["own"]);
+    if !old.is_object() || (new["five_hour"].is_null() && new["seven_day"].is_null()) {
+        return None;
+    }
+    // the previous view was read back from JSON, which may move a fraction's last bit
+    let same_window = |k: &str| {
+        let pct = |v: &Value| v[k]["pct"].as_f64();
+        old[k]["resets_at"] == new[k]["resets_at"]
+            && match (pct(old), pct(new)) {
+                (Some(a), Some(b)) => (a - b).abs() < 1e-9,
+                (a, b) => a == b,
+            }
+    };
+    let same = same_window("five_hour") && same_window("seven_day");
+    let answered =
+        matches!((old["api_ms"].as_i64(), new["api_ms"].as_i64()), (Some(a), Some(b)) if b > a);
+    if same && !answered {
+        old["read_at_ms"].as_i64()
+    } else {
+        Some(now_ms)
+    }
+}
+
 /// Best-effort: failure prints one stderr line, like [`publish`].
+#[allow(clippy::too_many_arguments)]
 pub fn write_session_view(
     raw_sid: &str,
     memory_light: &str,
@@ -157,9 +210,13 @@ pub fn write_session_view(
     quota_skip: Option<&str>,
     quota_duplicates: &[String],
     quota_warn: Option<&str>,
+    quota_account: &str,
+    stdin_reading: (Option<f64>, Option<i64>, Option<f64>, Option<i64>),
+    api_ms: Option<i64>,
 ) {
     let (base, _source) = crate::live::resolve_live_base();
-    let value = build_session_view(
+    let now = chrono::Utc::now();
+    let mut value = build_session_view(
         raw_sid,
         memory_light,
         active,
@@ -167,8 +224,20 @@ pub fn write_session_view(
         quota_skip,
         quota_duplicates,
         quota_warn,
-        &chrono::Utc::now().to_rfc3339(),
+        quota_account,
+        stdin_reading,
+        api_ms,
+        &now.to_rfc3339(),
     );
+    let name = format!("{}.json", crate::live::sanitize_session_id(raw_sid));
+    let prev = std::fs::read(base.join(DIR).join(SESSION_DIR).join(name))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+    value["quota"]["own"]["read_at_ms"] = json!(own_read_at_ms(
+        prev.as_ref(),
+        &value,
+        now.timestamp_millis()
+    ));
     if let Err(e) = write_session_view_to(&base, &value) {
         eprintln!("codeforge: failed to write session view: {e}");
     }
@@ -189,6 +258,9 @@ mod tests {
             Some("no_rate_limits"),
             &["acct-a>acct-b".to_string()],
             Some("alias_overridden_by_login"),
+            "unknown",
+            (Some(0.04), Some(1799272800), None, None),
+            None,
             "2026-10-31T00:00:00Z",
         );
         assert_eq!(v["schema"], SESSION_SCHEMA);
@@ -200,6 +272,11 @@ mod tests {
         assert_eq!(v["quota"]["skip_reason"], "no_rate_limits");
         assert_eq!(v["quota"]["duplicates"][0], "acct-a>acct-b");
         assert_eq!(v["quota"]["warn"], "alias_overridden_by_login");
+        assert_eq!(v["quota"]["account"], "unknown");
+        assert_eq!(v["quota"]["own"]["five_hour"]["pct"], 0.04);
+        assert_eq!(v["quota"]["own"]["five_hour"]["resets_at"], 1799272800);
+        assert!(v["quota"]["own"]["seven_day"].is_null());
+        assert!(v["quota"]["own"]["read_at_ms"].is_null());
         let w = build_session_view(
             "s",
             "empty",
@@ -208,10 +285,36 @@ mod tests {
             None,
             &[],
             None,
+            "acct-11111111",
+            (None, None, None, None),
+            Some(123),
             "2026-10-31T00:00:00Z",
         );
         assert!(w["quota"]["skip_reason"].is_null());
         assert!(w["quota"]["warn"].is_null());
+        assert_eq!(w["quota"]["account"], "acct-11111111");
+        assert!(w["quota"]["own"]["five_hour"].is_null());
+        assert!(w["quota"]["own"]["seven_day"].is_null());
+        assert_eq!(w["quota"]["own"]["api_ms"], 123);
+    }
+
+    #[test]
+    fn own_only_seven_day_leaves_five_hour_null() {
+        let v = build_session_view(
+            "s",
+            "empty",
+            0,
+            "hidden",
+            Some("pool_unconfirmed"),
+            &[],
+            None,
+            "unknown",
+            (None, None, Some(0.5), Some(2000)),
+            None,
+            "t",
+        );
+        assert!(v["quota"]["own"]["five_hour"].is_null());
+        assert_eq!(v["quota"]["own"]["seven_day"]["pct"], 0.5);
     }
 
     #[test]
@@ -224,6 +327,9 @@ mod tests {
             "hidden",
             None,
             &[],
+            None,
+            "unknown",
+            (None, None, None, None),
             None,
             "2026-10-31T00:00:00Z",
         );
