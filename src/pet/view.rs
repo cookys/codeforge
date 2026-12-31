@@ -123,7 +123,7 @@ pub fn build_session_view(
     quota_warn: Option<&str>,
     quota_account: &str,
     stdin_reading: (Option<f64>, Option<i64>, Option<f64>, Option<i64>),
-    own_read_at_ms: Option<i64>,
+    api_ms: Option<i64>,
     written_at: &str,
 ) -> Value {
     let own_window = |pct: Option<f64>, at: Option<i64>| -> Value {
@@ -147,8 +147,9 @@ pub fn build_session_view(
         // never what is drawn, never a quota file. A window with pct or resets_at missing is null
         // (never 0); with no reading both are null and `own` is still there. Readers: a window
         // whose resets_at has passed is not a current value. `read_at_ms` is when
-        // this reading was first seen: the session gate's time, else [`own_first_seen_ms`]; null
-        // when unknown. No alias, org or email inside `own`.
+        // a response last brought it ([`own_read_at_ms`], filled at write; null = unknown);
+        // `api_ms` is the process's cumulative API time, kept to tell the next run's response
+        // from a re-send. No alias, org or email inside `own`.
         "quota": {
             "skip_reason": quota_skip,
             "duplicates": quota_duplicates,
@@ -157,7 +158,8 @@ pub fn build_session_view(
             "own": {
                 "five_hour": own_window(stdin_reading.0, stdin_reading.1),
                 "seven_day": own_window(stdin_reading.2, stdin_reading.3),
-                "read_at_ms": own_read_at_ms,
+                "read_at_ms": null,
+                "api_ms": api_ms,
             },
         },
     })
@@ -170,21 +172,20 @@ pub fn write_session_view_to(base: &Path, value: &Value) -> io::Result<()> {
     crate::live::write_live_json(&base.join(DIR).join(SESSION_DIR), &name, value)
 }
 
-/// When the reading in `value` was first seen, for a run the session gate gave no time: the same
-/// numbers as this session's previous view keep that view's time (an idle seat re-sends an old
-/// reading), other numbers were first seen now. No previous reading to compare = unknown.
-fn own_first_seen_ms(prev: Option<&Value>, value: &Value, now_ms: i64) -> Option<i64> {
-    let windows = |v: &Value| {
-        let own = &v["quota"]["own"];
-        (own["five_hour"].clone(), own["seven_day"].clone())
-    };
-    let new = windows(value);
-    let old = windows(prev.filter(|p| p["session_id"] == value["session_id"])?);
-    let none = (Value::Null, Value::Null);
-    if new == none || old == none {
-        None
-    } else if new == old {
-        prev?["quota"]["own"]["read_at_ms"].as_i64()
+/// When a response last brought the reading in `value`, judged against this session's previous
+/// view: other numbers, or a larger cumulative API time, are a new response (now); otherwise the
+/// run re-sent an old reading and it keeps its time. No previous view with `own` = unknown.
+fn own_read_at_ms(prev: Option<&Value>, value: &Value, now_ms: i64) -> Option<i64> {
+    let prev = prev.filter(|p| p["session_id"] == value["session_id"])?;
+    let (old, new) = (&prev["quota"]["own"], &value["quota"]["own"]);
+    if !old.is_object() || (new["five_hour"].is_null() && new["seven_day"].is_null()) {
+        return None;
+    }
+    let same = old["five_hour"] == new["five_hour"] && old["seven_day"] == new["seven_day"];
+    let answered =
+        matches!((old["api_ms"].as_i64(), new["api_ms"].as_i64()), (Some(a), Some(b)) if b > a);
+    if same && !answered {
+        old["read_at_ms"].as_i64()
     } else {
         Some(now_ms)
     }
@@ -202,7 +203,7 @@ pub fn write_session_view(
     quota_warn: Option<&str>,
     quota_account: &str,
     stdin_reading: (Option<f64>, Option<i64>, Option<f64>, Option<i64>),
-    own_read_at_ms: Option<i64>,
+    api_ms: Option<i64>,
 ) {
     let (base, _source) = crate::live::resolve_live_base();
     let now = chrono::Utc::now();
@@ -216,20 +217,18 @@ pub fn write_session_view(
         quota_warn,
         quota_account,
         stdin_reading,
-        own_read_at_ms,
+        api_ms,
         &now.to_rfc3339(),
     );
-    if own_read_at_ms.is_none() {
-        let name = format!("{}.json", crate::live::sanitize_session_id(raw_sid));
-        let prev = std::fs::read(base.join(DIR).join(SESSION_DIR).join(name))
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
-        value["quota"]["own"]["read_at_ms"] = json!(own_first_seen_ms(
-            prev.as_ref(),
-            &value,
-            now.timestamp_millis()
-        ));
-    }
+    let name = format!("{}.json", crate::live::sanitize_session_id(raw_sid));
+    let prev = std::fs::read(base.join(DIR).join(SESSION_DIR).join(name))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+    value["quota"]["own"]["read_at_ms"] = json!(own_read_at_ms(
+        prev.as_ref(),
+        &value,
+        now.timestamp_millis()
+    ));
     if let Err(e) = write_session_view_to(&base, &value) {
         eprintln!("codeforge: failed to write session view: {e}");
     }
@@ -287,7 +286,7 @@ mod tests {
         assert_eq!(w["quota"]["account"], "acct-11111111");
         assert!(w["quota"]["own"]["five_hour"].is_null());
         assert!(w["quota"]["own"]["seven_day"].is_null());
-        assert_eq!(w["quota"]["own"]["read_at_ms"], 123);
+        assert_eq!(w["quota"]["own"]["api_ms"], 123);
     }
 
     #[test]

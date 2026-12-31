@@ -164,8 +164,6 @@ fn matching_registration_files_under_the_table_alias() {
     assert_eq!(q["own"]["seven_day"], json!({"pct": 0.07, "resets_at": d}));
     assert!(q["own"]["read_at_ms"].is_null(), "first run: unknown");
     assert_eq!(s.pinned("ok"), ALIAS);
-    s.statusline(true, &input);
-    assert!(s.view("ok")["own"]["read_at_ms"].is_i64());
 }
 
 #[test]
@@ -219,7 +217,7 @@ fn only_seven_day_and_no_rate_limits() {
     let q = s.view("none");
     assert_eq!(
         q["own"],
-        json!({"five_hour": null, "seven_day": null, "read_at_ms": null})
+        json!({"five_hour": null, "seven_day": null, "read_at_ms": null, "api_ms": null})
     );
     assert_eq!(q["account"], "unknown");
 }
@@ -231,6 +229,7 @@ fn a_book_with_a_known_org_still_refuses_the_lane_reading() {
     s.statusline(true, &reading("seed", Some((40, at)), None));
     let mut book = s.quota_file().unwrap();
     book["org_id"] = json!("org-known");
+    book["root"] = json!("0a1b2c3d");
     s.put(
         &format!("live/codeforge/usage/quota/{ALIAS}.json"),
         &book.to_string(),
@@ -271,21 +270,30 @@ fn session_start_pins_what_the_statusline_would() {
 }
 
 #[test]
-fn an_unconfirmed_seat_dates_its_reading_from_when_the_numbers_changed() {
+fn a_reading_is_dated_by_the_response_that_brought_it() {
     let s = Sandbox::new();
     s.launch_pool("pool-b");
     let (five, seven) = (soon(3600), soon(3 * 86_400));
-    let read_at = |s: &Sandbox| s.view("t")["own"]["read_at_ms"].clone();
-    let old = reading("t", Some((4, five)), Some((7, seven)));
-    s.statusline(true, &old);
-    assert!(read_at(&s).is_null(), "a first reading has an unknown age");
-    s.statusline(true, &old);
-    assert!(read_at(&s).is_null(), "re-sent: still unknown");
-    s.statusline(true, &reading("t", Some((5, five)), Some((7, seven))));
-    let at = read_at(&s);
-    assert!(at.is_i64(), "{at}");
-    s.statusline(true, &reading("t", Some((5, five)), Some((7, seven))));
-    assert_eq!(read_at(&s), at, "re-sent: keeps its first time");
+    // `pct` and the process's cumulative API time
+    let run = |pct: u32, api: i64| {
+        let mut v = reading("t", Some((pct, five)), Some((7, seven)));
+        v["cost"] = json!({"total_api_duration_ms": api});
+        s.statusline(true, &v);
+        s.view("t")["own"]["read_at_ms"].clone()
+    };
+    assert!(run(4, 10).is_null(), "a first reading has an unknown age");
+    assert!(run(4, 10).is_null(), "re-sent: still unknown");
+    let first = run(5, 20);
+    assert!(first.is_i64(), "{first}");
+    assert_eq!(run(5, 20), first, "re-sent: keeps its time");
     assert_eq!(s.view("t")["account"], "unknown");
-    assert!(s.quota_file().is_none());
+    // the registration is corrected: a re-sent reading does not turn new
+    s.launch_pool("pool-a");
+    assert_eq!(run(5, 20), first);
+    assert_eq!(run(5, 20), first);
+    assert_eq!(s.view("t")["account"], ALIAS);
+    assert!(
+        run(5, 30).as_i64() > first.as_i64(),
+        "a new response with the same numbers is a fresh reading"
+    );
 }

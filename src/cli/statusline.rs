@@ -276,7 +276,7 @@ pub fn run(ctx: &db::Context) -> Result<()> {
         quota_warn,
         &quota_account,
         view_stdin,
-        data.own_read_at_ms,
+        data.api_ms,
     );
 
     // Task 8: fire-and-forget detached probe spawn (after render, non-blocking).
@@ -569,9 +569,6 @@ struct StatusInput {
     context_tokens: Option<u64>,
     /// When this session's own reading was first taken (an idle session re-sends an old one).
     reading_at_ms: Option<i64>,
-    /// Gate-returned time this session's reading was first taken (`session_gate_at_with`);
-    /// `None` when the gate did not return one (not run, Carry, Hold, first run). For session view `own`.
-    own_read_at_ms: Option<i64>,
     /// Set when that reading, and the matched account's, are older than [`STALE_AFTER_S`].
     stale_for_s: Option<i64>,
     /// The session gate kept this reading out of the login's quota file (see
@@ -1090,7 +1087,8 @@ fn record_quota_diag(
         };
         if let Ok((merged, _)) = merge_res {
             // merge keeps an older file's root; an override must not become this root's alias
-            let merged = if pin && merged.root.is_some() {
+            // (a refused merge changed nothing: the file on disk is the login's, root included)
+            let merged = if pin && !refused.get() && merged.root.is_some() {
                 let mut cleared = merged;
                 cleared.root = None;
                 let _ = crate::live::write_live_json(
@@ -1114,7 +1112,6 @@ fn record_quota_diag(
             }
         }
     }
-    data.own_read_at_ms = read_at_ms;
     (read_others(dir, &acct.alias, now_ms), skip)
 }
 
@@ -1343,7 +1340,6 @@ fn read_status_input() -> (StatusInput, serde_json::Value) {
                 ahead_behind: None,
                 context_tokens,
                 reading_at_ms: None,
-                own_read_at_ms: None,
                 stale_for_s: None,
                 reading_unverified: false,
                 session_started_ms: None,
