@@ -150,7 +150,7 @@ pub fn run(ctx: &db::Context) -> Result<()> {
             disk_render,
             now_ms / 1000,
         );
-        data.stale_for_s = stale_for_s(data.reading_at_ms, matched.as_ref(), now_ms);
+        data.stale_for_s = row_stale_for_s(&data, matched.as_ref(), now_ms);
         data.names = crate::usage::names::load_default();
         // G40: once `<live_dir>/quota/` exists the mirror is the only source on this row (design 7 rule 7).
         // The session's own account is already on the bars from stdin `rate_limits`; its mirror
@@ -754,8 +754,8 @@ pub const SKIP_UNVERIFIED: &str = "session_unverified";
 pub const SKIP_NO_ORG_ID: &str = "merge_refused_no_org_id";
 pub const SKIP_MERGE_ERROR: &str = "merge_error";
 
-/// A run that filed nothing because the reading is not known to be this login's: the row says so
-/// instead of drawing a cached bar for it (a Carry is the old account's reading, a Hold unknown).
+/// A run that filed nothing because the reading is not known to be this login's: the row draws
+/// the process's own numbers without the login's name (a Carry is the old account's reading, a Hold unknown).
 fn skip_is_unverified(skip: Option<&str>) -> bool {
     matches!(skip, Some(SKIP_UNVERIFIED) | Some(SKIP_SESSION_CARRY))
 }
@@ -995,7 +995,8 @@ fn record_quota_diag(
     };
     let skip: Option<&'static str>;
     if held {
-        // not this process's own account, or not known to be: nothing is filed, nothing drawn
+        // not this process's own account, or not known to be: nothing is filed (the row
+        // still draws its own numbers, unconfirmed: `settle_own_bars`)
         data.reading_at_ms = None;
         skip = Some(SKIP_UNVERIFIED);
     } else if carried {
@@ -2133,6 +2134,20 @@ fn stale_for_s(
     });
     let newest = own_at_ms.into_iter().chain(file).max()?;
     Some((now_ms - newest) / 1000).filter(|age| *age > STALE_AFTER_S)
+}
+
+/// [`stale_for_s`] for this row. An unverified row draws only what this process was just sent, in
+/// windows still live, so the age of an account file that happens to share its reset times says
+/// nothing about it (it would hide the numbers again).
+fn row_stale_for_s(
+    data: &StatusInput,
+    matched: Option<&crate::usage::quota::Snapshot>,
+    now_ms: i64,
+) -> Option<i64> {
+    if data.reading_unverified {
+        return None;
+    }
+    stale_for_s(data.reading_at_ms, matched, now_ms)
 }
 
 /// The statusline: exactly one line, never the pet (operator via PM 01M7MEY1).
@@ -4916,6 +4931,33 @@ mod tests {
                 "no new quota file"
             );
         }
+    }
+
+    /// Another account's file with the same reset times, last seen over two hours ago, must not
+    /// turn an unverified row into 讀數過期 and hide its live numbers.
+    #[test]
+    fn an_old_file_with_the_same_reset_times_does_not_hide_an_unverified_row() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("codeforge/usage/quota");
+        let now_s = chrono::Utc::now().timestamp();
+        let now_ms = now_s * 1000;
+        let t0 = now_ms - (STALE_AFTER_S + 600) * 1000;
+        let (f, w) = (now_s + 3600, now_s + 6 * 86400);
+        let win = |p: f64| (Some((p, f)), Some((p, w)));
+        let _ = hold_run(&dir, "acct-a", "sess-a", win(0.2), Some(t0), t0);
+        let other = seven(0.76, w + 9000);
+        let _ = hold_run(&dir, "acct-b", "sess-b", other, Some(now_ms), now_ms);
+        let old = Some(t0 - 86_400_000);
+        let (mut d, why) = hold_run(&dir, "acct-b", "sess-x", win(0.45), old, now_ms + 1_000);
+        assert_eq!(why, Some(SKIP_UNVERIFIED));
+        let snaps = crate::usage::quota::read_all(&dir);
+        let matched = snaps.iter().find(|s| s.alias == "acct-a");
+        assert!(matched.is_some());
+        d.stale_for_s = row_stale_for_s(&d, matched, now_ms);
+        assert_own_unconfirmed(&d, "45%");
+        // the same facts on a verified row are stale, as before
+        d.reading_unverified = false;
+        assert!(row_stale_for_s(&d, matched, now_ms).is_some());
     }
 
     /// An unverified row drops its own ended window; the login file's live one is not borrowed.
