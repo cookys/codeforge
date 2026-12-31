@@ -1243,7 +1243,7 @@ fn an_account_the_pool_does_not_list_never_passes() {
 
 #[test]
 fn a_malformed_env_alias_is_a_mismatch_not_a_missing_one() {
-    for raw in ["old@example.com", "../acct-22222222", "acct-XYZ"] {
+    for raw in ["old@example.com", "../acct-22222222", "acct-XYZ", "--"] {
         let s = Sandbox::new();
         renamed_table(&s, &[], "pool-a");
         s.register("pool-a", None);
@@ -1253,6 +1253,30 @@ fn a_malformed_env_alias_is_a_mismatch_not_a_missing_one() {
         );
         assert_checked(&s, "r", "mismatch", "pool-a");
     }
+}
+
+// A launcher that copies an empty table column hands over a lone "-": no account was claimed, so
+// the other records decide, and still have to agree.
+#[test]
+fn a_dash_env_alias_claims_nothing_and_the_other_records_decide() {
+    for raw in ["-", " - "] {
+        for (launch, check) in [("pool-a", "ok"), ("pool-b", "mismatch")] {
+            let s = Sandbox::new();
+            renamed_table(&s, &[], "pool-a");
+            s.register("pool-a", None);
+            s.launch_pool(launch);
+            let env = [("CODEFORGE_ACCOUNT_ALIAS", raw)];
+            s.lane(&env, &reading("r", Some((4, soon(3600))), None));
+            assert_checked(&s, "r", check, "pool-a");
+            assert!(s.quota_bytes().is_empty());
+        }
+    }
+    // no table: a dash does not pass in its place
+    let s = Sandbox::new();
+    s.register("pool-a", None);
+    let env = [("CODEFORGE_ACCOUNT_ALIAS", "-")];
+    s.lane(&env, &reading("r", Some((4, soon(3600))), None));
+    assert_checked(&s, "r", "no_table", "pool-a");
 }
 
 #[test]
