@@ -6394,6 +6394,30 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("acct-a.json")).unwrap(), a_before);
     }
 
+    // PM 01MB5YKD: the old account's file can carry this very window (it was filed there by
+    // mistake). A process known to have begun under the new login is not talked out of its own
+    // reading by that; without the process time, or with the reading unchanged, it still is.
+    #[test]
+    fn a_process_begun_under_the_new_login_files_a_window_dated_like_the_old_accounts() {
+        let now_ms = Q_NOW * 1000;
+        let run = |started: (Option<i64>, Option<i64>)| {
+            let (b, dir, a_before) = switched_login();
+            let (five, seven) = (Q_NOW + 7200, Q_NOW + 86_400);
+            let why = gate_run(&dir, "acct-b", five, seven, started, now_ms);
+            assert_eq!(std::fs::read(dir.join("acct-a.json")).unwrap(), a_before);
+            (b, dir, why)
+        };
+        let (old, new) = (Some(now_ms - 60_000), Some(now_ms - 5_000));
+        let (_b, dir, why) = run((old, new));
+        assert_eq!(why, None);
+        let filed = crate::usage::quota::read_own(&dir, "acct-b").unwrap();
+        assert_eq!(filed.seven_day.unwrap().resets_at, Q_NOW + 86_400);
+        // a transcript alone does not say when the process began
+        let (_b, dir, why) = run((new, None));
+        assert_eq!(why, Some(SKIP_SESSION_CARRY));
+        assert!(!dir.join("acct-b.json").exists());
+    }
+
     // review (grok 4.7): a known process older than the login is not rescued by a newer transcript
     #[test]
     fn a_known_old_process_is_not_rescued_by_a_new_transcript() {
