@@ -61,6 +61,18 @@ impl Sandbox {
     }
 
     fn run_alias(&self, args: &[&str], token: bool, alias: Option<&str>, stdin: &str) -> String {
+        let mut env = Vec::new();
+        if let Some(a) = alias {
+            env.push(("CODEFORGE_ACCOUNT_ALIAS", a));
+        }
+        if token {
+            // presence only is read; this is not a credential
+            env.push(("CLAUDE_CODE_OAUTH_TOKEN", "fake-for-test"));
+        }
+        self.run_env(args, &env, stdin)
+    }
+
+    fn run_env(&self, args: &[&str], env: &[(&str, &str)], stdin: &str) -> String {
         let mut c = Command::new(env!("CARGO_BIN_EXE_codeforge"));
         c.args(args)
             .current_dir(self.path("proj"))
@@ -84,13 +96,7 @@ impl Sandbox {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        if let Some(a) = alias {
-            c.env("CODEFORGE_ACCOUNT_ALIAS", a);
-        }
-        if token {
-            // presence only is read; this is not a credential
-            c.env("CLAUDE_CODE_OAUTH_TOKEN", "fake-for-test");
-        }
+        c.envs(env.iter().copied());
         let mut child = c.spawn().unwrap();
         child
             .stdin
@@ -200,15 +206,13 @@ impl Sandbox {
         .unwrap();
     }
 
-    fn login_as(&self, email: &str, org_uuid: Option<&str>) {
-        let mut a = json!({
+    fn login_as(&self, email: &str, org_uuid: &str) {
+        let a = json!({
             "accountUuid": format!("account-of-{email}"),
             "emailAddress": email,
             "organizationName": "Test Org",
+            "organizationUuid": org_uuid,
         });
-        if let Some(o) = org_uuid {
-            a["organizationUuid"] = json!(o);
-        }
         self.put(
             "cfg/.claude.json",
             &json!({ "oauthAccount": a }).to_string(),
@@ -233,7 +237,7 @@ impl Sandbox {
 
     /// A login seat whose session `sid` is bound to its account, with a book holding `five`.
     fn bound_login(&self, sid: &str, five: (u32, i64)) -> String {
-        self.login_as("t@example.invalid", Some("org-uuid-1"));
+        self.login_as("t@example.invalid", "org-uuid-1");
         self.statusline(false, &reading(sid, Some(five), None));
         let alias = self.login_alias();
         self.put_book(&alias, &book(&alias, five, None));
@@ -584,12 +588,15 @@ fn a_registered_env_alias_is_verified() {
 #[test]
 fn a_login_without_an_org_id_is_refused_by_name() {
     let s = Sandbox::new();
-    s.login_as("p@example.invalid", None);
+    // a seat named by AUTOPILOT_ACCOUNT with no login file has no org id
+    let alias = "named-seat";
+    let run = |pct: u32, at: i64| {
+        let input = reading("me", Some((pct, at)), None).to_string();
+        s.run_env(&["statusline"], &[("AUTOPILOT_ACCOUNT", alias)], &input)
+    };
     let at = soon(3600);
-    s.statusline(false, &reading("me", Some((5, at)), None));
-    let alias = s.login_alias();
-    s.put_book(&alias, &book(&alias, (5, at), Some("org-known")));
-    let line = s.statusline(false, &reading("me", Some((9, at)), None));
+    s.put_book(alias, &book(alias, (5, at), Some("org-known")));
+    let line = run(9, at);
     assert!(line.contains("缺組織碼"), "{line:?}");
     assert!(line.contains("9%"), "{line:?}");
     assert_eq!(s.view("me")["skip_reason"], "merge_refused_no_org_id");
@@ -599,7 +606,7 @@ fn a_login_without_an_org_id_is_refused_by_name() {
 #[test]
 fn an_unknown_or_switched_login_says_the_login_needs_checking() {
     let s = Sandbox::new();
-    s.login_as("t@example.invalid", Some("org-uuid-1"));
+    s.login_as("t@example.invalid", "org-uuid-1");
     let input = reading("me", Some((5, soon(3600))), None);
     let line = s.statusline(false, &input);
     assert_eq!(s.view("me")["skip_reason"], "session_unverified");
@@ -608,7 +615,7 @@ fn an_unknown_or_switched_login_says_the_login_needs_checking() {
     let s = Sandbox::new();
     let at = soon(3600);
     s.bound_login("me", (5, at));
-    s.login_as("other@example.invalid", Some("org-uuid-2"));
+    s.login_as("other@example.invalid", "org-uuid-2");
     let line = s.statusline(false, &reading("me", Some((5, at)), None));
     assert_eq!(s.view("me")["skip_reason"], "session_carry_other_alias");
     assert!(line.contains("登入待核對"), "{line:?}");

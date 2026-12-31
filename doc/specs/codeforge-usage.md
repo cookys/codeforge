@@ -86,7 +86,7 @@ session、何時看到的；`seen_by` 是清理過的 session id）。同樣的�
   不存在 = 未知，舊 summary 仍合格；1..=40 字元、無控制字元、無 `@`）與 `fleet-quota.json`（字串或 null）。
   文字表頭在別名後顯示（`personal` 顯示為「個人」／personal），順序：別名、org、provider、主機。
   主機太多放不下時，保留放得下的標籤並以「等 N 台」／「+N more」收尾，不會整段拿掉。
-- `org_id`（選填，`codeforge.quota/1` 的加法欄位，schema 名稱不變）：`oauthAccount.organizationUuid` 原字串，給 fleet courier 比對 hangar seat-pool 的 pool_key（完整 orgId）。沒有 uuid 或空字串就整個欄位省略；舊快照沒有這欄，讀成未知。合併規則（P1 修法後）：同一帳號寫同一個檔，視窗各自取較新／較高者，身分欄（`org`／`org_id`／`email`／`root`／`auth_state`）以新讀取為準、缺的才回填舊值；但**沒有 `org_id` 的讀取（pin 或未知寫入者）不得併入 `org_id` 已知的帳**——直接拒絕合併、保留舊檔（否則 pin 主機的數字會灌進別個 org 的檔讀偏高；派生別名已把已知 org 切開，只有無 org 寫入者會碰到已知 org 的檔，pin 要自己解析出 `org_id`）。拒絕時 `merge_snapshot_with_warn` 的 warn 通道收到機器 token `no_org_id`（B97：不帶文案，文案屬呼叫端），statusline 以操作員語系在 stderr 發一行（`quota.merge_refused`，帶別名、不含身分值）：statusline 是一次性行程，手動跑就看得到；背景 hook 的 stderr 進 capture、不進畫面，`usage collect --quiet` 不碰合併、完全靜默。pin 住的 token lane（覆寫別名、不取登入檔）不寫它。身分快取也存它；舊快取（有別名、沒有 org_id）視為未命中，重新解析一次。不進 `fleet-quota.json`、`usage push`。summary 帳號另有選填 `org_id`（B94）：org uuid 的前 8 字元，8 碼全是小寫十六進位才帶（pin／unknown 寫入者整個鍵省略，不出現空字串或字面值），當 hangar 歸屬比對的短鍵；驗證規則 `^[0-9a-f]{8}$`，契約與 pane 副本由測試比對。
+- `org_id`（選填，`codeforge.quota/1` 的加法欄位，schema 名稱不變）：`oauthAccount.organizationUuid` 原字串，給 fleet courier 比對 hangar seat-pool 的 pool_key（完整 orgId）。沒有 uuid 或空字串就整個欄位省略；舊快照沒有這欄，讀成未知。合併規則（P1 修法後）：同一帳號寫同一個檔，視窗各自取較新／較高者，身分欄（`org`／`org_id`／`email`／`root`／`auth_state`）以新讀取為準、缺的才回填舊值；但**沒有 `org_id` 的讀取（pin 或未知寫入者）不得併入 `org_id` 已知的帳**——直接拒絕合併、保留舊檔；例外是**已核對的權杖席**（`LanePin.verified`，見規則 B 後的「已核對」定義）：它合併進有 `org_id` 的檔時不拒收，合併後保留舊檔的 `org`、`org_id`、`email`、`root`、`identity_tier`（pin 的 tier 不可蓋掉），且事後清 `root` 只在合併後 `org_id` 仍為空時做。非權杖且沒 `org_id` 的寫入者照舊拒收（否則 pin 主機的數字會灌進別個 org 的檔讀偏高；派生別名已把已知 org 切開，只有無 org 寫入者會碰到已知 org 的檔，pin 要自己解析出 `org_id`）。拒絕時 `merge_snapshot_with_warn` 的 warn 通道收到機器 token `no_org_id`（B97：不帶文案，文案屬呼叫端），statusline 以操作員語系在 stderr 發一行（`quota.merge_refused`，帶別名、不含身分值）：statusline 是一次性行程，手動跑就看得到；背景 hook 的 stderr 進 capture、不進畫面，`usage collect --quiet` 不碰合併、完全靜默。pin 住的 token lane（覆寫別名、不取登入檔）不寫它。身分快取也存它；舊快取（有別名、沒有 org_id）視為未命中，重新解析一次。不進 `fleet-quota.json`、`usage push`。summary 帳號另有選填 `org_id`（B94）：org uuid 的前 8 字元，8 碼全是小寫十六進位才帶（pin／unknown 寫入者整個鍵省略，不出現空字串或字面值），當 hangar 歸屬比對的短鍵；驗證規則 `^[0-9a-f]{8}$`，契約與 pane 副本由測試比對。
 - `identity_tier`（選填，`codeforge.quota/1` 的加法欄位，schema 名稱不變，01M8P0E1）：這個別名背後的登入檔狀態，三個值之一——`present`（`oauthAccount` 有 uuid 與 email，別名由此派生）、`empty`（`oauthAccount` 物件在但派生不出帳號：缺 uuid 或 email／空字串）、`none`（沒看到帳號：沒有登入檔、`oauthAccount` 缺席或 null／非物件、檔內容解析不了，或 pin 的覆寫別名——覆寫 lane 從未讀登入檔，永不宣稱 `present`/`empty`）。statusline 每回合寫 `identity_tier`（取自本程序解析的登入檔，經身分快取；舊快取沒有 tier 視為未命中，重解析一次）。其他寫入者（agy／grok／kimi／trinity／collect）不知道 Claude 登入狀態，整個欄位省略；合併時新值覆蓋、缺的回填舊值（同 `org_id` 規則）。值只能是這三個字串，髒值丟欄不丟檔；舊快照沒有這欄，讀成未知。`root` 欄（config dir 的 sha8）就是配額單要求的「config dir sha8」——只帶雜湊、不帶路徑，由 `path_hash8` 產生（既有欄位，不新增）。
 - `observed_at_ms`（選填，同上加法欄位，01M8P0E1）：記的是**這個讀數實際被讀到的時間**，不是檔案被重寫的時間——`written_at_ms` 是「最後一次有讀數被採用」，兩者在舊值重寫時會分岔（11-30 事故：62% 的重寫其實沒帶新讀數，被讀成新讀）。只有真的從 stdin 帶進 `rate_limits` 的回合設它（= 該回合時間）；沒有讀數的回合不寫檔、也不設。grok／kimi／trinity／collect 帶自己來源的觀察時間（Denied 這種純狀態列不帶：被拒不是一次配額讀取）。合併規則同身分欄：新值覆蓋、缺的回填舊值——擱著的檔案不會把觀察時間推新。讀端要用它判斷新舊，不要用 `written_at_ms` 代替。值必須是正整數毫秒，髒值（字串、負數、布爾）丟欄不丟檔；舊快照沒有這欄，讀成未知。
 - `email`：`emailAddress` 去頭尾空白後 3..=254 字元、恰一個 `@` 且兩邊都有字、無空白與控制字元，否則視為未知（None，
@@ -180,7 +180,8 @@ statusline 每次渲染，以及 `usage collect` 對每個解析出登入的 Cla
 `{"sessions":{"<session>":{"alias":"<別名>","fp":"<四個 rate_limits 原值接成的字串>","at_ms":<毫秒>}}}`。
 `fp` 是這次 stdin 的 5h 百分比、5h `resets_at`、7d 百分比、7d `resets_at`。session 已有紀錄、別名不是目前帳號、而且 `fp` 相同：這是換帳號前的回應還留在畫面上，**不合併、不寫入**快照，長條改畫磁碟上目前帳號的快照（沒有這份檔就當成這次沒有 `rate_limits`）。該筆紀錄不改。
 沒有紀錄、別名相同、或 `fp` 變了（換帳號之後的新回應）：照舊合併，並把紀錄設成目前別名、新的 `fp`、現在。別名與 `fp` 都沒變就不寫檔。
-寫檔時刪掉 `at_ms` 早於 `quota::MAX_AGE_MS` 的紀錄，最多留 512 筆（丟掉 `at_ms` 最舊的）。session 是空字串就不設閘門，照舊合併。讀寫失敗就退回今天的合併，statusline 不因此失敗、也不印 stderr。
+寫檔時刪掉 `at_ms`（取絕對值）早於 `quota::MAX_AGE_MS` 的紀錄，最多留 512 筆（丟掉 `at_ms` 絕對值最舊的）。session 是空字串就不設閘門，照舊合併。讀寫失敗就退回今天的合併，statusline 不因此失敗、也不印 stderr。
+`at_ms` 為負數代表這個讀數的年齡未知：絕對值是這個 session 第一次看到它的時間。讀數矛盾而年齡未知時寫成負數，之後重送同一 `fp` 仍是未知，新的回應（新 `fp` 或 `api_ms` 變大）才有時間。判斷規則見下方規則 C。
 
 行程覆寫：lane wrapper 可設 `CODEFORGE_ACCOUNT_ALIAS=acct-<8 個小寫 hex>`。這是給 setup-token（環境變數登入）的 lane 用的（PM 01M76F3F）：那種 lane **不改寫**登入檔，若仍從 `.claude.json` 推別名，會把該 lane 的請求和 statusline 的配額讀數記到舊帳號。statusline 只在去掉前後空白後、同時通過 `valid_alias` 且符合 `acct-[0-9a-f]{8}` 時採用；大寫 hex、長度不對、`acct-` 後面像 email、空字串，都當成沒有，不印錯誤。採用時：
 
@@ -203,9 +204,9 @@ statusline 每次渲染，以及 `usage collect` 對每個解析出登入的 Cla
 
 權杖行程怎麼認（fleet 01MB2TY1）：Claude Code 不把 `CLAUDE_CODE_OAUTH_TOKEN` 傳給它開的 statusline 和 hook，子行程自己看不到。所以自己的環境沒有時，往上找開它的 Claude Code 主程式（Linux `/proc`），只看那個環境有沒有非空的值，不輸出、不保存。中間只能隔 shell、包裝程式和 node；隔著別的程式或讀不到就當登入型。
 
-讀數待查時畫什麼（PM 01MB4T9WK30N）：行程帶來的讀數無法確認屬於登入檔的帳號時（常見於行程開著就重新登入），
-不寫進任何額度檔，但自己的狀態列照畫這個行程收到的 5 小時、7 日數字和重置時間，帳號名寫「池名待確認」，不寫登入檔的名字，
-也不拿登入檔那個帳號的窗來補。已過重置時間的窗不畫；一個窗都不剩才寫「讀數待查」。Claude 這次沒傳 5 小時就寫「5h 未提供」。
+未核對時畫什麼（PM 01MB4T9WK30N）：行程帶來的讀數無法確認屬於登入檔的帳號時（常見於行程開著就重新登入），
+不寫進任何額度檔，但自己的狀態列照畫這個行程收到的 5 小時、7 日數字和重置時間，帳號名那一格依 `skip_reason` 寫原因字樣（`pool_unconfirmed` → 「池名待確認」、`account_unverified` → 「帳號未核對」、`reading_conflict` → 「讀數矛盾」、`session_unverified`／`session_carry_other_alias` → 「登入待核對」、`merge_refused_no_org_id` → 「缺組織碼」），不寫登入檔的名字，
+也不拿登入檔那個帳號的窗來補。已過重置時間的窗不畫；一個窗都不剩時，依本次 stdin 是否帶有任一窗的 `pct` + `resets_at`：有 → 「讀數已過期」，沒有 → 「未收到讀數」（不再寫「讀數待查」）。Claude 這次沒傳 5 小時就寫「5h 未提供」。
 
 登入型行程（沒有 `CLAUDE_CODE_OAUTH_TOKEN`）不採用 `CODEFORGE_ACCOUNT_ALIAS`（fleet 01MAPKT87E）：實際登入的帳號才是身分，覆寫只在有權杖時成立。別名與登入推出的別名不符時以登入為準，session 檢視 `quota.warn` 寫 `alias_overridden_by_login`（不含 email）。`codeforge.quota/1` 檔一律有 `org_id` 鍵：已知寫值，覆寫路徑不知道就寫 `null`（讀取端視同缺欄位），不借別人的。
 
@@ -214,7 +215,15 @@ statusline 每次渲染，以及 `usage collect` 對每個解析出登入的 Cla
 - 規則 A（無 `CODEFORGE_ACCOUNT_ALIAS`）：僅當註冊 `kind == "token"`、`decl == "ok"` 且有 `pool`、起席紀錄的 pool（若有）與註冊 pool 完全相同、表格把該 pool 對應到恰好一個不同的 `acct-[0-9a-f]{8}`（同別名重複列算一個）、註冊 `quota_alias`（若有）等於該別名時，採用該別名。起席 pool 不同、表格對應兩個以上不同別名、或 `quota_alias` 與表格單一別名不同 → 衝突；其餘（無註冊、kind/decl 不符、無 pool、無表格、pool 不在表格）→ 未註冊，維持原行為。
 - 規則 B（有 `CODEFORGE_ACCOUNT_ALIAS`）：預設採用環境別名；當註冊 pool 或起席 pool 至少一個存在，且已知值（註冊 pool、起席 pool、表格給該別名的每個 pool 名）中有兩個不同 → 衝突。缺註冊或表格永不造成衝突。
 - 衝突時不寫配額檔、session 釘 `unattributed`，session 檢視 `quota.skip_reason` 為 `pool_unconfirmed`，畫面照畫 stdin 數字但標「池名待確認」（不使用匹配到的帳號檔補值）。SessionStart 只跑 A、B，因此與 statusline 的釘選一致。
-- 規則 C（僅 statusline）：token lane 已定別名時，若 `reading_contradicts` 認為 stdin 重置時間與該別名檔矛盾 → 視同衝突。
+- 「已核對」（`LanePin.verified`）：沒有環境別名、規則 A 採用的別名 = 已核對。有環境別名且沒衝突時，須註冊 `kind == "token"`、`decl == "ok"` 且有 `pool`，或起席紀錄有 pool，才算已核對；表格有列那個 pool 卻沒有任何一列把它對到這個別名時 = 未核對。只有環境別名、沒有註冊也沒有起席紀錄 = 未核對。未核對的權杖席（含完全沒有別名、且非衝突）不寫任何帳號檔、不跑 session gate，只釘 session（有別名釘別名、沒別名釘 `unattributed`）並讀回其他帳號；`skip_reason` 為 `account_unverified`、`quota.account` 為 `unknown`，讀數只在 `quota.own`。
+- 規則 C（僅 statusline；讀數對帳號檔）：已核對的權杖席與登入席同一套。session gate 回 `Merge` 後、合併之前，5h、7d 各自判斷（`quota::judge_window`）。檔案沒有那一窗、檔案的窗已到期、或兩邊重置時間相差小於 `SAME_WINDOW_S`：照一般合併。否則是「不同窗」，檔案觀測時間 = 該窗 `seen.at_ms`（沒有就用 `written_at_ms`），`NEAR` = 10 分鐘，依序：
+  1. 讀數的窗自己已過期：較舊；該窗從要合併的快照拿掉，檔案留下，不標警示。
+  2. 讀數時間已知（gate 給的 `read_at`），比檔案觀測晚 `NEAR` 以上：取代（重置時間往前往後都可）。
+  3. 已知且比檔案早 `NEAR` 以上：較舊，同 1。
+  4. 已知、比檔案晚、重置時間往後，且檔案那窗的 `seen.session` 是本 session：取代。
+  5. 其餘已知情況：矛盾。
+  6. 未知：重置時間往後、且**本 session 第一次看到這筆讀數的時間**比檔案觀測晚 `NEAR` 以上才取代（沒有紀錄時就是現在）；否則矛盾。用第一次看到的時間而不是現在，閒置重送不會因為放久了就蓋掉檔案。
+  任一窗矛盾就整筆不寫：`skip_reason` 為 `reading_conflict`，權杖席只釘 `unattributed`（不先釘別名），畫面照畫 stdin 數字、不用帳號檔補值。gate 回傳年齡未知時把該紀錄的 `at_ms` 標成負數；年齡已知時保留原時間。
 - session 檢視 `quota` 新增 `account`（本次有把讀數交給配額檔合併，即 `skip_reason` 為 null 時為該別名，否則 `"unknown"`；所有席位含登入型）與 `own`（僅來自本次 stdin `rate_limits`、合併前保存：`five_hour`/`seven_day` 各為 `{"pct": 分數, "resets_at": unix 秒}` 或 null——pct 或 resets_at 缺一即 null，不寫 0；兩窗都沒有時 `own` 仍在、內容是 null；讀法：`resets_at` 已過的視窗不是現值；`read_at_ms` 是最近一次由新的 API 回應帶來這筆讀數的時間：和本 session 上一份檢視比，數字不同或 `api_ms`（累計 API 時間）變大就記現在，否則是閒置重送、沿用上次時間，沒有上一份可比則為 null；`own` 恆存在，不含別名、org 或 email）。不以 100% 推測任何值，合併時沒有 `org_id` 的讀數仍不併入已知 org 的帳本。
 
 請求：`collect` 插入**新的** `requests` 列時，把轉錄檔的 session id 寫進 `requests.session`（檔名 stem；`<session>/subagents/` 底下的子代理轉錄算父 session）。stem 必須是 1–64 個 `[A-Za-z0-9_-]`（與 pins／statusline 同一條 `usable_session`）；不合規格的（含點號、空白、超過 64 字）存 NULL，該列仍照常計入 buckets／summary／每小時匯出。同一個 root 每次收集只讀一次 pins。帳號的優先順序是：該 session 的釘選別名，沒有才取 `timeline.alias_at(該列的 seen_ms)`，再沒有才用 `root_alias`。已經在庫裡的列不改帳號、也不改 session（本功能上線前入庫的列 `session` 仍是 NULL，不回填）；同一列後來增加的 token 仍加進原來的 bucket。`buckets` 的帳號跟該列相同。每小時匯出讀 `requests.account`；每 session 匯出讀 `requests.session`（NULL 的列不進匯出）。

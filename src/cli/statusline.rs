@@ -87,24 +87,28 @@ pub fn run(ctx: &db::Context) -> Result<()> {
             crate::cli::proc_start::claude_start_ms()
         };
         view_stdin = stdin_reading;
-        // Rule C: a settled token-lane alias contradicted by stdin reset times is a conflict.
-        let contradicts = pin
-            && acct.as_ref().is_some_and(|a| {
-                reading_contradicts(
-                    &quota_dir,
-                    &a.alias,
-                    (stdin_reading.1, stdin_reading.3),
-                    now_ms / 1000,
-                )
-            });
-        let pool_conflict = is_pool_conflict(
-            lane_conflict,
-            pin,
-            acct.as_ref().map(|a| a.alias.as_str()),
-            contradicts,
-        );
+        let pool_conflict = lane_conflict;
+        // An unverified token lane (no registration, or an alias the registration does
+        // not confirm) files nothing and runs no gate: only the pin and the others' read.
+        let unverified_lane = pin && !lane.as_ref().is_some_and(|l| l.verified) && !lane_conflict;
         let filing_acct = if pool_conflict { None } else { acct.as_ref() };
-        let (others, raw_skip) = if pin {
+        let (others, raw_skip) = if unverified_lane {
+            if crate::usage::quota::is_hash8(&root_hash) {
+                if let Some(parent) = quota_dir.parent() {
+                    let target = lane
+                        .as_ref()
+                        .and_then(|l| l.override_alias.as_deref())
+                        .unwrap_or(crate::usage::logins::PIN_UNATTRIBUTED);
+                    let _ = crate::usage::logins::pin_session(
+                        parent, &root_hash, &session, target, now_ms,
+                    );
+                }
+            }
+            (
+                crate::usage::quota::read_others(&quota_dir, "", now_ms),
+                Some(SKIP_ACCOUNT_UNVERIFIED),
+            )
+        } else if pin {
             record_quota_diag(
                 &mut data,
                 &quota_dir,
@@ -132,6 +136,15 @@ pub fn run(ctx: &db::Context) -> Result<()> {
             }
         }
         data.reading_unverified = skip_is_unverified(skip);
+        data.unverified_label = match skip {
+            Some(SKIP_ACCOUNT_UNVERIFIED) => Some(ACCOUNT_UNVERIFIED),
+            Some(SKIP_READING_CONFLICT) => Some(READING_CONFLICT_LABEL),
+            Some(SKIP_UNVERIFIED) | Some(SKIP_SESSION_CARRY) => Some(LOGIN_UNVERIFIED),
+            Some(SKIP_NO_ORG_ID) => Some(NO_ORG_ID_LABEL),
+            _ => None,
+        };
+        data.stdin_had_reading = (stdin_reading.0.is_some() && stdin_reading.1.is_some())
+            || (stdin_reading.2.is_some() && stdin_reading.3.is_some());
         quota_skip = skip;
         quota_dups =
             crate::usage::quota::collapse_duplicates(crate::usage::quota::read_all(&quota_dir))
@@ -148,7 +161,12 @@ pub fn run(ctx: &db::Context) -> Result<()> {
         // floored by the SAME account's file within the same window, so an idle seat never
         // lags a point behind. The account is the one whose two reset times match stdin's;
         // no unique match means no floor, only the process's own value.
-        let matched = if pool_conflict {
+        let blocked = pool_conflict
+            || matches!(
+                skip,
+                Some(SKIP_READING_CONFLICT) | Some(SKIP_ACCOUNT_UNVERIFIED)
+            );
+        let matched = if blocked {
             None
         } else {
             crate::usage::quota::matched_account(
@@ -189,7 +207,7 @@ pub fn run(ctx: &db::Context) -> Result<()> {
         // the same own-alias exclusion `read_others` applies on the G36 path.
         let own_alias = acct
             .as_ref()
-            .filter(|_| !pool_conflict)
+            .filter(|_| !blocked)
             .map(|a| a.alias.as_str())
             .unwrap_or("");
         let loaded = crate::usage::quota_mirror_read::load_for_statusline(now_ms / 1000);
@@ -575,6 +593,11 @@ struct StatusInput {
     /// `logins::SessionGate`). The row still draws the process's own numbers, under
     /// [`POOL_UNCONFIRMED`] instead of the login's name (operator via PM 01MB4T63XWCC).
     reading_unverified: bool,
+    /// Label replacing the account name when [`Self::reading_unverified`] (see `SKIP_*`);
+    /// `None` falls back to [`POOL_UNCONFIRMED`].
+    unverified_label: Option<&'static str>,
+    /// Whether this run's stdin carried a `pct` + `resets_at` pair in either window.
+    stdin_had_reading: bool,
     /// When this session began (its transcript file's birth); `None` when unknown.
     session_started_ms: Option<i64>,
     /// When the Claude Code process running this statusline started (Linux `/proc`); `None` when
@@ -750,23 +773,6 @@ fn reading_apart_from(
     (f == Some(true) || d == Some(true)) && f != Some(false) && d != Some(false)
 }
 
-/// True when a stdin reading carries a window that the `alias` file also has, still running at
-/// `now_s`, dated apart by `SAME_WINDOW_S` or more. A window the file has already closed is not
-/// a contradiction: the next window of a normal roll has another reset time.
-fn reading_contradicts(
-    dir: &std::path::Path,
-    alias: &str,
-    (five_at, seven_at): (Option<i64>, Option<i64>),
-    now_s: i64,
-) -> bool {
-    use crate::usage::quota::{read_own, SAME_WINDOW_S};
-    let Some(s) = read_own(dir, alias) else {
-        return false;
-    };
-    let apart = |a: Option<i64>, w: &Option<crate::usage::quota::Window>| matches!((a, w), (Some(a), Some(w)) if w.resets_at > now_s && (a - w.resets_at).abs() >= SAME_WINDOW_S);
-    apart(five_at, &s.five_hour) || apart(seven_at, &s.seven_day)
-}
-
 /// True when a stdin reading's reset times match the `prev` account's snapshot and not the
 /// `own` account's: the reading belongs to `prev`. A reset time matches within `SAME_WINDOW_S`;
 /// a missing snapshot or window never matches.
@@ -792,17 +798,8 @@ pub const SKIP_UNVERIFIED: &str = "session_unverified";
 pub const SKIP_NO_ORG_ID: &str = "merge_refused_no_org_id";
 pub const SKIP_MERGE_ERROR: &str = "merge_error";
 pub const SKIP_POOL_UNCONFIRMED: &str = "pool_unconfirmed";
-
-/// Rule C / lane conflict: a lane decision conflict, or (token lane only) a
-/// settled alias whose file contradicts the stdin reset times.
-fn is_pool_conflict(
-    lane_conflict: bool,
-    pin: bool,
-    settled_alias: Option<&str>,
-    contradicts: bool,
-) -> bool {
-    lane_conflict || (pin && settled_alias.is_some() && contradicts)
-}
+pub const SKIP_ACCOUNT_UNVERIFIED: &str = "account_unverified";
+pub const SKIP_READING_CONFLICT: &str = "reading_conflict";
 
 fn conflict_skip(conflict: bool, skip: Option<&'static str>) -> Option<&'static str> {
     if conflict {
@@ -817,7 +814,12 @@ fn conflict_skip(conflict: bool, skip: Option<&'static str>) -> Option<&'static 
 fn skip_is_unverified(skip: Option<&str>) -> bool {
     matches!(
         skip,
-        Some(SKIP_UNVERIFIED) | Some(SKIP_SESSION_CARRY) | Some(SKIP_POOL_UNCONFIRMED)
+        Some(SKIP_UNVERIFIED)
+            | Some(SKIP_SESSION_CARRY)
+            | Some(SKIP_POOL_UNCONFIRMED)
+            | Some(SKIP_ACCOUNT_UNVERIFIED)
+            | Some(SKIP_READING_CONFLICT)
+            | Some(SKIP_NO_ORG_ID)
     )
 }
 
@@ -876,10 +878,11 @@ fn record_quota_diag(
     // a pinned lane must not append itself to the root's login timeline
     let mut login_since_ms: Option<i64> = None;
     if let Some(parent) = dir.parent() {
-        if crate::usage::quota::is_hash8(root) && crate::usage::alias::valid_alias(&acct.alias) {
-            if pin {
-                let _ = logins::pin_session(parent, root, session, &acct.alias, now_ms);
-            } else if let Ok(t) = logins::observe(parent, root, &acct.alias, now_ms) {
+        if !pin
+            && crate::usage::quota::is_hash8(root)
+            && crate::usage::alias::valid_alias(&acct.alias)
+        {
+            if let Ok(t) = logins::observe(parent, root, &acct.alias, now_ms) {
                 login_since_ms = t.current_since_ms(&acct.alias);
             }
         }
@@ -963,6 +966,59 @@ fn record_quota_diag(
                 Err(_) => false,
             }
         });
+    // Judge each window against the file before any merge (and before `at_for`
+    // fills an unknown age with now): a conflict writes nothing, a Keep window
+    // is dropped from the snapshot so the file's window stands.
+    let mut five_verdict = None;
+    let mut seven_verdict = None;
+    let mut reading_conflict = false;
+    if !held && !carried && has_limits_in {
+        use crate::usage::quota::{judge_window, Verdict};
+        let file = crate::usage::quota::read_own(dir, &acct.alias);
+        let first_seen = dir
+            .parent()
+            .and_then(|parent| logins::first_seen_ms(parent, root, session))
+            .unwrap_or(now_ms);
+        let judge = |file_w: Option<&Window>, resets: Option<i64>| -> Option<Verdict> {
+            let resets = resets?;
+            Some(judge_window(
+                file_w,
+                file.as_ref().map_or(0, |f| f.written_at_ms),
+                resets,
+                read_at_ms,
+                first_seen,
+                session,
+                now_ms,
+            ))
+        };
+        five_verdict = judge(
+            file.as_ref().and_then(|f| f.five_hour.as_ref()),
+            data.five_hour_pct.and(data.five_hour_resets_at),
+        );
+        seven_verdict = judge(
+            file.as_ref().and_then(|f| f.seven_day.as_ref()),
+            data.seven_day_pct.and(data.seven_day_resets_at),
+        );
+        reading_conflict = matches!(five_verdict, Some(Verdict::Conflict))
+            || matches!(seven_verdict, Some(Verdict::Conflict));
+        if reading_conflict && read_at_ms.is_none() {
+            if let Some(parent) = dir.parent() {
+                let _ = logins::mark_age_unknown(parent, root, session);
+            }
+        }
+    }
+    // Pin only after the gate (and the judge): a conflict pins unattributed,
+    // anything else — including no reading or a carry — pins the alias.
+    if pin && crate::usage::quota::is_hash8(root) {
+        if let Some(parent) = dir.parent() {
+            if reading_conflict {
+                let _ =
+                    logins::pin_session(parent, root, session, logins::PIN_UNATTRIBUTED, now_ms);
+            } else if crate::usage::alias::valid_alias(&acct.alias) {
+                let _ = logins::pin_session(parent, root, session, &acct.alias, now_ms);
+            }
+        }
+    }
     // A reading of unknown age (first run of this session) is not assumed fresh: it takes the time of
     // the file's reading of the same window, so the merge falls back to the larger percentage.
     let disk = read_at_ms
@@ -1046,8 +1102,21 @@ fn record_quota_diag(
             .into_iter()
             .collect(),
     };
+    // A Keep window leaves the file's window alone: drop it from this snapshot.
+    let mut snap = snap;
+    if !reading_conflict {
+        if matches!(five_verdict, Some(crate::usage::quota::Verdict::Keep)) {
+            snap.five_hour = None;
+        }
+        if matches!(seven_verdict, Some(crate::usage::quota::Verdict::Keep)) {
+            snap.seven_day = None;
+        }
+    }
     let skip: Option<&'static str>;
-    if held {
+    if reading_conflict {
+        data.reading_at_ms = None;
+        skip = Some(SKIP_READING_CONFLICT);
+    } else if held {
         // not this process's own account, or not known to be: nothing is filed (the row
         // still draws its own numbers, unconfirmed: `settle_own_bars`)
         data.reading_at_ms = None;
@@ -1070,7 +1139,11 @@ fn record_quota_diag(
                 eprintln!("{msg}")
             }
         };
-        let merge_res = merge_snapshot_with_warn(dir, &snap, Some(w));
+        let merge_res = if pin {
+            crate::usage::quota::merge_snapshot_verified(dir, &snap, true, Some(w))
+        } else {
+            merge_snapshot_with_warn(dir, &snap, Some(w))
+        };
         skip = match &merge_res {
             Err(_) => Some(SKIP_MERGE_ERROR),
             Ok(_) if refused.get() => Some(SKIP_NO_ORG_ID),
@@ -1080,18 +1153,19 @@ fn record_quota_diag(
         if let Ok((merged, _)) = merge_res {
             // merge keeps an older file's root; an override must not become this root's alias
             // (a refused merge changed nothing: the file on disk is the login's, root included)
-            let merged = if pin && !refused.get() && merged.root.is_some() {
-                let mut cleared = merged;
-                cleared.root = None;
-                let _ = crate::live::write_live_json(
-                    dir,
-                    &format!("{}.json", cleared.alias),
-                    &cleared.to_json(),
-                );
-                cleared
-            } else {
-                merged
-            };
+            let merged =
+                if pin && !refused.get() && merged.org_id.is_none() && merged.root.is_some() {
+                    let mut cleared = merged;
+                    cleared.root = None;
+                    let _ = crate::live::write_live_json(
+                        dir,
+                        &format!("{}.json", cleared.alias),
+                        &cleared.to_json(),
+                    );
+                    cleared
+                } else {
+                    merged
+                };
             // a window past its reset is unknown (quota.rs), on this account's own row too
             let live = |w: Option<Window>| w.filter(|w| w.resets_at * 1000 > now_ms);
             if let Some(w) = live(merged.five_hour) {
@@ -1334,6 +1408,8 @@ fn read_status_input() -> (StatusInput, serde_json::Value) {
                 reading_at_ms: None,
                 stale_for_s: None,
                 reading_unverified: false,
+                unverified_label: None,
+                stdin_had_reading: false,
                 session_started_ms: None,
                 process_started_ms: None,
                 api_ms: None,
@@ -2228,8 +2304,18 @@ const POOL_UNCONFIRMED: &str = "池名待確認";
 /// columns before shrinking the name (fleet 01MAPKT87EARR3KBBSBAEJA2WA).
 const POOL_WARN_MARK: &str = "⚠";
 
-/// Drawn when the session gate held a reading back and none of its windows is still live.
-const READING_UNVERIFIED: &str = "讀數待查";
+/// Drawn in the account-name slot when a token lane's alias is not verified.
+const ACCOUNT_UNVERIFIED: &str = "帳號未核對";
+/// Drawn in the account-name slot when a reading contradicts the alias file.
+const READING_CONFLICT_LABEL: &str = "讀數矛盾";
+/// Drawn in the account-name slot when the login itself is not verified.
+const LOGIN_UNVERIFIED: &str = "登入待核對";
+/// Drawn in the account-name slot when a no-org reading meets a known-org book.
+const NO_ORG_ID_LABEL: &str = "缺組織碼";
+/// Drawn when no live window remains but stdin carried a reading.
+const READING_EXPIRED_LABEL: &str = "讀數已過期";
+/// Drawn when no live window remains and stdin carried no reading.
+const NO_READING_LABEL: &str = "未收到讀數";
 const NO_PCT_SOURCE: &str = "無百分比來源";
 
 /// The sanitized session id as a pool tie-breaker; an empty raw id sanitizes to "unknown",
@@ -2253,7 +2339,7 @@ pub(crate) fn pool_label_for(own_pool: Option<&str>, own_org: Option<&str>) -> S
 fn own_pool_label(data: &StatusInput) -> std::borrow::Cow<'_, str> {
     if data.reading_unverified {
         // the login's name would claim numbers that may be another account's
-        std::borrow::Cow::Borrowed(POOL_UNCONFIRMED)
+        std::borrow::Cow::Borrowed(data.unverified_label.unwrap_or(POOL_UNCONFIRMED))
     } else if let Some(pool) = data.own_pool.as_deref() {
         std::borrow::Cow::Borrowed(pool)
     } else if let Some(org) = data.own_org.as_deref() {
@@ -2346,7 +2432,12 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
         usage_parts.push(tc(&format!("讀數過期 {}前", fmt_age(age)), REMAIN));
     }
     if data.reading_unverified && data.five_hour_pct.is_none() && data.seven_day_pct.is_none() {
-        usage_parts.push(tc(READING_UNVERIFIED, REMAIN));
+        let label = if data.stdin_had_reading {
+            READING_EXPIRED_LABEL
+        } else {
+            NO_READING_LABEL
+        };
+        usage_parts.push(tc(label, REMAIN));
     }
     for (label, pct, at) in [
         ("5h", data.five_hour_pct, data.five_hour_resets_at),
@@ -3870,7 +3961,7 @@ mod tests {
         assert!(compact_lines(&d, 200)[0].contains(&n5));
         d.seven_day_pct = None;
         let line = compact_lines(&d, 200)[0].clone();
-        assert!(!line.contains(&n5) && line.contains(READING_UNVERIFIED));
+        assert!(!line.contains(&n5) && line.contains(NO_READING_LABEL));
         let mut d = mk();
         d.stale_for_s = Some(600);
         assert!(!compact_lines(&d, 200)[0].contains(&n5));
@@ -4384,21 +4475,26 @@ mod tests {
     }
 
     #[test]
-    fn pool_conflict_helpers_rule_c_and_skip() {
-        assert!(is_pool_conflict(true, false, None, false));
-        assert!(is_pool_conflict(false, true, Some("acct-11111111"), true));
-        assert!(
-            !is_pool_conflict(false, false, Some("acct-11111111"), true),
-            "rule C is token-lane only"
-        );
-        assert!(!is_pool_conflict(false, true, None, true));
-        assert!(!is_pool_conflict(false, true, Some("acct-11111111"), false));
+    fn pool_conflict_helpers_and_skip() {
+        // Only the lane-decision conflict is a pool conflict; a reading that
+        // contradicts the file is a `reading_conflict` skip instead.
         assert_eq!(
             conflict_skip(true, Some(SKIP_NO_LOGIN)),
             Some(SKIP_POOL_UNCONFIRMED)
         );
         assert_eq!(conflict_skip(false, None), None);
-        assert!(skip_is_unverified(Some(SKIP_POOL_UNCONFIRMED)));
+        for skip in [
+            SKIP_POOL_UNCONFIRMED,
+            SKIP_ACCOUNT_UNVERIFIED,
+            SKIP_READING_CONFLICT,
+            SKIP_UNVERIFIED,
+            SKIP_SESSION_CARRY,
+            SKIP_NO_ORG_ID,
+        ] {
+            assert!(skip_is_unverified(Some(skip)), "{skip}");
+        }
+        assert!(!skip_is_unverified(Some(SKIP_NO_RATE_LIMITS)));
+        assert!(!skip_is_unverified(None));
     }
 
     #[test]
@@ -4686,7 +4782,10 @@ mod tests {
         assert!(line.contains(POOL_UNCONFIRMED), "{line:?}");
         assert!(line.contains(pct), "{line:?}");
         assert!(!line.contains("login-org"), "{line:?}");
-        assert!(!line.contains(READING_UNVERIFIED), "{line:?}");
+        assert!(
+            !line.contains(NO_READING_LABEL) && !line.contains(READING_EXPIRED_LABEL),
+            "{line:?}"
+        );
     }
 
     fn seven(pct: f64, at: i64) -> (Win, Win) {
@@ -5055,7 +5154,6 @@ mod tests {
     /// A session already bound to this account still holds a reading whose live 7d window the
     /// file dates 5 days differently; a window that has ended and rolled is filed as usual.
     #[test]
-    #[ignore = "第二段接線"]
     fn a_bound_session_holds_a_reading_that_contradicts_a_live_window_but_files_a_normal_roll() {
         let base = tempfile::tempdir().unwrap();
         let dir = base.path().join("codeforge/usage/quota");
@@ -5071,18 +5169,33 @@ mod tests {
             now_ms,
         );
         assert_eq!(why, None);
-        // sess-1 is bound to acct-a; 5h same, 7d five days off and still live in the file
-        let before = file_text(&dir, "acct-a");
-        let (d, why) = hold_run(
+        // A different session (sess-2) is bound to acct-a too, but its 7d is five
+        // days off the file's still-live window and it has no fresher sighting:
+        // a reading_conflict, not a hold — nothing is filed.
+        let (_, why) = hold_run(
             &dir,
             "acct-a",
-            "sess-1",
+            "sess-2",
+            both(0.2, f, w),
+            Some(now_ms),
+            now_ms,
+        );
+        assert_eq!(why, None);
+        let before = file_text(&dir, "acct-a");
+        let (mut d, why) = hold_run(
+            &dir,
+            "acct-a",
+            "sess-2",
             both(0.9, f, w + 5 * 86400),
-            None,
+            Some(now_ms),
             now_ms + 1_000,
         );
-        assert_eq!(why, Some(SKIP_UNVERIFIED));
-        assert_own_unconfirmed(&d, "90%");
+        assert_eq!(why, Some(SKIP_READING_CONFLICT));
+        d.unverified_label = Some(READING_CONFLICT_LABEL);
+        let line = row_of(&d);
+        assert!(line.contains(READING_CONFLICT_LABEL), "{line:?}");
+        assert!(line.contains("90%"), "{line:?}");
+        assert!(!line.contains("login-org"), "{line:?}");
         assert_eq!(file_text(&dir, "acct-a"), before);
         // the 5h window ends and rolls: the file's old window is past, the new reset time differs
         let later = now_ms + 4_000_000;
