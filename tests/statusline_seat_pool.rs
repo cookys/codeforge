@@ -828,8 +828,10 @@ fn an_unknown_age_reading_with_an_earlier_reset_is_refused_however_old_the_book(
     s.put_book(&alias, &book(&alias, (20, at), None));
     s.age(3600);
     let before = s.book_of(&alias);
+    // one instant for both runs: a reset time that moved is a new reading, not the same one again
+    let reset = soon(3600);
     for _ in 0..2 {
-        let line = s.login(reading("who", Some((70, soon(3600))), None));
+        let line = s.login(reading("who", Some((70, reset)), None));
         assert!(line.contains(CONFLICT), "{line:?}");
         assert!(line.contains("70%"), "{line:?}");
     }
@@ -1274,7 +1276,11 @@ fn a_dash_env_alias_claims_nothing_and_the_other_records_decide() {
     // no table: a dash does not pass in its place
     let s = Sandbox::new();
     s.register("pool-a", None);
-    let env = [("CODEFORGE_ACCOUNT_ALIAS", "-")];
+    let missing = s.path("missing.tsv");
+    let env = [
+        ("CODEFORGE_ACCOUNT_ALIAS", "-"),
+        ("CODEFORGE_POOL_ALIAS_FILE", missing.to_str().unwrap()),
+    ];
     s.lane(&env, &reading("r", Some((4, soon(3600))), None));
     assert_checked(&s, "r", "no_table", "pool-a");
 }
