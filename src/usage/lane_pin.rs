@@ -88,8 +88,9 @@ pub fn lane_pin_from_env() -> Option<LanePin> {
         seat.as_deref(),
         Some(&table),
     );
+    // the raw value: an alias not in accepted form is a mismatch, not a missing one
     let check = super::seat_pool::check_from_disk(
-        lane.override_alias.as_deref(),
+        alias.as_deref().map(str::trim).filter(|a| !a.is_empty()),
         &home,
         seat.as_deref(),
         Some(&table),

@@ -345,10 +345,11 @@ pub fn decide(
 /// 2. launch record pool differs from the registered pool -> `mismatch`
 /// 3. table cannot be read -> `no_table`
 /// 4. table maps the registered pool to no `acct-[0-9a-f]{8}` alias -> `pool_not_in_table`
-/// 5. env alias (accepted form) or registration `quota_alias` is not one of the pool's aliases -> `mismatch`
+/// 5. one of the pool's aliases is also listed under another pool, or the env alias or registration
+///    `quota_alias` is not one of the pool's aliases -> `mismatch`
 /// 6. otherwise -> `ok`. A pool may map to two or more aliases.
 ///
-/// `env_alias` must already be in accepted form (see `alias::override_from`).
+/// `env_alias` is the raw value, trimmed, `None` when empty: a malformed one matches no alias.
 pub fn check_pool(
     env_alias: Option<&str>,
     reg: Option<&Registration>,
@@ -393,6 +394,13 @@ pub fn check_pool(
         .collect();
     if aliases.is_empty() {
         return finish(PoolCheck::PoolNotInTable, Vec::new());
+    }
+    // an account the table also gives to another pool confirms neither
+    if aliases
+        .iter()
+        .any(|a| table_pools_for_alias(table, a).len() > 1)
+    {
+        return finish(PoolCheck::Mismatch, aliases);
     }
     if env_alias.is_some_and(|a| !aliases.iter().any(|x| x == a)) {
         return finish(PoolCheck::Mismatch, aliases);

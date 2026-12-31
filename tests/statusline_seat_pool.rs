@@ -1240,3 +1240,31 @@ fn an_account_the_pool_does_not_list_never_passes() {
     s.statusline(true, &reading("qa", Some((4, soon(3600))), None));
     assert_checked(&s, "qa", "mismatch", "pool-a");
 }
+
+#[test]
+fn a_malformed_env_alias_is_a_mismatch_not_a_missing_one() {
+    for raw in ["old@example.com", "../acct-22222222", "acct-XYZ"] {
+        let s = Sandbox::new();
+        renamed_table(&s, &[], "pool-a");
+        s.register("pool-a", None);
+        s.lane(
+            &[("CODEFORGE_ACCOUNT_ALIAS", raw)],
+            &reading("r", Some((4, soon(3600))), None),
+        );
+        assert_checked(&s, "r", "mismatch", "pool-a");
+    }
+}
+
+#[test]
+fn an_account_listed_under_two_pools_never_passes() {
+    for env in [&[("CODEFORGE_ACCOUNT_ALIAS", "acct-11111111")][..], &[]] {
+        let s = Sandbox::new();
+        s.put(
+            "pools.tsv",
+            "pool-a\t-\tacct-11111111\npool-b\t-\tacct-11111111\n",
+        );
+        s.register("pool-a", None);
+        s.lane(env, &reading("r", Some((4, soon(3600))), None));
+        assert_checked(&s, "r", "mismatch", "pool-a");
+    }
+}
