@@ -16,6 +16,24 @@ use std::path::{Path, PathBuf};
 pub struct LanePin {
     pub config_dir: PathBuf,
     pub override_alias: Option<String>,
+    pub conflict: bool,
+}
+
+impl LanePin {
+    pub fn with_registration(mut self, decision: super::seat_pool::Decision) -> LanePin {
+        use super::seat_pool::Decision;
+        match decision {
+            Decision::Adopt(a) => {
+                self.override_alias = Some(a);
+            }
+            Decision::Conflict => {
+                self.override_alias = None;
+                self.conflict = true;
+            }
+            Decision::Unregistered => {}
+        }
+        self
+    }
 }
 
 /// Decide whether this process is a token lane.
@@ -38,6 +56,7 @@ pub fn lane_pin(
     Some(LanePin {
         config_dir: claude_config_dir(env_config_dir, home),
         override_alias: override_from(alias_raw),
+        conflict: false,
     })
 }
 
@@ -52,7 +71,16 @@ pub fn lane_pin_from_env() -> Option<LanePin> {
     let own = std::env::var_os(TOKEN_ENV).is_some_and(|v| !v.is_empty());
     let token_present =
         own || crate::cli::proc_start::claude_env_present(TOKEN_ENV).unwrap_or(false);
-    lane_pin(alias.as_deref(), token_present, cfg.as_deref(), &home)
+    let lane = lane_pin(alias.as_deref(), token_present, cfg.as_deref(), &home)?;
+    let seat = std::env::var("FLEET_SEAT").ok();
+    let table = std::env::var("CODEFORGE_POOL_ALIAS_FILE").ok();
+    let decision = super::seat_pool::decide_from_disk(
+        lane.override_alias.as_deref(),
+        &home,
+        seat.as_deref(),
+        table.as_deref().map(PathBuf::from).as_deref(),
+    );
+    Some(lane.with_registration(decision))
 }
 
 /// Pin `raw_session_id` for a token lane, same write as the statusline's pinned path:
@@ -119,6 +147,93 @@ mod tests {
         let cfg = home.path().join(".claude");
         std::fs::create_dir_all(&cfg).unwrap();
         (home, cfg)
+    }
+
+    #[test]
+    fn with_registration_adopt_conflict_unregistered() {
+        use super::super::seat_pool::Decision;
+        let base = |alias: Option<&str>| LanePin {
+            config_dir: PathBuf::from("/x"),
+            override_alias: alias.map(str::to_string),
+            conflict: false,
+        };
+        let adopted = base(None).with_registration(Decision::Adopt("acct-11111111".into()));
+        assert_eq!(adopted.override_alias.as_deref(), Some("acct-11111111"));
+        assert!(!adopted.conflict);
+        let conflicted = base(Some("acct-11111111")).with_registration(Decision::Conflict);
+        assert_eq!(conflicted.override_alias, None);
+        assert!(conflicted.conflict);
+        let unchanged = base(Some("acct-11111111")).with_registration(Decision::Unregistered);
+        assert_eq!(unchanged.override_alias.as_deref(), Some("acct-11111111"));
+        assert!(!unchanged.conflict);
+    }
+
+    #[test]
+    fn session_start_pin_agrees_with_decision_adopt() {
+        let (home, cfg) = cfg_home();
+        std::fs::create_dir_all(home.path().join(".local/state/fleet/seat-pool")).unwrap();
+        std::fs::write(
+            home.path().join(".local/state/fleet/seat-pool/s1.json"),
+            r#"{"pool":"pool-a","kind":"token","decl":"ok"}"#,
+        )
+        .unwrap();
+        let table = home.path().join("t.tsv");
+        std::fs::write(&table, "pool-a\tx\tacct-11111111\n").unwrap();
+        let decision =
+            super::super::seat_pool::decide_from_disk(None, home.path(), Some("s1"), Some(&table));
+        let lane = lane_pin(None, true, Some(cfg.to_str().unwrap()), home.path())
+            .unwrap()
+            .with_registration(decision);
+        assert_eq!(lane.override_alias.as_deref(), Some("acct-11111111"));
+        let (base, live) = live_with_usage();
+        pin_from_session_start(Some(&lane), &live, r#"{"session_id":"sess-adopt"}"#, 42);
+        let root = path_hash8(&lane.config_dir);
+        let pins: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(
+                base.path()
+                    .join(format!("codeforge/usage/pins-{root}.json")),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(pins["sess-adopt"]["alias"], "acct-11111111");
+    }
+
+    #[test]
+    fn session_start_pin_agrees_with_decision_conflict() {
+        let (home, cfg) = cfg_home();
+        std::fs::create_dir_all(home.path().join(".local/state/fleet/seat-pool")).unwrap();
+        std::fs::write(
+            home.path().join(".local/state/fleet/seat-pool/s1.json"),
+            r#"{"pool":"pool-a","kind":"token","decl":"ok"}"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(home.path().join(".local/state/fleet/seat-launch-records"))
+            .unwrap();
+        std::fs::write(
+            home.path()
+                .join(".local/state/fleet/seat-launch-records/s1.json"),
+            r#"{"pool":"pool-b"}"#,
+        )
+        .unwrap();
+        let decision =
+            super::super::seat_pool::decide_from_disk(None, home.path(), Some("s1"), None);
+        let lane = lane_pin(None, true, Some(cfg.to_str().unwrap()), home.path())
+            .unwrap()
+            .with_registration(decision);
+        assert!(lane.conflict && lane.override_alias.is_none());
+        let (base, live) = live_with_usage();
+        pin_from_session_start(Some(&lane), &live, r#"{"session_id":"sess-conf"}"#, 43);
+        let root = path_hash8(&lane.config_dir);
+        let pins: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(
+                base.path()
+                    .join(format!("codeforge/usage/pins-{root}.json")),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(pins["sess-conf"]["alias"], PIN_UNATTRIBUTED);
     }
 
     #[test]

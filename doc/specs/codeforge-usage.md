@@ -209,6 +209,14 @@ statusline 每次渲染，以及 `usage collect` 對每個解析出登入的 Cla
 
 登入型行程（沒有 `CLAUDE_CODE_OAUTH_TOKEN`）不採用 `CODEFORGE_ACCOUNT_ALIAS`（fleet 01MAPKT87E）：實際登入的帳號才是身分，覆寫只在有權杖時成立。別名與登入推出的別名不符時以登入為準，session 檢視 `quota.warn` 寫 `alias_overridden_by_login`（不含 email）。`codeforge.quota/1` 檔一律有 `org_id` 鍵：已知寫值，覆寫路徑不知道就寫 `null`（讀取端視同缺欄位），不借別人的。
 
+**註冊席位池歸屬（`usage::seat_pool`）**：token lane 在 `lane_pin` 回 Some 之後，再依 `FLEET_SEAT` 與 `CODEFORGE_POOL_ALIAS_FILE` 查 `<home>/.local/state/fleet/` 下的來源（讀取上限：紀錄 64 KiB、表格 256 KiB，`open_no_follow`、只讀正規檔、不跟隨 FIFO）：`seat-pool-courier/<seat>.json` 與 `seat-pool/<seat>.json`（只取 `pool`、`quota_alias`、`kind`、`decl`、`written_at_ms`、`registered_by`，不解析 `pool_key`；`registered_by == "courier-derived"` 視同不存在；兩者皆存時取 `written_at_ms` 較大者、相等取 courier）、`seat-launch-records/<seat>.json`（只取 `pool`）、表格 TSV（第 1 欄 pool 名、第 3 欄帳號別名；第 2 欄是 token 檔路徑，永不開啟或使用）。欄位型別錯誤或空字串視同缺欄。席位名為空或含 `/`、`\`、`..` 時不讀任何紀錄。
+
+- 規則 A（無 `CODEFORGE_ACCOUNT_ALIAS`）：僅當註冊 `kind == "token"`、`decl == "ok"` 且有 `pool`、起席紀錄的 pool（若有）與註冊 pool 完全相同、表格把該 pool 對應到恰好一個不同的 `acct-[0-9a-f]{8}`（同別名重複列算一個）、註冊 `quota_alias`（若有）等於該別名時，採用該別名。起席 pool 不同、表格對應兩個以上不同別名、或 `quota_alias` 與表格單一別名不同 → 衝突；其餘（無註冊、kind/decl 不符、無 pool、無表格、pool 不在表格）→ 未註冊，維持原行為。
+- 規則 B（有 `CODEFORGE_ACCOUNT_ALIAS`）：預設採用環境別名；當註冊 pool 或起席 pool 至少一個存在，且已知值（註冊 pool、起席 pool、表格給該別名的每個 pool 名）中有兩個不同 → 衝突。缺註冊或表格永不造成衝突。
+- 衝突時不寫配額檔、session 釘 `unattributed`，session 檢視 `quota.skip_reason` 為 `pool_unconfirmed`，畫面照畫 stdin 數字但標「池名待確認」（不使用匹配到的帳號檔補值）。SessionStart 只跑 A、B，因此與 statusline 的釘選一致。
+- 規則 C（僅 statusline）：token lane 已定別名時，若 `reading_contradicts` 認為 stdin 重置時間與該別名檔矛盾 → 視同衝突。
+- session 檢視 `quota` 新增 `account`（本次有把讀數交給配額檔合併，即 `skip_reason` 為 null 時為該別名，否則 `"unknown"`；所有席位含登入型）與 `own`（僅來自本次 stdin `rate_limits`、合併前保存：`five_hour`/`seven_day` 各為 `{"pct": 分數, "resets_at": unix 秒}` 或 null——pct 或 resets_at 缺一即 null，不寫 0；兩窗都沒有時 `own` 仍在、內容是 null；讀法：`resets_at` 已過的視窗不是現值；`read_at_ms` 僅為 session gate 回傳時間，否則 null；`own` 恆存在，不含別名、org 或 email）。不以 100% 推測任何值，合併時沒有 `org_id` 的讀數仍不併入已知 org 的帳本。
+
 請求：`collect` 插入**新的** `requests` 列時，把轉錄檔的 session id 寫進 `requests.session`（檔名 stem；`<session>/subagents/` 底下的子代理轉錄算父 session）。stem 必須是 1–64 個 `[A-Za-z0-9_-]`（與 pins／statusline 同一條 `usable_session`）；不合規格的（含點號、空白、超過 64 字）存 NULL，該列仍照常計入 buckets／summary／每小時匯出。同一個 root 每次收集只讀一次 pins。帳號的優先順序是：該 session 的釘選別名，沒有才取 `timeline.alias_at(該列的 seen_ms)`，再沒有才用 `root_alias`。已經在庫裡的列不改帳號、也不改 session（本功能上線前入庫的列 `session` 仍是 NULL，不回填）；同一列後來增加的 token 仍加進原來的 bucket。`buckets` 的帳號跟該列相同。每小時匯出讀 `requests.account`；每 session 匯出讀 `requests.session`（NULL 的列不進匯出）。
 
 已知限制：換帳號要到下一次 statusline 渲染或 collect 才被看見；這段空檔裡的請求歸給前一個別名。時間軸出現之前就收集的轉錄檔，仍用舊規則（歸給收集當下的帳號）。釘選在 SessionStart（`memory context --hook`）或該 lane 的 statusline 寫過 pin 之後，之後的**新**列才歸到覆寫別名。
