@@ -17,14 +17,16 @@ pub struct LanePin {
     pub config_dir: PathBuf,
     pub override_alias: Option<String>,
     pub conflict: bool,
+    pub verified: bool,
 }
 
 impl LanePin {
     pub fn with_registration(mut self, decision: super::seat_pool::Decision) -> LanePin {
         use super::seat_pool::Decision;
         match decision {
-            Decision::Adopt(a) => {
-                self.override_alias = Some(a);
+            Decision::Adopt { alias, verified } => {
+                self.override_alias = Some(alias);
+                self.verified = verified;
             }
             Decision::Conflict => {
                 self.override_alias = None;
@@ -57,6 +59,7 @@ pub fn lane_pin(
         config_dir: claude_config_dir(env_config_dir, home),
         override_alias: override_from(alias_raw),
         conflict: false,
+        verified: false,
     })
 }
 
@@ -156,10 +159,15 @@ mod tests {
             config_dir: PathBuf::from("/x"),
             override_alias: alias.map(str::to_string),
             conflict: false,
+            verified: false,
         };
-        let adopted = base(None).with_registration(Decision::Adopt("acct-11111111".into()));
+        let adopted = base(None).with_registration(Decision::Adopt {
+            alias: "acct-11111111".into(),
+            verified: true,
+        });
         assert_eq!(adopted.override_alias.as_deref(), Some("acct-11111111"));
         assert!(!adopted.conflict);
+        assert!(adopted.verified);
         let conflicted = base(Some("acct-11111111")).with_registration(Decision::Conflict);
         assert_eq!(conflicted.override_alias, None);
         assert!(conflicted.conflict);
