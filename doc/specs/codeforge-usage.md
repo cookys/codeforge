@@ -226,7 +226,7 @@ statusline 每次渲染，以及 `usage collect` 對每個解析出登入的 Cla
 2. `mismatch`：起席紀錄有 pool，而且和註冊的 pool 不同（換成正式名之後）；或任一邊的舊名指到兩個正式名。
 3. `no_table`：讀不到對照表。
 4. `pool_not_in_table`：表裡沒有任何一列把註冊的 pool 對到 `acct-[0-9a-f]{8}`。
-5. `mismatch`：這個 pool 的任一編號在表裡也列在別的 pool；或環境別名 `CODEFORGE_ACCOUNT_ALIAS` 有值但不是這個 pool 的編號之一（格式不對也算），或註冊的 `quota_alias` 不是其中之一。
+5. `mismatch`：這個 pool 的任一編號在表裡也列在別的 pool；或環境別名 `CODEFORGE_ACCOUNT_ALIAS` 有值但不是這個 pool 的編號之一（格式不對也算；只有一個 `-` 是起席工具的空欄，當作沒填），或註冊的 `quota_alias` 不是其中之一。
 6. `ok`。同一個 pool 可以對到兩個以上編號，不算矛盾。
 
 session 檢視 `quota`（schema 仍是 `codeforge.session-view/1`，只加欄位；每次都寫，沒值是 `null`，不寫 0、不省略）：

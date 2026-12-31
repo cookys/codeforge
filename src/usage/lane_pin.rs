@@ -88,9 +88,13 @@ pub fn lane_pin_from_env() -> Option<LanePin> {
         seat.as_deref(),
         Some(&table),
     );
-    // the raw value: an alias not in accepted form is a mismatch, not a missing one
+    // the raw value: an alias not in accepted form is a mismatch, not a missing one. A lone "-"
+    // is the launcher's empty table column: no account claimed.
     let check = super::seat_pool::check_from_disk(
-        alias.as_deref().map(str::trim).filter(|a| !a.is_empty()),
+        alias
+            .as_deref()
+            .map(str::trim)
+            .filter(|a| !a.is_empty() && *a != "-"),
         &home,
         seat.as_deref(),
         Some(&table),
