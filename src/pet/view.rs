@@ -124,6 +124,10 @@ pub fn build_session_view(
     quota_account: &str,
     stdin_reading: (Option<f64>, Option<i64>, Option<f64>, Option<i64>),
     api_ms: Option<i64>,
+    lane: &str,
+    seat: Option<&str>,
+    registered_pool: Option<&str>,
+    pool_check: Option<&str>,
     written_at: &str,
 ) -> Value {
     let own_window = |pct: Option<f64>, at: Option<i64>| -> Value {
@@ -152,6 +156,10 @@ pub fn build_session_view(
         // `api_ms` is the process's cumulative API time, kept to tell the next run's response
         // from a re-send. No alias, org or email inside `own`.
         "quota": {
+            "lane": lane,
+            "seat": seat,
+            "registered_pool": registered_pool,
+            "pool_check": pool_check,
             "skip_reason": quota_skip,
             "duplicates": quota_duplicates,
             "warn": quota_warn,
@@ -214,6 +222,10 @@ pub fn write_session_view(
     quota_account: &str,
     stdin_reading: (Option<f64>, Option<i64>, Option<f64>, Option<i64>),
     api_ms: Option<i64>,
+    lane: &str,
+    seat: Option<&str>,
+    registered_pool: Option<&str>,
+    pool_check: Option<&str>,
 ) {
     let (base, _source) = crate::live::resolve_live_base();
     let now = chrono::Utc::now();
@@ -228,6 +240,10 @@ pub fn write_session_view(
         quota_account,
         stdin_reading,
         api_ms,
+        lane,
+        seat,
+        registered_pool,
+        pool_check,
         &now.to_rfc3339(),
     );
     let name = format!("{}.json", crate::live::sanitize_session_id(raw_sid));
@@ -262,6 +278,10 @@ mod tests {
             "unknown",
             (Some(0.04), Some(1799272800), None, None),
             None,
+            "login",
+            None,
+            None,
+            None,
             "2026-10-31T00:00:00Z",
         );
         assert_eq!(v["schema"], SESSION_SCHEMA);
@@ -271,6 +291,10 @@ mod tests {
         assert_eq!(v["memory"]["active"], 12);
         assert_eq!(v["brain"]["light"], "ok");
         assert_eq!(v["quota"]["skip_reason"], "no_rate_limits");
+        assert_eq!(v["quota"]["lane"], "login");
+        assert!(v["quota"]["seat"].is_null());
+        assert!(v["quota"]["registered_pool"].is_null());
+        assert!(v["quota"]["pool_check"].is_null());
         assert_eq!(v["quota"]["duplicates"][0], "acct-a>acct-b");
         assert_eq!(v["quota"]["warn"], "alias_overridden_by_login");
         assert_eq!(v["quota"]["account"], "unknown");
@@ -289,6 +313,10 @@ mod tests {
             "acct-11111111",
             (None, None, None, None),
             Some(123),
+            "login",
+            None,
+            None,
+            None,
             "2026-10-31T00:00:00Z",
         );
         assert!(w["quota"]["skip_reason"].is_null());
@@ -312,6 +340,10 @@ mod tests {
             "unknown",
             (None, None, Some(0.5), Some(2000)),
             None,
+            "login",
+            None,
+            None,
+            None,
             "t",
         );
         assert!(v["quota"]["own"]["five_hour"].is_null());
@@ -331,6 +363,10 @@ mod tests {
             None,
             "unknown",
             (None, None, None, None),
+            None,
+            "login",
+            None,
+            None,
             None,
             "2026-10-31T00:00:00Z",
         );

@@ -22,9 +22,50 @@ pub struct Registration {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Decision {
-    Adopt { alias: String, verified: bool },
+    Adopt { alias: String },
     Conflict,
     Unregistered,
+}
+
+/// Whether a token lane's pool is confirmed against its registration and the
+/// pool/alias table. First matching rule wins (see [`check_pool`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PoolCheck {
+    Unregistered,
+    Mismatch,
+    NoTable,
+    PoolNotInTable,
+    Ok,
+}
+
+impl PoolCheck {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PoolCheck::Unregistered => "unregistered",
+            PoolCheck::Mismatch => "mismatch",
+            PoolCheck::NoTable => "no_table",
+            PoolCheck::PoolNotInTable => "pool_not_in_table",
+            PoolCheck::Ok => "ok",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PoolCheckResult {
+    pub check: PoolCheck,
+    /// The `pool` string of the seat registration, whatever its kind/decl; `None` when there is no registration.
+    pub registered_pool: Option<String>,
+    /// The `acct-[0-9a-f]{8}` aliases the table maps the registered pool to (empty unless the table was read).
+    pub aliases: Vec<String>,
+}
+
+/// Where the pool/alias table lives: `env_value` when set and non-empty, else
+/// `$HOME/.config/hangar/seat-pool-alias.tsv`. Pure: callers pass the env value in.
+pub fn pool_alias_table_path(env_value: Option<&str>, home: &Path) -> std::path::PathBuf {
+    match env_value {
+        Some(v) if !v.is_empty() => std::path::PathBuf::from(v),
+        _ => home.join(".config/hangar/seat-pool-alias.tsv"),
+    }
 }
 
 fn valid_seat(seat: &str) -> bool {
@@ -204,35 +245,8 @@ pub fn decide(
         {
             return Decision::Conflict;
         }
-        let verified = {
-            let has_reg_pool = reg.is_some_and(|r| {
-                r.kind.as_deref() == Some("token")
-                    && r.decl.as_deref() == Some("ok")
-                    && r.pool.is_some()
-            });
-            has_reg_pool || launch_pool.is_some()
-        } && {
-            // A table that lists a pool but never maps it to this alias does not verify it.
-            let mut pools: Vec<&str> = Vec::new();
-            if let Some(p) = reg.and_then(|r| r.pool.as_deref()) {
-                pools.push(p);
-            }
-            if let Some(p) = launch_pool {
-                if !pools.contains(&p) {
-                    pools.push(p);
-                }
-            }
-            pools.iter().all(|p| match table {
-                Some(t) => {
-                    let mapped = table_aliases_for_pool(t, p);
-                    mapped.is_empty() || mapped.iter().any(|a| a == alias)
-                }
-                None => true,
-            })
-        };
         return Decision::Adopt {
             alias: alias.to_string(),
-            verified,
         };
     }
     // Rule A
@@ -268,10 +282,92 @@ pub fn decide(
             return Decision::Conflict;
         }
     }
-    Decision::Adopt {
-        alias,
-        verified: true,
+    Decision::Adopt { alias }
+}
+
+/// Confirm a token lane's pool against its registration, launch record and the
+/// pool/alias table. First matching rule wins:
+/// 1. no registration with kind=token, decl=ok and a pool -> `unregistered`
+/// 2. launch record pool differs from the registered pool -> `mismatch`
+/// 3. table cannot be read -> `no_table`
+/// 4. table maps the registered pool to no `acct-[0-9a-f]{8}` alias -> `pool_not_in_table`
+/// 5. env alias (accepted form) or registration `quota_alias` is not one of the pool's aliases -> `mismatch`
+/// 6. otherwise -> `ok`. A pool may map to two or more aliases.
+///
+/// `env_alias` must already be in accepted form (see `alias::override_from`).
+pub fn check_pool(
+    env_alias: Option<&str>,
+    reg: Option<&Registration>,
+    launch_pool: Option<&str>,
+    table: Option<&str>,
+) -> PoolCheckResult {
+    let registered_pool = reg.and_then(|r| r.pool.clone());
+    let finish = |check: PoolCheck, aliases: Vec<String>| PoolCheckResult {
+        check,
+        registered_pool: registered_pool.clone(),
+        aliases,
+    };
+    let Some(reg) = reg else {
+        return finish(PoolCheck::Unregistered, Vec::new());
+    };
+    let Some(pool) = reg.pool.as_deref() else {
+        return finish(PoolCheck::Unregistered, Vec::new());
+    };
+    if reg.kind.as_deref() != Some("token") || reg.decl.as_deref() != Some("ok") {
+        return finish(PoolCheck::Unregistered, Vec::new());
     }
+    if let Some(l) = launch_pool {
+        if l != pool {
+            return finish(PoolCheck::Mismatch, Vec::new());
+        }
+    }
+    let Some(table) = table else {
+        return finish(PoolCheck::NoTable, Vec::new());
+    };
+    let aliases: Vec<String> = table_aliases_for_pool(table, pool)
+        .into_iter()
+        .filter(|a| is_acct_alias(a))
+        .collect();
+    if aliases.is_empty() {
+        return finish(PoolCheck::PoolNotInTable, Vec::new());
+    }
+    if env_alias.is_some_and(|a| !aliases.iter().any(|x| x == a)) {
+        return finish(PoolCheck::Mismatch, aliases);
+    }
+    if reg
+        .quota_alias
+        .as_deref()
+        .is_some_and(|qa| !aliases.iter().any(|x| x == qa))
+    {
+        return finish(PoolCheck::Mismatch, aliases);
+    }
+    finish(PoolCheck::Ok, aliases)
+}
+
+fn read_table(table_path: Option<&Path>) -> Option<String> {
+    // the table may be a symlink (the label lookup follows it too); records may not
+    table_path
+        .and_then(|p| std::fs::canonicalize(p).ok())
+        .and_then(|p| read_capped(&p, TABLE_CAP))
+        .and_then(|b| String::from_utf8(b).ok())
+}
+
+pub fn check_from_disk(
+    env_alias: Option<&str>,
+    home: &Path,
+    seat: Option<&str>,
+    table_path: Option<&Path>,
+) -> PoolCheckResult {
+    let (reg, launch) = match seat {
+        Some(s) if valid_seat(s) => (load_registration(home, s), load_launch_pool(home, s)),
+        _ => (None, None),
+    };
+    check_pool(
+        env_alias,
+        reg.as_ref(),
+        launch.as_deref(),
+        read_table(table_path).as_deref(),
+    )
 }
 
 pub fn decide_from_disk(
@@ -285,15 +381,11 @@ pub fn decide_from_disk(
         _ => (None, None),
     };
     // the table may be a symlink (the label lookup follows it too); records may not
-    let table_text: Option<String> = table_path
-        .and_then(|p| std::fs::canonicalize(p).ok())
-        .and_then(|p| read_capped(&p, TABLE_CAP))
-        .and_then(|b| String::from_utf8(b).ok());
     decide(
         env_alias,
         reg.as_ref(),
         launch.as_deref(),
-        table_text.as_deref(),
+        read_table(table_path).as_deref(),
     )
 }
 
@@ -338,7 +430,6 @@ mod tests {
             ),
             Decision::Adopt {
                 alias: "acct-11111111".into(),
-                verified: true
             }
         );
         assert_eq!(
@@ -350,7 +441,6 @@ mod tests {
             ),
             Decision::Adopt {
                 alias: "acct-11111111".into(),
-                verified: true
             }
         );
     }
@@ -438,7 +528,6 @@ mod tests {
             ),
             Decision::Adopt {
                 alias: "acct-11111111".into(),
-                verified: true
             }
         );
         assert_eq!(
@@ -465,14 +554,12 @@ mod tests {
             decide(Some("acct-11111111"), None, None, None),
             Decision::Adopt {
                 alias: "acct-11111111".into(),
-                verified: false
             }
         );
         assert_eq!(
             decide(Some("acct-11111111"), None, None, Some(TABLE)),
             Decision::Adopt {
                 alias: "acct-11111111".into(),
-                verified: false
             }
         );
     }
@@ -495,7 +582,6 @@ mod tests {
             decide_from_disk(None, home.path(), Some("s1"), Some(&t)),
             Decision::Adopt {
                 alias: "acct-11111111".into(),
-                verified: true
             }
         );
         // newer plain wins
@@ -513,7 +599,6 @@ mod tests {
             decide_from_disk(None, home.path(), Some("s1"), Some(&t)),
             Decision::Adopt {
                 alias: "acct-22222222".into(),
-                verified: true
             }
         );
         // tie -> courier
@@ -526,7 +611,6 @@ mod tests {
             decide_from_disk(None, home.path(), Some("s1"), Some(&t)),
             Decision::Adopt {
                 alias: "acct-11111111".into(),
-                verified: true
             }
         );
     }
@@ -575,5 +659,64 @@ mod tests {
             decide_from_disk(None, home.path(), Some("s1"), None),
             Decision::Conflict
         );
+    }
+    #[test]
+    fn check_pool_first_match_wins() {
+        let ok = reg(Some("pool-a"), Some("token"), Some("ok"), None);
+        assert_eq!(
+            check_pool(None, Some(&ok), None, Some(TABLE)).check,
+            PoolCheck::Ok
+        );
+        assert_eq!(
+            check_pool(None, None, None, Some(TABLE)).check,
+            PoolCheck::Unregistered
+        );
+        // launch mismatch beats a missing table
+        assert_eq!(
+            check_pool(None, Some(&ok), Some("pool-b"), None).check,
+            PoolCheck::Mismatch
+        );
+        assert_eq!(
+            check_pool(None, Some(&ok), None, None).check,
+            PoolCheck::NoTable
+        );
+        let other = reg(Some("pool-x"), Some("token"), Some("ok"), None);
+        assert_eq!(
+            check_pool(None, Some(&other), None, Some(TABLE)).check,
+            PoolCheck::PoolNotInTable
+        );
+        assert_eq!(
+            check_pool(Some("acct-22222222"), Some(&ok), None, Some(TABLE)).check,
+            PoolCheck::Mismatch
+        );
+        let qa_bad = reg(
+            Some("pool-a"),
+            Some("token"),
+            Some("ok"),
+            Some("acct-22222222"),
+        );
+        assert_eq!(
+            check_pool(None, Some(&qa_bad), None, Some(TABLE)).check,
+            PoolCheck::Mismatch
+        );
+        let r = check_pool(None, Some(&ok), None, Some(TABLE));
+        assert_eq!(r.registered_pool.as_deref(), Some("pool-a"));
+        assert_eq!(r.aliases, vec!["acct-11111111".to_string()]);
+        // a registration of another kind still reports its pool, but is unregistered
+        let login = reg(Some("pool-a"), Some("login"), Some("ok"), None);
+        let r = check_pool(None, Some(&login), None, Some(TABLE));
+        assert_eq!(r.check, PoolCheck::Unregistered);
+        assert_eq!(r.registered_pool.as_deref(), Some("pool-a"));
+    }
+    #[test]
+    fn table_path_env_set_empty_and_unset() {
+        let home = Path::new("/home/t");
+        assert_eq!(
+            pool_alias_table_path(Some("/tmp/t.tsv"), home),
+            Path::new("/tmp/t.tsv")
+        );
+        let def = home.join(".config/hangar/seat-pool-alias.tsv");
+        assert_eq!(pool_alias_table_path(Some(""), home), def);
+        assert_eq!(pool_alias_table_path(None, home), def);
     }
 }

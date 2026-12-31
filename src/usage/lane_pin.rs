@@ -16,24 +16,27 @@ use std::path::{Path, PathBuf};
 pub struct LanePin {
     pub config_dir: PathBuf,
     pub override_alias: Option<String>,
-    pub conflict: bool,
-    pub verified: bool,
+    /// The pool confirmation for this lane (`None` until `with_registration` runs).
+    pub check: Option<super::seat_pool::PoolCheckResult>,
 }
 
 impl LanePin {
-    pub fn with_registration(mut self, decision: super::seat_pool::Decision) -> LanePin {
+    pub fn with_registration(
+        mut self,
+        decision: super::seat_pool::Decision,
+        check: super::seat_pool::PoolCheckResult,
+    ) -> LanePin {
         use super::seat_pool::Decision;
         match decision {
-            Decision::Adopt { alias, verified } => {
+            Decision::Adopt { alias } => {
                 self.override_alias = Some(alias);
-                self.verified = verified;
             }
             Decision::Conflict => {
                 self.override_alias = None;
-                self.conflict = true;
             }
             Decision::Unregistered => {}
         }
+        self.check = Some(check);
         self
     }
 }
@@ -58,8 +61,7 @@ pub fn lane_pin(
     Some(LanePin {
         config_dir: claude_config_dir(env_config_dir, home),
         override_alias: override_from(alias_raw),
-        conflict: false,
-        verified: false,
+        check: None,
     })
 }
 
@@ -76,14 +78,23 @@ pub fn lane_pin_from_env() -> Option<LanePin> {
         own || crate::cli::proc_start::claude_env_present(TOKEN_ENV).unwrap_or(false);
     let lane = lane_pin(alias.as_deref(), token_present, cfg.as_deref(), &home)?;
     let seat = std::env::var("FLEET_SEAT").ok();
-    let table = std::env::var("CODEFORGE_POOL_ALIAS_FILE").ok();
+    let table = super::seat_pool::pool_alias_table_path(
+        std::env::var("CODEFORGE_POOL_ALIAS_FILE").ok().as_deref(),
+        &home,
+    );
     let decision = super::seat_pool::decide_from_disk(
         lane.override_alias.as_deref(),
         &home,
         seat.as_deref(),
-        table.as_deref().map(PathBuf::from).as_deref(),
+        Some(&table),
     );
-    Some(lane.with_registration(decision))
+    let check = super::seat_pool::check_from_disk(
+        lane.override_alias.as_deref(),
+        &home,
+        seat.as_deref(),
+        Some(&table),
+    );
+    Some(lane.with_registration(decision, check))
 }
 
 /// Pin `raw_session_id` for a token lane, same write as the statusline's pinned path:
@@ -155,25 +166,30 @@ mod tests {
     #[test]
     fn with_registration_adopt_conflict_unregistered() {
         use super::super::seat_pool::Decision;
+        let check = super::super::seat_pool::PoolCheckResult {
+            check: super::super::seat_pool::PoolCheck::Ok,
+            registered_pool: Some("pool-a".into()),
+            aliases: vec!["acct-11111111".into()],
+        };
         let base = |alias: Option<&str>| LanePin {
             config_dir: PathBuf::from("/x"),
             override_alias: alias.map(str::to_string),
-            conflict: false,
-            verified: false,
+            check: None,
         };
-        let adopted = base(None).with_registration(Decision::Adopt {
-            alias: "acct-11111111".into(),
-            verified: true,
-        });
+        let adopted = base(None).with_registration(
+            Decision::Adopt {
+                alias: "acct-11111111".into(),
+            },
+            check.clone(),
+        );
         assert_eq!(adopted.override_alias.as_deref(), Some("acct-11111111"));
-        assert!(!adopted.conflict);
-        assert!(adopted.verified);
-        let conflicted = base(Some("acct-11111111")).with_registration(Decision::Conflict);
+        assert_eq!(adopted.check, Some(check.clone()));
+        let conflicted =
+            base(Some("acct-11111111")).with_registration(Decision::Conflict, check.clone());
         assert_eq!(conflicted.override_alias, None);
-        assert!(conflicted.conflict);
-        let unchanged = base(Some("acct-11111111")).with_registration(Decision::Unregistered);
+        let unchanged =
+            base(Some("acct-11111111")).with_registration(Decision::Unregistered, check);
         assert_eq!(unchanged.override_alias.as_deref(), Some("acct-11111111"));
-        assert!(!unchanged.conflict);
     }
 
     #[test]
@@ -191,7 +207,15 @@ mod tests {
             super::super::seat_pool::decide_from_disk(None, home.path(), Some("s1"), Some(&table));
         let lane = lane_pin(None, true, Some(cfg.to_str().unwrap()), home.path())
             .unwrap()
-            .with_registration(decision);
+            .with_registration(
+                decision,
+                super::super::seat_pool::check_from_disk(
+                    None,
+                    home.path(),
+                    Some("s1"),
+                    Some(&table),
+                ),
+            );
         assert_eq!(lane.override_alias.as_deref(), Some("acct-11111111"));
         let (base, live) = live_with_usage();
         pin_from_session_start(Some(&lane), &live, r#"{"session_id":"sess-adopt"}"#, 42);
@@ -228,8 +252,11 @@ mod tests {
             super::super::seat_pool::decide_from_disk(None, home.path(), Some("s1"), None);
         let lane = lane_pin(None, true, Some(cfg.to_str().unwrap()), home.path())
             .unwrap()
-            .with_registration(decision);
-        assert!(lane.conflict && lane.override_alias.is_none());
+            .with_registration(
+                decision,
+                super::super::seat_pool::check_from_disk(None, home.path(), Some("s1"), None),
+            );
+        assert!(lane.override_alias.is_none());
         let (base, live) = live_with_usage();
         pin_from_session_start(Some(&lane), &live, r#"{"session_id":"sess-conf"}"#, 43);
         let root = path_hash8(&lane.config_dir);

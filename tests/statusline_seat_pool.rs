@@ -512,6 +512,17 @@ fn an_ok_lane_writes_no_account_file_and_records_itself() {
     s.statusline(true, &reading("ok", Some((5, f)), Some((7, d))));
     assert!(s.view("ok")["own"]["read_at_ms"].is_i64());
     assert!(s.quota_bytes().is_empty());
+    // a token seat leaves the login timeline and the session gate alone
+    for e in std::fs::read_dir(s.path("live/codeforge/usage"))
+        .unwrap()
+        .flatten()
+    {
+        let name = e.file_name().to_string_lossy().into_owned();
+        assert!(
+            !name.starts_with("logins-") && !name.starts_with("sessions-"),
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -831,7 +842,6 @@ fn two_sessions_disagreeing_within_ten_minutes_never_overwrite_by_resending() {
     for other_at in [soon(1800), soon(4 * 3600)] {
         let s = Sandbox::new();
         let alias = s.seat_login();
-        let alias = s.seat_login();
         s.login(reading("a", Some((40, soon(3600))), None));
         let before = s.book_of(&alias);
         let line = s.login(reading("b", Some((5, other_at)), None));
@@ -1125,4 +1135,15 @@ fn with_no_table_at_either_place_the_check_says_no_table() {
     );
     assert_checked(&s, "n", "no_table", "pool-a");
     assert_eq!(s.pinned("n"), "unattributed");
+}
+
+#[test]
+fn an_ok_lane_draws_no_ended_window() {
+    let s = Sandbox::new();
+    let line = s.statusline(true, &reading("old", Some((55, soon(-60))), None));
+    assert!(line.contains("pool-a"), "{line:?}");
+    assert!(
+        line.contains("讀數已過期") && !line.contains("55%"),
+        "{line:?}"
+    );
 }

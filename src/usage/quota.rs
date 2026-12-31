@@ -601,18 +601,6 @@ fn wider_than_0600(_path: &Path) -> bool {
 pub fn merge_snapshot_with_warn(
     dir: &Path,
     snap: &Snapshot,
-    warn: Option<&mut dyn FnMut(&str)>,
-) -> std::io::Result<(Snapshot, bool)> {
-    merge_snapshot_verified(dir, snap, false, warn)
-}
-
-/// [`merge_snapshot_with_warn`] with a verified writer: when `verified` and the file
-/// knows an `org_id` that `snap` does not carry, the merge is not refused; the file's
-/// `org`, `org_id`, `email`, `root` and `identity_tier` are preserved.
-pub fn merge_snapshot_verified(
-    dir: &Path,
-    snap: &Snapshot,
-    verified: bool,
     mut warn: Option<&mut dyn FnMut(&str)>,
 ) -> std::io::Result<(Snapshot, bool)> {
     if !valid_alias(&snap.alias) {
@@ -621,6 +609,16 @@ pub fn merge_snapshot_verified(
     let file = format!("{}.json", snap.alias);
     let path = dir.join(&file);
     let old = read_bounded(&path);
+    // Another identity's book is never written, whatever the reading says (newer, early reset,
+    // ended window). A machine token, not display text: the caller owns the wording.
+    let other_org =
+        |old: &&Snapshot| matches!((&old.org_id, &snap.org_id), (Some(a), Some(b)) if a != b);
+    if let Some(old) = old.as_ref().filter(other_org) {
+        if let Some(w) = warn.as_mut() {
+            w("org_mismatch");
+        }
+        return Ok((old.clone(), false));
+    }
     let merged = match &old {
         None => {
             let mut fresh = snap.clone();
@@ -633,7 +631,7 @@ pub fn merge_snapshot_verified(
             // numbers leaked into a different org's file and read high (PM 01M8H0K7F, two books under
             // one acct-61468014). Derived aliases already split known orgs, so only a no-org writer
             // can reach a known-org file. Refuse the merge; the pin must resolve its own org_id.
-            if !verified && snap.org_id.is_none() && old.org_id.is_some() {
+            if snap.org_id.is_none() && old.org_id.is_some() {
                 if let Some(w) = warn.as_mut() {
                     // a machine token, not display text: the caller owns the wording (B97)
                     w("no_org_id");
@@ -646,35 +644,14 @@ pub fn merge_snapshot_verified(
             // the merge (older or lower readings) keeps the old time, so a stale value still ages out
             let took = |m: &Option<Window>, n: &Option<Window>| n.is_some() && m == n;
             let taken = took(&five_hour, &snap.five_hour) || took(&seven_day, &snap.seven_day);
-            let preserve_identity = verified && old.org_id.is_some() && snap.org_id.is_none();
             Snapshot {
                 alias: snap.alias.clone(),
-                org: if preserve_identity {
-                    old.org.clone()
-                } else {
-                    snap.org.clone().or_else(|| old.org.clone())
-                },
-                org_id: if preserve_identity {
-                    old.org_id.clone()
-                } else {
-                    snap.org_id.clone().or_else(|| old.org_id.clone())
-                },
-                email: if preserve_identity {
-                    old.email.clone()
-                } else {
-                    snap.email.clone().or_else(|| old.email.clone())
-                },
-                root: if preserve_identity {
-                    old.root.clone()
-                } else {
-                    snap.root.clone().or_else(|| old.root.clone())
-                },
+                org: snap.org.clone().or_else(|| old.org.clone()),
+                org_id: snap.org_id.clone().or_else(|| old.org_id.clone()),
+                email: snap.email.clone().or_else(|| old.email.clone()),
+                root: snap.root.clone().or_else(|| old.root.clone()),
                 auth_state: snap.auth_state.or(old.auth_state),
-                identity_tier: if preserve_identity {
-                    old.identity_tier
-                } else {
-                    snap.identity_tier.or(old.identity_tier)
-                },
+                identity_tier: snap.identity_tier.or(old.identity_tier),
                 // an observation taken this turn wins; a writer that does not observe keeps the
                 // file's older observation rather than inventing one
                 observed_at_ms: snap.observed_at_ms.or(old.observed_at_ms),
@@ -723,11 +700,17 @@ pub fn merge_snapshot_verified(
 /// written within MAX_AGE_MS, with a running window; most constrained first.
 /// Reads at most MAX_FILES `*.json` entries (by name order); bad ones are skipped.
 pub fn read_others(dir: &Path, own_alias: &str, now_ms: i64) -> Vec<Snapshot> {
+    read_others_excluding(dir, &[own_alias], now_ms)
+}
+
+/// [`read_others`] excluding every alias in `own_aliases` (a confirmed pool may
+/// map to several aliases, all of which are this lane's own).
+pub fn read_others_excluding(dir: &Path, own_aliases: &[&str], now_ms: i64) -> Vec<Snapshot> {
     let now_s = now_ms.div_euclid(1000);
     let mut out: Vec<Snapshot> = collapse_duplicates(read_all(dir))
         .0
         .into_iter()
-        .filter(|s| s.alias != own_alias)
+        .filter(|s| !own_aliases.contains(&s.alias.as_str()))
         .filter(|s| {
             now_ms
                 .checked_sub(s.written_at_ms)
@@ -1173,7 +1156,7 @@ mod tests {
     }
 
     #[test]
-    fn verified_merge_preserves_old_identity_when_snap_has_no_org_id() {
+    fn a_login_merge_needs_the_books_org_id() {
         let dir = tempfile::tempdir().unwrap();
         let mut old = snap("acct-a", NOW_MS - 1000, Some((0.4, NOW_S + 3600)), None);
         old.org = Some("Org".into());
@@ -1184,19 +1167,34 @@ mod tests {
         merge_snapshot(dir.path(), &old).unwrap();
         let mut new = snap("acct-a", NOW_MS, Some((0.6, NOW_S + 3600)), None);
         new.org = Some("Other".into());
+        new.org_id = Some("org-1".into());
         new.email = Some("b@example.com".into());
         new.root = Some("deadbeef".into());
         new.identity_tier = Some(crate::usage::alias::IdentityTier::None);
-        let (merged, wrote) = merge_snapshot_verified(dir.path(), &new, true, None).unwrap();
+        let (merged, wrote) = merge_snapshot(dir.path(), &new).unwrap();
         assert!(wrote);
         assert_eq!(merged.org_id.as_deref(), Some("org-1"));
-        assert_eq!(merged.org.as_deref(), Some("Org"));
-        assert_eq!(merged.email.as_deref(), Some("a@example.com"));
-        assert_eq!(merged.root.as_deref(), Some("1a2b3c4d"));
-        assert_eq!(merged.identity_tier, old.identity_tier);
+        assert_eq!(merged.org.as_deref(), Some("Other"));
+        assert_eq!(merged.email.as_deref(), Some("b@example.com"));
+        assert_eq!(merged.root.as_deref(), Some("deadbeef"));
+        assert_eq!(
+            merged.identity_tier,
+            Some(crate::usage::alias::IdentityTier::None)
+        );
         assert_eq!(merged.five_hour.as_ref().unwrap().pct, 0.6);
-        // unverified still refuses
-        let (kept, wrote) = merge_snapshot(dir.path(), &new).unwrap();
+        // another org is refused, however new the reading and however far the reset moved
+        let mut other = snap("acct-a", NOW_MS + 1, Some((0.9, NOW_S + 7200)), None);
+        other.org_id = Some("org-2".into());
+        let mut said = String::new();
+        let (kept, wrote) =
+            merge_snapshot_with_warn(dir.path(), &other, Some(&mut |t| said.push_str(t))).unwrap();
+        assert!(!wrote);
+        assert_eq!(said, "org_mismatch");
+        assert_eq!(kept.five_hour.as_ref().unwrap().pct, 0.6);
+        // a writer without an org_id is still refused against a known-org book
+        let mut no_org = snap("acct-a", NOW_MS, Some((0.7, NOW_S + 3600)), None);
+        no_org.org_id = None;
+        let (kept, wrote) = merge_snapshot(dir.path(), &no_org).unwrap();
         assert!(!wrote);
         assert_eq!(kept.five_hour.as_ref().unwrap().pct, 0.6);
     }
@@ -1291,14 +1289,14 @@ mod tests {
         assert_eq!(m.org_id.as_deref(), Some("org-1"));
         assert_eq!(m.email.as_deref(), Some("me@example.com"));
         assert_eq!(read_all(dir.path())[0].org_id.as_deref(), Some("org-1"));
-        // a new value overrides the old one
+        // a new value of the same org overrides the old one
         let mut newer = snap("acct-a", NOW_MS + 120_000, Some((0.6, NOW_S + 60)), None);
         newer.org = Some("Beta".into());
-        newer.org_id = Some("org-2".into());
+        newer.org_id = Some("org-1".into());
         newer.email = Some("new@example.com".into());
         let (m, _) = merge_snapshot(dir.path(), &newer).unwrap();
         assert_eq!(m.org.as_deref(), Some("Beta"));
-        assert_eq!(m.org_id.as_deref(), Some("org-2"));
+        assert_eq!(m.org_id.as_deref(), Some("org-1"));
         assert_eq!(m.email.as_deref(), Some("new@example.com"));
     }
 
