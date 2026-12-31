@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - statusline:登入身分(`org_id`)和帳號檔不同時一律不蓋檔,畫面寫「讀數矛盾」。
 - statusline:`CODEFORGE_POOL_ALIAS_FILE` 沒設時改讀 `~/.config/hangar/seat-pool-alias.tsv`。
 - statusline:對照表支援別名列(`<舊名><TAB>=<TAB><正式名>`),池改名後舊名不再判矛盾。
+- statusline:登入席換帳號並重開後接續同一個 session,不再因為舊帳號檔的重置時間相同就略過讀數(要確定行程是登入之後才啟動)。
 - usage:同一個百分比、但有新的模型回應時,用量檔的 seen_at_ms 也會更新(讀 stdin 的累計 API 時間);閒置重畫不動它。
 
 ## [0.0.12] - 2026-12-24
