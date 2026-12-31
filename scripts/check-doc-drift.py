@@ -23,7 +23,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # User-facing doc corpus (where command/concept claims must live).
 # CLAUDE.md is split into root + subdirectory files (entry-doc split, 2026-11-04); all count.
 DOC_CORPUS = ["README.md", "doc/concepts.md", "doc/getting-started.md", "CLAUDE.md",
-              "src/CLAUDE.md", "src/cli/CLAUDE.md", "src/mnemos/CLAUDE.md", "doc/CLAUDE.md"]
+              "src/CLAUDE.md", "src/cli/CLAUDE.md", "src/mnemos/CLAUDE.md", "doc/CLAUDE.md",
+              "doc/agent/working-rules.md", "doc/agent/project-guide.md"]
 
 
 def _read(rel):
