@@ -203,6 +203,10 @@ statusline 每次渲染，以及 `usage collect` 對每個解析出登入的 Cla
 
 權杖行程怎麼認（fleet 01MB2TY1）：Claude Code 不把 `CLAUDE_CODE_OAUTH_TOKEN` 傳給它開的 statusline 和 hook，子行程自己看不到。所以自己的環境沒有時，往上找開它的 Claude Code 主程式（Linux `/proc`），只看那個環境有沒有非空的值，不輸出、不保存。中間只能隔 shell、包裝程式和 node；隔著別的程式或讀不到就當登入型。
 
+讀數待查時畫什麼（PM 01MB4T9WK30N）：行程帶來的讀數無法確認屬於登入檔的帳號時（常見於行程開著就重新登入），
+不寫進任何額度檔，但自己的狀態列照畫這個行程收到的 5 小時、7 日數字和重置時間，帳號名寫「池名待確認」，不寫登入檔的名字，
+也不拿登入檔那個帳號的窗來補。已過重置時間的窗不畫；一個窗都不剩才寫「讀數待查」。Claude 這次沒傳 5 小時就寫「5h 未提供」。
+
 登入型行程（沒有 `CLAUDE_CODE_OAUTH_TOKEN`）不採用 `CODEFORGE_ACCOUNT_ALIAS`（fleet 01MAPKT87E）：實際登入的帳號才是身分，覆寫只在有權杖時成立。別名與登入推出的別名不符時以登入為準，session 檢視 `quota.warn` 寫 `alias_overridden_by_login`（不含 email）。`codeforge.quota/1` 檔一律有 `org_id` 鍵：已知寫值，覆寫路徑不知道就寫 `null`（讀取端視同缺欄位），不借別人的。
 
 請求：`collect` 插入**新的** `requests` 列時，把轉錄檔的 session id 寫進 `requests.session`（檔名 stem；`<session>/subagents/` 底下的子代理轉錄算父 session）。stem 必須是 1–64 個 `[A-Za-z0-9_-]`（與 pins／statusline 同一條 `usable_session`）；不合規格的（含點號、空白、超過 64 字）存 NULL，該列仍照常計入 buckets／summary／每小時匯出。同一個 root 每次收集只讀一次 pins。帳號的優先順序是：該 session 的釘選別名，沒有才取 `timeline.alias_at(該列的 seen_ms)`，再沒有才用 `root_alias`。已經在庫裡的列不改帳號、也不改 session（本功能上線前入庫的列 `session` 仍是 NULL，不回填）；同一列後來增加的 token 仍加進原來的 bucket。`buckets` 的帳號跟該列相同。每小時匯出讀 `requests.account`；每 session 匯出讀 `requests.session`（NULL 的列不進匯出）。

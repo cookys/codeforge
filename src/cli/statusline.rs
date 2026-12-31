@@ -143,8 +143,13 @@ pub fn run(ctx: &db::Context) -> Result<()> {
             data.seven_day_pct,
             data.seven_day_resets_at,
         );
-        apply_own_reading(&mut data, stdin_reading, matched.as_ref());
-        adopt_fresher_disk_windows(&mut data, disk_render, now_ms / 1000);
+        settle_own_bars(
+            &mut data,
+            stdin_reading,
+            matched.as_ref(),
+            disk_render,
+            now_ms / 1000,
+        );
         data.stale_for_s = stale_for_s(data.reading_at_ms, matched.as_ref(), now_ms);
         data.names = crate::usage::names::load_default();
         // G40: once `<live_dir>/quota/` exists the mirror is the only source on this row (design 7 rule 7).
@@ -528,8 +533,9 @@ struct StatusInput {
     reading_at_ms: Option<i64>,
     /// Set when that reading, and the matched account's, are older than [`STALE_AFTER_S`].
     stale_for_s: Option<i64>,
-    /// The session gate held this reading back (see `logins::SessionGate::Hold`): it is not
-    /// drawn as a percentage, the row says [`READING_UNVERIFIED`].
+    /// The session gate kept this reading out of the login's quota file (see
+    /// `logins::SessionGate`). The row still draws the process's own numbers, under
+    /// [`POOL_UNCONFIRMED`] instead of the login's name (operator via PM 01MB4T63XWCC).
     reading_unverified: bool,
     /// When this session began (its transcript file's birth); `None` when unknown.
     session_started_ms: Option<i64>,
@@ -2055,6 +2061,31 @@ fn adopt_fresher_disk_windows(
     }
 }
 
+type StdinReading = (Option<f64>, Option<i64>, Option<f64>, Option<i64>);
+
+/// The bars this row draws: the process's own stdin reading, then the login file's live window
+/// where the own one has ended. An unverified reading never borrows from that file (it is
+/// another account's, as far as this run knows): its ended windows are dropped instead.
+fn settle_own_bars(
+    data: &mut StatusInput,
+    stdin: StdinReading,
+    matched: Option<&crate::usage::quota::Snapshot>,
+    disk: StdinReading,
+    now_s: i64,
+) {
+    if !data.reading_unverified {
+        apply_own_reading(data, stdin, matched);
+        adopt_fresher_disk_windows(data, disk, now_s);
+        return;
+    }
+    let live = |pct: Option<f64>, at: Option<i64>| match (pct, at) {
+        (Some(p), Some(at)) if at > now_s => (Some(p), Some(at)),
+        _ => (None, None),
+    };
+    (data.five_hour_pct, data.five_hour_resets_at) = live(stdin.0, stdin.1);
+    (data.seven_day_pct, data.seven_day_resets_at) = live(stdin.2, stdin.3);
+}
+
 /// A reading older than this is shown as expired instead of as a percentage.
 const STALE_AFTER_S: i64 = 2 * 3600;
 
@@ -2128,7 +2159,7 @@ const POOL_UNCONFIRMED: &str = "池名待確認";
 /// columns before shrinking the name (fleet 01MAPKT87EARR3KBBSBAEJA2WA).
 const POOL_WARN_MARK: &str = "⚠";
 
-/// Drawn in place of the bars while the session gate holds a reading back.
+/// Drawn when the session gate held a reading back and none of its windows is still live.
 const READING_UNVERIFIED: &str = "讀數待查";
 const NO_PCT_SOURCE: &str = "無百分比來源";
 
@@ -2151,7 +2182,10 @@ pub(crate) fn pool_label_for(own_pool: Option<&str>, own_org: Option<&str>) -> S
 }
 
 fn own_pool_label(data: &StatusInput) -> std::borrow::Cow<'_, str> {
-    if let Some(pool) = data.own_pool.as_deref() {
+    if data.reading_unverified {
+        // the login's name would claim numbers that may be another account's
+        std::borrow::Cow::Borrowed(POOL_UNCONFIRMED)
+    } else if let Some(pool) = data.own_pool.as_deref() {
         std::borrow::Cow::Borrowed(pool)
     } else if let Some(org) = data.own_org.as_deref() {
         std::borrow::Cow::Owned(format!("{org}{POOL_WARN_MARK}"))
@@ -2242,14 +2276,14 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
     if let Some(age) = data.stale_for_s {
         usage_parts.push(tc(&format!("讀數過期 {}前", fmt_age(age)), REMAIN));
     }
-    if data.reading_unverified {
+    if data.reading_unverified && data.five_hour_pct.is_none() && data.seven_day_pct.is_none() {
         usage_parts.push(tc(READING_UNVERIFIED, REMAIN));
     }
     for (label, pct, at) in [
         ("5h", data.five_hour_pct, data.five_hour_resets_at),
         ("7d", data.seven_day_pct, data.seven_day_resets_at),
     ] {
-        let Some(pct) = pct.filter(|_| !data.reading_unverified) else {
+        let Some(pct) = pct else {
             continue;
         };
         if data.stale_for_s.is_some() {
@@ -2319,12 +2353,12 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
         }
     };
     let mut usage_bars = build_bars(&usage_parts);
-    // No 5h window anywhere (stdin gave none, the disk has none): say "no data" in the 5h slot
-    // instead of drawing nothing (PM 01MAPHXXNW). Dropped first: only when cwd and branch keep
+    // No 5h window anywhere (stdin gave none, the disk has none): say it was not provided, in the
+    // 5h slot, instead of drawing nothing (PM 01MAPHXXNW, wording 01MB4T9WK30N). Dropped first: only when cwd and branch keep
     // their minimum room next to it.
     let no_5h = data.five_hour_pct.is_none()
         && data.five_hour_resets_at.is_none()
-        && !data.reading_unverified
+        && !(data.reading_unverified && data.seven_day_pct.is_none())
         && data.stale_for_s.is_none();
     if no_5h {
         let chip: String = crate::usage::quota_view::Tr::current()
@@ -2755,7 +2789,7 @@ mod tests {
 
     #[test]
     fn no_five_hour_window_draws_no_5h_segment() {
-        // PM 01MAPHXXNW (A): no 5h window shows a dim "5h no data" chip, no bar.
+        // PM 01MAPHXXNW (A): no 5h window shows a dim "5h 未提供" chip, no bar.
         let data = StatusInput {
             model: Some("Opus 5.5".into()),
             cwd: Some("/tmp/p".into()),
@@ -3764,7 +3798,10 @@ mod tests {
         assert!(compact_lines(&mk(), 200)[0].contains(&n5));
         let mut d = mk();
         d.reading_unverified = true;
-        assert!(!compact_lines(&d, 200)[0].contains(&n5));
+        assert!(compact_lines(&d, 200)[0].contains(&n5));
+        d.seven_day_pct = None;
+        let line = compact_lines(&d, 200)[0].clone();
+        assert!(!line.contains(&n5) && line.contains(READING_UNVERIFIED));
         let mut d = mk();
         d.stale_for_s = Some(600);
         assert!(!compact_lines(&d, 200)[0].contains(&n5));
@@ -3792,7 +3829,7 @@ mod tests {
             rows.push((w, compact_lines(&data, w)));
         }
         crate::usage::quota_view::TEST_LOCALE.with(|c| *c.borrow_mut() = None);
-        assert!(wide[0].contains("5h 無資料") && wide[0].contains("其他帳號 無資料"));
+        assert!(wide[0].contains("5h 未提供") && wide[0].contains("其他帳號 無資料"));
         for (w, l) in rows {
             if l.len() != 1 || ansi_vis(&l[0]) > w {
                 bad.push((w, l));
@@ -4530,6 +4567,7 @@ mod tests {
             session_started_ms: started,
             ..Default::default()
         };
+        let stdin = own_windows(&d);
         let (_, why) = record_quota_diag(
             &mut d,
             dir,
@@ -4540,7 +4578,28 @@ mod tests {
             false,
         );
         d.reading_unverified = skip_is_unverified(why);
+        d.own_org = Some("login-org".into());
+        let disk = own_windows(&d);
+        settle_own_bars(&mut d, stdin, None, disk, now_ms / 1000);
         (d, why)
+    }
+
+    fn own_windows(d: &StatusInput) -> StdinReading {
+        (
+            d.five_hour_pct,
+            d.five_hour_resets_at,
+            d.seven_day_pct,
+            d.seven_day_resets_at,
+        )
+    }
+
+    /// An unverified row draws the process's own number and never the login's name.
+    fn assert_own_unconfirmed(d: &StatusInput, pct: &str) {
+        let line = strip_ansi(&row_of(d));
+        assert!(line.contains(POOL_UNCONFIRMED), "{line:?}");
+        assert!(line.contains(pct), "{line:?}");
+        assert!(!line.contains("login-org"), "{line:?}");
+        assert!(!line.contains(READING_UNVERIFIED), "{line:?}");
     }
 
     fn seven(pct: f64, at: i64) -> (Win, Win) {
@@ -4560,7 +4619,7 @@ mod tests {
     /// The process started on A (7d 32 %, window T1); the login file now says B and the
     /// session record is gone (expired). Every A response, however its percentage moves, must
     /// stay out of B's file: B with its own record keeps it byte for byte, B with none gets no
-    /// file. The row says 讀數待查. A process begun under B's login does file (the start).
+    /// file. The row draws A's own number, unconfirmed. A process begun under B's login does file (the start).
     #[test]
     fn an_expired_session_record_after_a_login_switch_files_nothing_under_the_new_account() {
         let (t1, t_b) = (Q_NOW + 86400, Q_NOW + 6 * 86400);
@@ -4594,9 +4653,8 @@ mod tests {
                     before,
                     "B's file must not change"
                 );
-                let line = row_of(&d);
-                assert!(line.contains(READING_UNVERIFIED), "{line:?}");
-                assert!(!line.contains("32%"), "{line:?}");
+                assert_own_unconfirmed(&d, &format!("{:.0}%", pct * 100.0));
+                assert!(!row_of(&d).contains("76%"), "B's bar on A's row");
             }
             if b_has_record {
                 // B's own response in B's window fits B's file: filed
@@ -4677,7 +4735,7 @@ mod tests {
             now_ms + 3_000,
         );
         assert_eq!(why, Some(SKIP_UNVERIFIED));
-        assert!(row_of(&d).contains(READING_UNVERIFIED));
+        assert_own_unconfirmed(&d, "99%");
         assert_eq!(file_text(&dir, "acct-a"), before);
     }
 
@@ -4729,7 +4787,7 @@ mod tests {
             now_ms + 5_000,
         );
         assert_eq!(why, Some(SKIP_UNVERIFIED));
-        assert!(row_of(&d).contains(READING_UNVERIFIED));
+        assert_own_unconfirmed(&d, "40%");
         assert_eq!(file_text(&dir, "acct-b"), b_before);
         assert_eq!(std::fs::read_to_string(&sessions).unwrap(), bound_before);
     }
@@ -4773,9 +4831,9 @@ mod tests {
     }
 
     /// A session filed under A, the login now B, the same reading redrawn: it is the old
-    /// account's, so the row says 讀數待查 instead of a cached bar.
+    /// account's, so the row draws it unconfirmed and B gets no file.
     #[test]
-    fn a_carried_reading_says_unverified_instead_of_drawing_a_bar() {
+    fn a_carried_reading_draws_its_own_number_without_the_login_name() {
         let base = tempfile::tempdir().unwrap();
         let dir = base.path().join("codeforge/usage/quota");
         let now_ms = Q_NOW * 1000;
@@ -4798,10 +4856,86 @@ mod tests {
         );
         assert_eq!(why, Some(SKIP_SESSION_CARRY));
         assert!(d.reading_unverified);
-        let line = row_of(&d);
-        assert!(line.contains(READING_UNVERIFIED), "{line:?}");
-        assert!(!line.contains("32%"), "{line:?}");
+        assert_own_unconfirmed(&d, "32%");
         assert!(file_text(&dir, "acct-b").is_none());
+    }
+
+    /// After a `/login` under a running seat, both kinds of seat keep showing what their own
+    /// process was sent (PM 01MB4T9WK30N): a login seat (its reading held) and a token seat
+    /// without an alias (pinned unattributed). Neither names the login nor writes a file.
+    #[test]
+    fn after_a_relogin_a_login_seat_and_a_token_seat_both_show_their_own_numbers() {
+        let now_s = chrono::Utc::now().timestamp();
+        let now_ms = now_s * 1000;
+        let (f, w) = (now_s + 2 * 3600 + 30, now_s + 6 * 86400 + 30);
+        for five in [Some((0.21, f)), None] {
+            let base = tempfile::tempdir().unwrap();
+            let dir = base.path().join("codeforge/usage/quota");
+            let _ = hold_run(
+                &dir,
+                "acct-b",
+                "sess-b",
+                seven(0.76, w + 9000),
+                Some(now_ms),
+                now_ms,
+            );
+            let before = file_text(&dir, "acct-b");
+            assert!(before.is_some());
+            let old = Some(now_ms - 86_400_000);
+            let win = (five, Some((0.32, w)));
+            let (login, why) = hold_run(&dir, "acct-b", "sess-x", win, old, now_ms + 1_000);
+            assert_eq!(why, Some(SKIP_UNVERIFIED));
+
+            let mut token = StatusInput {
+                five_hour_pct: five.map(|w| w.0),
+                five_hour_resets_at: five.map(|w| w.1),
+                seven_day_pct: Some(0.32),
+                seven_day_resets_at: Some(w),
+                session_started_ms: old,
+                ..Default::default()
+            };
+            let stdin = own_windows(&token);
+            let (_, why) =
+                record_quota_diag(&mut token, &dir, None, "1a2b3c4d", "sess-t", now_ms, true);
+            assert_eq!(why, Some(SKIP_NO_LOGIN));
+            token.reading_unverified = skip_is_unverified(why);
+            let disk = own_windows(&token);
+            settle_own_bars(&mut token, stdin, None, disk, now_s);
+
+            for d in [&login, &token] {
+                assert_own_unconfirmed(d, "32%");
+                let line = strip_ansi(&row_of(d));
+                assert!(line.contains("6d"), "{line:?}");
+                assert_eq!(line.contains("21%"), five.is_some(), "{line:?}");
+                assert_eq!(line.contains("5h 未提供"), five.is_none(), "{line:?}");
+            }
+            assert_eq!(file_text(&dir, "acct-b"), before);
+            assert_eq!(
+                std::fs::read_dir(&dir).unwrap().count(),
+                1,
+                "no new quota file"
+            );
+        }
+    }
+
+    /// An unverified row drops its own ended window; the login file's live one is not borrowed.
+    #[test]
+    fn an_unverified_row_never_borrows_the_login_files_window() {
+        let mut d = StatusInput {
+            reading_unverified: true,
+            ..Default::default()
+        };
+        let stdin = (Some(0.4), Some(Q_NOW - 60), Some(0.32), Some(Q_NOW + 86400));
+        let disk = (Some(0.9), Some(Q_NOW + 3600), Some(0.8), Some(Q_NOW + 9000));
+        settle_own_bars(&mut d, stdin, None, disk, Q_NOW);
+        assert_eq!(
+            own_windows(&d),
+            (None, None, Some(0.32), Some(Q_NOW + 86400))
+        );
+        // the same reading on a verified row does take the live window, as before
+        d.reading_unverified = false;
+        settle_own_bars(&mut d, stdin, None, disk, Q_NOW);
+        assert_eq!(d.five_hour_pct, Some(0.9));
     }
 
     /// A session already bound to this account still holds a reading whose live 7d window the
@@ -4833,7 +4967,7 @@ mod tests {
             now_ms + 1_000,
         );
         assert_eq!(why, Some(SKIP_UNVERIFIED));
-        assert!(row_of(&d).contains(READING_UNVERIFIED));
+        assert_own_unconfirmed(&d, "90%");
         assert_eq!(file_text(&dir, "acct-a"), before);
         // the 5h window ends and rolls: the file's old window is past, the new reset time differs
         let later = now_ms + 4_000_000;
