@@ -96,7 +96,7 @@ Before starting Phase 2+ work, confirm you have read:
 - [ ] Review loop: invoke code-review skill (max 3 rounds)   [blockedBy: quality-gate]
 - [ ] Fix review findings: CRITICAL + IMPORTANT              [blockedBy: review-loop]
 - [ ] Review round 2: verify fixes pass                      [blockedBy: fix-findings]
-- [ ] Doc-sync: if user-facing behavior changed → run `doc-drift-scoped` workflow (args=base); OFFER full `doc-code-drift-audit` if 3+ modules / user-facing
+- [ ] Doc-sync: if user-facing behavior changed → run `autopilot:doc-sync` (scoped, base=develop); OFFER the full sweep if 3+ modules / user-facing
 - [ ] Merge to main                                          [blockedBy: review-round-2]
 - [ ] Post-merge verify: git diff main~1..main
 - [ ] Archive project + BACKLOG reconciliation
@@ -158,7 +158,9 @@ CodeForge ships the Claude-Code `Workflow` implementations as the fast path
 | `.claude/workflows/doc-code-drift-audit.js` | EXPENSIVE (~2M tokens, ~56 agents) | **full** — 6-domain sweep. OFFER when an L-size change touches **user-facing behavior OR 3+ modules**; or periodically (staleness below). |
 
 Invoke `autopilot:doc-sync` (preferred — picks the right implementation via dispatch
-chain), or call a workflow directly: `Workflow({ name: "doc-drift-scoped", args: "main" })`.
+chain). The `Workflow` tool is off in this repo since 2026-12-31 (`.claude/settings.json`
+`disableWorkflows`, saves ~8.6k tokens per session start), so the chain lands on `native`;
+to use a workflow, drop `disableWorkflows` and the `Workflow` deny in a local copy first.
 Workflow runs require workflow opt-in (see Workflow tool rules). Never run as a blocking
 per-commit gate — doc-sync is an aid, not a quality gate.
 
