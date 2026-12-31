@@ -181,7 +181,16 @@ fn own_read_at_ms(prev: Option<&Value>, value: &Value, now_ms: i64) -> Option<i6
     if !old.is_object() || (new["five_hour"].is_null() && new["seven_day"].is_null()) {
         return None;
     }
-    let same = old["five_hour"] == new["five_hour"] && old["seven_day"] == new["seven_day"];
+    // the previous view was read back from JSON, which may move a fraction's last bit
+    let same_window = |k: &str| {
+        let pct = |v: &Value| v[k]["pct"].as_f64();
+        old[k]["resets_at"] == new[k]["resets_at"]
+            && match (pct(old), pct(new)) {
+                (Some(a), Some(b)) => (a - b).abs() < 1e-9,
+                (a, b) => a == b,
+            }
+    };
+    let same = same_window("five_hour") && same_window("seven_day");
     let answered =
         matches!((old["api_ms"].as_i64(), new["api_ms"].as_i64()), (Some(a), Some(b)) if b > a);
     if same && !answered {

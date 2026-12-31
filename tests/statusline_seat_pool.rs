@@ -287,6 +287,16 @@ fn a_reading_is_dated_by_the_response_that_brought_it() {
     assert!(first.is_i64(), "{first}");
     assert_eq!(run(5, 20), first, "re-sent: keeps its time");
     assert_eq!(s.view("t")["account"], "unknown");
+    // a fraction that does not survive the JSON round trip bit for bit is still the same number
+    let mut v = reading("frac", None, Some((0, seven)));
+    v["rate_limits"]["seven_day"]["used_percentage"] = json!(10.0);
+    s.statusline(true, &v);
+    v["rate_limits"]["seven_day"]["used_percentage"] = json!(19.9);
+    s.statusline(true, &v);
+    let at = s.view("frac")["own"]["read_at_ms"].clone();
+    assert!(at.is_i64(), "{at}");
+    s.statusline(true, &v);
+    assert_eq!(s.view("frac")["own"]["read_at_ms"], at);
     // the registration is corrected: a re-sent reading does not turn new
     s.launch_pool("pool-a");
     assert_eq!(run(5, 20), first);
