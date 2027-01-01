@@ -316,9 +316,14 @@ pub fn session_gate_at_with(
         same && api_ms.is_some() && sessions.get(session).is_some_and(|p| p.api_ms.is_none());
     // a reading with no real reset window (only the year-2100 "never resets"
     // marker) carries nothing a later switch can be proved against: never
-    // overwrite a useful recorded fingerprint with it
+    // overwrite a useful recorded fingerprint with it. Only for the same
+    // binding: an alias switch must always rebind, or the session stays
+    // filed under the account it left.
     let useless_overwrite = sessions.get(session).is_some_and(|prev| {
-        !prev.fp.eq(fp) && fp_has_real_reset(&prev.fp) && !fp_has_real_reset(fp)
+        prev.alias == alias
+            && !prev.fp.eq(fp)
+            && fp_has_real_reset(&prev.fp)
+            && !fp_has_real_reset(fp)
     });
     if (!same || fresh || baseline) && !useless_overwrite {
         let at_ms = match sessions.get(session) {
@@ -873,6 +878,42 @@ mod tests {
         assert_eq!(
             recorded(dir.path(), ROOT, "sess-s").map(|(_, fp, _)| fp),
             Some(real2)
+        );
+    }
+
+    #[test]
+    fn a_sentinel_only_reading_still_rebinds_a_switched_alias() {
+        // the sentinel guard protects a useful fingerprint for the same
+        // binding only: a switch to a new alias must rebind even when the
+        // first reading under it carries no real reset window
+        let dir = tempfile::tempdir().unwrap();
+        let real = rate_fingerprint(Some(0.5), Some(100), Some(0.96), Some(200));
+        assert_eq!(
+            session_gate(dir.path(), ROOT, "sess-s", "acct-aaaaaaaa", &real, 1_000).unwrap(),
+            SessionGate::Merge
+        );
+        let sentinel = rate_fingerprint(
+            Some(0.5),
+            Some(crate::usage::quota::RESET_SENTINEL_S),
+            Some(0.96),
+            Some(crate::usage::quota::RESET_SENTINEL_S),
+        );
+        let gate = session_gate_at_with(
+            dir.path(),
+            ROOT,
+            "sess-s",
+            "acct-bbbbbbbb",
+            &sentinel,
+            2_000,
+            None,
+            &|_| false,
+            &|_| true,
+        )
+        .unwrap();
+        assert_eq!(gate.0, SessionGate::Merge);
+        assert_eq!(
+            recorded(dir.path(), ROOT, "sess-s").map(|(alias, _, _)| alias),
+            Some("acct-bbbbbbbb".to_string())
         );
     }
 
