@@ -314,7 +314,13 @@ pub fn session_gate_at_with(
     // a baseline API time is recorded once (an older file has none) without touching `at_ms`
     let baseline =
         same && api_ms.is_some() && sessions.get(session).is_some_and(|p| p.api_ms.is_none());
-    if !same || fresh || baseline {
+    // a reading with no real reset window (only the year-2100 "never resets"
+    // marker) carries nothing a later switch can be proved against: never
+    // overwrite a useful recorded fingerprint with it
+    let useless_overwrite = sessions.get(session).is_some_and(|prev| {
+        !prev.fp.eq(fp) && fp_has_real_reset(&prev.fp) && !fp_has_real_reset(fp)
+    });
+    if (!same || fresh || baseline) && !useless_overwrite {
         let at_ms = match sessions.get(session) {
             Some(prev) if same && !fresh => prev.at_ms,
             _ => now_ms,
@@ -472,6 +478,18 @@ pub fn pin_session(dir: &Path, root: &str, session: &str, alias: &str, now_ms: i
 
 fn clean_fp(fp: &str) -> bool {
     !fp.is_empty() && fp.len() <= 256 && !fp.contains('@')
+}
+
+/// True when a fingerprint carries at least one real reset time: a number in
+/// (0, `RESET_SENTINEL_S`). The year-2100 marker means "never resets" and a
+/// non-positive value is broken, so neither counts as a window to compare.
+fn fp_has_real_reset(fp: &str) -> bool {
+    let parts: Vec<&str> = fp.split('|').collect();
+    parts.len() == 4
+        && [parts[1], parts[3]].iter().any(|v| {
+            v.parse::<i64>()
+                .is_ok_and(|n| n > 0 && n < crate::usage::quota::RESET_SENTINEL_S)
+        })
 }
 
 /// A session id as `sanitize_session_id` leaves it: 1–64 of `[A-Za-z0-9_-]`.
@@ -812,6 +830,50 @@ mod tests {
             SessionGate::Merge
         );
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn a_sentinel_only_reading_does_not_overwrite_a_useful_fingerprint() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = rate_fingerprint(Some(0.5), Some(100), Some(0.96), Some(200));
+        assert_eq!(
+            session_gate(dir.path(), ROOT, "sess-s", "acct-aaaaaaaa", &real, 1_000).unwrap(),
+            SessionGate::Merge
+        );
+        // only the year-2100 "never resets" marker: no window a later switch
+        // could be proved against, so the useful fingerprint stays recorded
+        let sentinel = rate_fingerprint(
+            Some(0.5),
+            Some(crate::usage::quota::RESET_SENTINEL_S),
+            Some(0.96),
+            Some(crate::usage::quota::RESET_SENTINEL_S),
+        );
+        assert_eq!(
+            session_gate(
+                dir.path(),
+                ROOT,
+                "sess-s",
+                "acct-aaaaaaaa",
+                &sentinel,
+                2_000
+            )
+            .unwrap(),
+            SessionGate::Merge
+        );
+        assert_eq!(
+            recorded(dir.path(), ROOT, "sess-s").map(|(alias, fp, at_ms)| (alias, fp, at_ms)),
+            Some(("acct-aaaaaaaa".to_string(), real.clone(), 1_000))
+        );
+        // a later real reading still replaces it
+        let real2 = rate_fingerprint(Some(0.5), Some(300), Some(0.96), Some(400));
+        assert_eq!(
+            session_gate(dir.path(), ROOT, "sess-s", "acct-aaaaaaaa", &real2, 3_000).unwrap(),
+            SessionGate::Merge
+        );
+        assert_eq!(
+            recorded(dir.path(), ROOT, "sess-s").map(|(_, fp, _)| fp),
+            Some(real2)
+        );
     }
 
     #[test]

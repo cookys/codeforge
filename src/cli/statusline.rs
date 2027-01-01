@@ -915,8 +915,12 @@ fn cadence_vs_file(
 }
 
 /// True when the reading's resets differ from the reset times in this session's
-/// recorded fingerprint on both windows it carries. A reading still carrying the
-/// recorded resets is the old account's, whatever its percentages say.
+/// recorded fingerprint on BOTH windows: a first file for a switched login has
+/// no file of its own to check cadence against, so a single window moving (the
+/// old account's own rollover) or a reading that drops a window must not vouch
+/// for it. A non-positive recorded reset is a broken fingerprint, not an
+/// absent window. A reading still carrying a recorded reset is the old
+/// account's, whatever its percentages say.
 fn resets_changed_from_recorded(
     recorded_fp: &str,
     (five_at, seven_at): (Option<i64>, Option<i64>),
@@ -937,7 +941,9 @@ fn resets_changed_from_recorded(
             Some(None)
         } else {
             match v.parse::<i64>() {
-                Ok(n) => Some((n > 0 && n < crate::usage::quota::RESET_SENTINEL_S).then_some(n)),
+                // a non-positive reset is a broken reading, not an absent window
+                Ok(n) if n <= 0 => None,
+                Ok(n) => Some((n < crate::usage::quota::RESET_SENTINEL_S).then_some(n)),
                 Err(_) => None,
             }
         }
@@ -946,18 +952,15 @@ fn resets_changed_from_recorded(
         (Some(a), Some(b)) => [a, b],
         _ => return false,
     };
-    let mut compared_live_changed = false;
-    for (old, cur) in recorded.into_iter().zip([real(five_at), real(seven_at)]) {
-        if let (Some(old), Some(cur)) = (old, cur) {
-            if cur <= now_s || (cur - old).abs() < SAME_WINDOW_S {
-                return false;
-            }
-            if old > now_s {
-                compared_live_changed = true;
-            }
-        }
-    }
-    compared_live_changed
+    // both windows must be compared: recorded live, incoming live, and dated
+    // apart — one window alone can be the old account's own next window
+    recorded
+        .into_iter()
+        .zip([real(five_at), real(seven_at)])
+        .all(|(old, cur)| {
+            matches!((old, cur), (Some(old), Some(cur))
+                if old > now_s && cur > now_s && (cur - old).abs() >= SAME_WINDOW_S)
+        })
 }
 
 /// Evidence that a session outliving a login switch just changed hands: the switch to
@@ -977,11 +980,18 @@ fn relogin_evidence(
     recorded_at_ms: i64,
     login_since_ms: i64,
     own_alias: &str,
+    prev_login: Option<&str>,
     (five_at, seven_at): (Option<i64>, Option<i64>),
     now_s: i64,
 ) -> bool {
     use crate::usage::quota::{read_own, SAME_WINDOW_S};
-    if prev_alias == own_alias || recorded_at_ms <= 0 || login_since_ms <= recorded_at_ms {
+    // the login before this one must be the recorded alias: an intervening
+    // login means this reading may belong to that one, not to this account
+    if prev_alias == own_alias
+        || prev_login != Some(prev_alias)
+        || recorded_at_ms <= 0
+        || login_since_ms <= recorded_at_ms
+    {
         return false;
     }
     // a non-positive reset is not an absent window: it is a broken reading
@@ -1077,7 +1087,9 @@ fn relogin_evidence(
             Some(None)
         } else {
             match v.parse::<i64>() {
-                Ok(n) => Some((n > 0 && n < crate::usage::quota::RESET_SENTINEL_S).then_some(n)),
+                // a non-positive reset is a broken reading, not an absent window
+                Ok(n) if n <= 0 => None,
+                Ok(n) => Some((n < crate::usage::quota::RESET_SENTINEL_S).then_some(n)),
                 Err(_) => None,
             }
         }
@@ -1242,6 +1254,9 @@ fn record_quota_diag(
                     // (changed resets on this account's cadence), or the reading
                     // must be provably not that alias's first file.
                     Some(p) if p != acct.alias.as_str() => {
+                        let prev_login = logins::read(parent, root)
+                            .ok()
+                            .and_then(|t| t.prev_alias().map(str::to_string));
                         recorded_prev.as_ref().is_some_and(|(rp, fp, at_ms)| {
                             rp.as_str() == p
                                 && login_since_ms.is_some_and(|since| {
@@ -1252,6 +1267,7 @@ fn record_quota_diag(
                                         *at_ms,
                                         since,
                                         &acct.alias,
+                                        prev_login.as_deref(),
                                         (data.five_hour_resets_at, data.seven_day_resets_at),
                                         now_ms / 1000,
                                     )
@@ -1271,11 +1287,7 @@ fn record_quota_diag(
                                     // the login before this one must be the recorded
                                     // alias: an intervening login means this reading
                                     // may belong to that one, not to this account
-                                    && logins::read(parent, root)
-                                        .ok()
-                                        .and_then(|t| t.prev_alias().map(str::to_string))
-                                        .as_deref()
-                                        == Some(p)
+                                    && prev_login.as_deref() == Some(p)
                                     && *at_ms > 0
                                     && login_since_ms.is_some_and(|since| since > *at_ms)
                                     && resets_changed_from_recorded(
@@ -1297,19 +1309,24 @@ fn record_quota_diag(
                     // shared window, not just match one live window.
                     _ => {
                         // known to have begun before this login: by the process time
-                        // when it is known, else by the transcript's creation
+                        // when it is known, else by the transcript's creation. An
+                        // unknown start after a known switch is treated the same
+                        // when a prior login exists: `reading_fits` alone would
+                        // let the old account's reading ride one shared live
+                        // window into the new account's file.
                         let start = data.process_started_ms.or(data.session_started_ms);
-                        let predates = start.is_some_and(|s| {
-                            login_since_ms
-                                .is_some_and(|ls| s < ls.saturating_add(PROC_START_MARGIN_MS))
-                        });
+                        let prev_login = logins::read(parent, root)
+                            .ok()
+                            .and_then(|t| t.prev_alias().map(str::to_string));
+                        let predates = match (start, login_since_ms) {
+                            (Some(s), Some(ls)) => s < ls.saturating_add(PROC_START_MARGIN_MS),
+                            (None, Some(_)) => prev_login.is_some(),
+                            _ => false,
+                        };
                         if predates {
                             // the login before this one is the account this process
                             // may still serve: a reading that fits its file is
                             // that account's, whatever this account shares
-                            let prev_login = logins::read(parent, root)
-                                .ok()
-                                .and_then(|t| t.prev_alias().map(str::to_string));
                             prev_login.as_deref().is_none_or(|p| {
                                 p != acct.alias.as_str()
                                     && !reading_fits(
@@ -2921,16 +2938,19 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
                     {
                         pool.rsplit_once('-').unwrap().1.to_string()
                     }
-                    // Four or five columns: the front of the suffix, which is
-                    // where colliding last-six values first differ.
+                    // Four or five columns: head and tail of the suffix, so
+                    // last-six values differing only in the last digit still
+                    // render differently.
                     None if pool_budget >= 4
                         && pool.starts_with("personal-")
                         && pool.rsplit_once('-').is_some_and(|(_, s)| {
                             s.len() == 6 && s.chars().all(|c| c.is_ascii_hexdigit())
                         }) =>
                     {
-                        let suffix = pool.rsplit_once('-').unwrap().1;
-                        suffix[..pool_budget].to_string()
+                        let hex = pool.rsplit_once('-').unwrap().1;
+                        let head_n = (pool_budget / 2).clamp(1, 4);
+                        let tail_n = pool_budget - head_n - 1;
+                        format!("{}…{}", &hex[..head_n], &hex[hex.len() - tail_n..])
                     }
                     // A full-alias fallback (`acct-XXXXXXXX`) truncated from the right
                     // loses its identity at narrow widths; keep head and tail digits.
@@ -3616,6 +3636,15 @@ mod tests {
             assert!(a.contains("df20") && a.contains('1'), "{a:?}");
             assert!(b.contains("df20") && b.contains('3'), "{b:?}");
             assert_ne!(a, b);
+        }
+        // four and five columns keep head and tail of the suffix: values
+        // differing only in the last digit still render differently
+        for width in [40usize, 41] {
+            let a = render("personal-69df20", width);
+            let b = render("personal-69df21", width);
+            assert!(a.contains('…') && b.contains('…'), "{a:?} {b:?}");
+            assert!(a.ends_with('0') || a.contains('0'), "{a:?}");
+            assert_ne!(a, b, "width {width}");
         }
     }
 
@@ -6832,7 +6861,167 @@ mod tests {
         let _ = b;
     }
 
-    // fleet 01MAPK8JASSC8, the old rule intact: a reading that agrees with acct-a's live
+    #[test]
+    fn first_file_needs_both_windows_changed_against_the_recorded_fingerprint() {
+        // a first file has no cadence to check against: one window moving is
+        // the old account's own rollover, and a reading that drops a window
+        // was never compared on it
+        let recorded = format!("0.5|{}|0.5|{}", Q_NOW + 3600, Q_NOW + 86_400);
+        assert!(resets_changed_from_recorded(
+            &recorded,
+            (Some(Q_NOW + 3 * 3600), Some(Q_NOW + 5 * 86_400)),
+            Q_NOW,
+        ));
+        assert!(!resets_changed_from_recorded(
+            &recorded,
+            (Some(Q_NOW + 3600), Some(Q_NOW + 5 * 86_400)),
+            Q_NOW,
+        ));
+        assert!(!resets_changed_from_recorded(
+            &recorded,
+            (Some(Q_NOW + 3 * 3600), None),
+            Q_NOW,
+        ));
+        assert!(!resets_changed_from_recorded(
+            &recorded,
+            (None, Some(Q_NOW + 5 * 86_400)),
+            Q_NOW,
+        ));
+    }
+
+    #[test]
+    fn a_non_positive_recorded_reset_is_malformed_not_an_absent_window() {
+        // a corrupted fingerprint must not establish a switch on its other
+        // window alone
+        for recorded in [
+            format!("0.5|0|0.5|{}", Q_NOW + 86_400),
+            format!("0.5|{}|0.5|-1", Q_NOW + 3600),
+        ] {
+            let both_changed = (Some(Q_NOW + 3 * 3600), Some(Q_NOW + 5 * 86_400));
+            assert!(
+                !resets_changed_from_recorded(&recorded, both_changed, Q_NOW),
+                "recorded {recorded:?} must not prove a switch"
+            );
+        }
+        // a well-formed fingerprint with both windows changed still proves it
+        assert!(resets_changed_from_recorded(
+            &format!("0.5|{}|0.5|{}", Q_NOW + 3600, Q_NOW + 86_400),
+            (Some(Q_NOW + 3 * 3600), Some(Q_NOW + 5 * 86_400)),
+            Q_NOW,
+        ));
+    }
+
+    #[test]
+    fn relogin_evidence_rejects_a_non_positive_recorded_reset() {
+        let (_b, dir) = gate_setup(snap_with("acct-b", Some(Q_NOW - 3600), Q_NOW - 86_400));
+        let now_ms = Q_NOW * 1000;
+        let incoming = (Some(Q_NOW + 14_400), Some(Q_NOW + 518_400));
+        // recorded five is 0: broken, not absent — the live 7d change alone
+        // must not prove the switch
+        assert!(!relogin_evidence(
+            &dir,
+            "acct-a",
+            &format!("0.5|0|0.5|{}", Q_NOW + 86_400),
+            now_ms - 100_000,
+            now_ms - 10_000,
+            "acct-b",
+            Some("acct-a"),
+            incoming,
+            Q_NOW,
+        ));
+        // a well-formed fingerprint with both windows changed proves it
+        assert!(relogin_evidence(
+            &dir,
+            "acct-a",
+            &format!("0.5|{}|0.5|{}", Q_NOW + 3600, Q_NOW + 86_400),
+            now_ms - 100_000,
+            now_ms - 10_000,
+            "acct-b",
+            Some("acct-a"),
+            incoming,
+            Q_NOW,
+        ));
+    }
+
+    #[test]
+    fn an_intervening_login_keeps_a_pre_switch_reading_held() {
+        // acct-a -> acct-b -> acct-c, the session still bound to acct-a: a
+        // reading on acct-c's cadence may belong to acct-b, so it is held
+        // rather than filed under acct-c
+        let now_ms = Q_NOW * 1000;
+        let (b, dir) = gate_setup(snap_with("acct-a", Some(Q_NOW + 3600), Q_NOW + 86_400));
+        let usage = dir.parent().unwrap();
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-a", now_ms - 100_000).unwrap();
+        let born = Some(now_ms - 100_000);
+        assert_eq!(
+            gate_run(
+                &dir,
+                "acct-a",
+                Q_NOW + 3600,
+                Q_NOW + 86_400,
+                (born, born),
+                now_ms - 100_000
+            ),
+            None
+        );
+        crate::usage::quota::merge_snapshot_with_warn(
+            &dir,
+            &snap_with("acct-c", Some(Q_NOW - 3600), Q_NOW - 86_400),
+            None,
+        )
+        .unwrap();
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-b", now_ms - 50_000).unwrap();
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-c", now_ms - 10_000).unwrap();
+        let why = gate_run(
+            &dir,
+            "acct-c",
+            Q_NOW + 14_400,
+            Q_NOW + 518_400,
+            (born, born),
+            now_ms,
+        );
+        assert_eq!(why, Some(SKIP_UNVERIFIED));
+        assert_eq!(
+            crate::usage::quota::read_own(&dir, "acct-c")
+                .unwrap()
+                .five_hour
+                .as_ref()
+                .unwrap()
+                .resets_at,
+            Q_NOW - 3600
+        );
+        let _ = b;
+    }
+
+    #[test]
+    fn an_unknown_start_after_a_switch_does_not_ride_a_shared_window() {
+        // no process or transcript start at all: the old account's reading
+        // shares acct-b's live 7d window, but acct-b's 5h window has ended
+        // and the reading is dated apart from it, so it stays held
+        let now_ms = Q_NOW * 1000;
+        let (b, dir) = gate_setup(snap_with("acct-a", Some(Q_NOW + 3600), Q_NOW + 86_400));
+        let usage = dir.parent().unwrap();
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-a", now_ms - 100_000).unwrap();
+        crate::usage::quota::merge_snapshot_with_warn(
+            &dir,
+            &snap_with("acct-b", Some(Q_NOW - 3600), Q_NOW + 86_400),
+            None,
+        )
+        .unwrap();
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-b", now_ms - 10_000).unwrap();
+        let b_before = std::fs::read(dir.join("acct-b.json")).unwrap();
+        let why = gate_run(
+            &dir,
+            "acct-b",
+            Q_NOW + 3600,
+            Q_NOW + 86_400,
+            (None, None),
+            now_ms,
+        );
+        assert_eq!(why, Some(SKIP_UNVERIFIED));
+        assert_eq!(std::fs::read(dir.join("acct-b.json")).unwrap(), b_before);
+        let _ = b;
+    }
     // window is still the old account's (Carry), and one that contradicts both accounts'
     // files is still held — an old process writes only a first file it can vouch for.
     #[test]
