@@ -892,6 +892,56 @@ fn cadence_vs_file(
     any_live && !checks.contains(&Some(false))
 }
 
+/// True when every window the reading shares with the `alias` file sits on
+/// that file's cadence — the same live window, or a whole number of periods
+/// later — with at least one window compared. Unlike [`cadence_vs_file`] no
+/// live file window is required: an entirely expired old file still vouches
+/// for its own successors, and a reading on its cadence is ambiguous, not
+/// evidence of a switch.
+fn on_prev_cadence(
+    dir: &std::path::Path,
+    alias: &str,
+    (five_at, seven_at): (Option<i64>, Option<i64>),
+    now_s: i64,
+) -> bool {
+    use crate::usage::quota::{read_own, SAME_WINDOW_S};
+    let Some(file) = read_own(dir, alias) else {
+        return false;
+    };
+    let real = |v: Option<i64>| v.filter(|v| *v > 0 && *v < crate::usage::quota::RESET_SENTINEL_S);
+    let on = |file_at: Option<i64>, cur: Option<i64>, period: i64| -> Option<bool> {
+        let (Some(file_at), Some(cur)) = (file_at, cur) else {
+            return None;
+        };
+        if cur <= now_s || cur - now_s > period + SAME_WINDOW_S {
+            return Some(false);
+        }
+        if file_at > now_s {
+            Some((cur - file_at).abs() < SAME_WINDOW_S)
+        } else {
+            let delta = cur - file_at;
+            if delta + SAME_WINDOW_S < period {
+                return Some(false);
+            }
+            let rem = delta % period;
+            Some(rem < SAME_WINDOW_S || period - rem < SAME_WINDOW_S)
+        }
+    };
+    let checks = [
+        on(
+            real(file.five_hour.as_ref().map(|w| w.resets_at)),
+            real(five_at),
+            5 * 3600,
+        ),
+        on(
+            real(file.seven_day.as_ref().map(|w| w.resets_at)),
+            real(seven_at),
+            7 * 86_400,
+        ),
+    ];
+    checks.contains(&Some(true)) && !checks.contains(&Some(false))
+}
+
 /// Evidence that a session outliving a login switch just changed hands: the switch to
 /// `own_alias` happened after the reading this session last filed, every reset time
 /// both readings carry differs by at least `SAME_WINDOW_S` (one window rolling over is
@@ -940,9 +990,12 @@ fn relogin_evidence(
     // the upstream year-2100 marker means "never resets": not a window at all
     let real = |v: Option<i64>| v.filter(|v| *v > 0 && *v < crate::usage::quota::RESET_SENTINEL_S);
     let (five_at, seven_at) = (real(five_at), real(seven_at));
-    // the reading must not still fit the previous account's current file: a
-    // reading both accounts match is ambiguous, not evidence of a switch
-    if reading_fits(dir, prev_alias, (five_at, seven_at), now_s) {
+    // the reading must not still fit the previous account's current file, nor
+    // sit on its cadence as a successor of an expired window: a reading both
+    // accounts match is ambiguous, not evidence of a switch
+    if reading_fits(dir, prev_alias, (five_at, seven_at), now_s)
+        || on_prev_cadence(dir, prev_alias, (five_at, seven_at), now_s)
+    {
         return false;
     }
     // every incoming window, whether the file has it or not, must be a live window
@@ -1220,11 +1273,18 @@ fn record_quota_diag(
                         };
                         if predates {
                             // the login before this one is the account this process
-                            // may still serve: a reading that fits its file is
-                            // that account's, whatever this account shares
+                            // may still serve: a reading that fits its file, or
+                            // sits on its cadence as a successor of an expired
+                            // window, is that account's, whatever this account shares
                             prev_login.as_deref().is_none_or(|p| {
                                 p != acct.alias.as_str()
                                     && !reading_fits(
+                                        dir,
+                                        p,
+                                        (data.five_hour_resets_at, data.seven_day_resets_at),
+                                        now_ms / 1000,
+                                    )
+                                    && !on_prev_cadence(
                                         dir,
                                         p,
                                         (data.five_hour_resets_at, data.seven_day_resets_at),
@@ -2623,10 +2683,11 @@ pub(crate) fn pool_label_for(own_pool: Option<&str>, own_org: Option<&str>) -> S
 }
 
 /// Render a 6-digit hex suffix in `budget` (4–5) columns so it stays distinct
-/// from every competitor suffix rendered the same way: try keep-patterns in
-/// order and take the first that separates this suffix from all of them. A
-/// fixed head…tail split collides whenever the two suffixes differ only in
-/// the dropped middle digits.
+/// from every competitor suffix: pick ONE keep-pattern that separates the
+/// whole set pairwise, then render this suffix with it. A fixed head…tail
+/// split collides whenever two suffixes differ only in the dropped middle
+/// digits, and letting each label pick its own pattern can collide too —
+/// one label's head can equal another's tail.
 fn distinct_suffix_render(hex: &str, budget: usize, competitors: &[String]) -> String {
     // (head_len, tail_len, separator)
     let patterns: &[(usize, usize, &str)] = match budget {
@@ -2648,15 +2709,21 @@ fn distinct_suffix_render(hex: &str, budget: usize, competitors: &[String]) -> S
             format!("{head_part}{sep}{tail_part}")
         }
     };
-    let rivals: Vec<&str> = competitors
-        .iter()
-        .map(String::as_str)
-        .filter(|c| c.len() == 6 && c.chars().all(|ch| ch.is_ascii_hexdigit()))
+    let set: Vec<&str> = std::iter::once(hex)
+        .chain(
+            competitors
+                .iter()
+                .map(String::as_str)
+                .filter(|c| c.len() == 6 && c.chars().all(|ch| ch.is_ascii_hexdigit())),
+        )
         .collect();
     for pattern in patterns {
-        let mine = render(hex, pattern);
-        if rivals.iter().all(|r| render(r, pattern) != mine) {
-            return mine;
+        let rendered: Vec<String> = set.iter().map(|s| render(s, pattern)).collect();
+        let mut sorted = rendered.clone();
+        sorted.sort();
+        sorted.dedup();
+        if sorted.len() == set.len() {
+            return rendered.into_iter().next().unwrap();
         }
     }
     render(hex, &patterns[0])
@@ -3583,6 +3650,22 @@ mod tests {
             let a = render("personal-69af20", width, &["69bf20"]);
             let b = render("personal-69bf20", width, &["69af20"]);
             assert_ne!(a, b, "middle-digit pair width {width}: {a:?} {b:?}");
+            // three competitors: one pattern must separate the whole set,
+            // or one label's head can equal another's tail
+            let a = render("personal-abc123", width, &["defabc", "def999"]);
+            let b = render("personal-defabc", width, &["abc123", "def999"]);
+            let c = render("personal-def999", width, &["abc123", "defabc"]);
+            assert_ne!(a, b, "three-way width {width}: {a:?} {b:?} {c:?}");
+            assert_ne!(a, c, "three-way width {width}: {a:?} {b:?} {c:?}");
+            assert_ne!(b, c, "three-way width {width}: {a:?} {b:?} {c:?}");
+            // a head-only render of one account must not equal a tail-only
+            // render of another: the whole set takes one pattern
+            let a = render("personal-123456", width, &["123789", "456789"]);
+            let b = render("personal-123789", width, &["123456", "456789"]);
+            let c = render("personal-456789", width, &["123456", "123789"]);
+            assert_ne!(a, b, "agy19 width {width}: {a:?} {b:?} {c:?}");
+            assert_ne!(a, c, "agy19 width {width}: {a:?} {b:?} {c:?}");
+            assert_ne!(b, c, "agy19 width {width}: {a:?} {b:?} {c:?}");
         }
     }
 
@@ -6905,6 +6988,40 @@ mod tests {
     }
     // window is still the old account's (Carry), and one that contradicts both accounts'
     // files is still held — an old process writes only a first file it can vouch for.
+    #[test]
+    fn an_expired_old_snapshot_does_not_let_its_successor_file_under_the_new_account() {
+        // both of acct-a's windows have ended, so `reading_fits` sees nothing
+        // live to compare; but the reading sits on acct-a's cadence as its
+        // next windows, and on acct-b's too — ambiguous, so it is held
+        let now_ms = Q_NOW * 1000;
+        let (b, dir) = gate_setup(snap_with("acct-a", Some(Q_NOW - 3600), Q_NOW - 86_400));
+        let usage = dir.parent().unwrap();
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-a", now_ms - 100_000).unwrap();
+        // acct-b's live 5h window matches the reading, its 7d window ended:
+        // `cadence_vs_file` accepts it, but the same reading is acct-a's
+        // next windows on acct-a's cadence
+        crate::usage::quota::merge_snapshot_with_warn(
+            &dir,
+            &snap_with("acct-b", Some(Q_NOW + 14_400), Q_NOW - 86_400),
+            None,
+        )
+        .unwrap();
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-b", now_ms - 10_000).unwrap();
+        let b_before = std::fs::read(dir.join("acct-b.json")).unwrap();
+        let old = Some(now_ms - 100_000);
+        let why = gate_run(
+            &dir,
+            "acct-b",
+            Q_NOW + 14_400,
+            Q_NOW + 518_400,
+            (old, old),
+            now_ms,
+        );
+        assert_eq!(why, Some(SKIP_UNVERIFIED));
+        assert_eq!(std::fs::read(dir.join("acct-b.json")).unwrap(), b_before);
+        let _ = b;
+    }
+
     #[test]
     fn an_old_process_still_carries_or_holds_when_no_first_file_is_provable() {
         let now_ms = Q_NOW * 1000;
