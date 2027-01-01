@@ -910,24 +910,24 @@ fn has_comparable_window(
     comparable(file.five_hour.as_ref().map(|w| w.resets_at), five_at)
         || comparable(file.seven_day.as_ref().map(|w| w.resets_at), seven_at)
 }
-/// live file window is required: an entirely expired old file still vouches
-/// for its own successors, and a reading on its cadence is ambiguous, not
-/// evidence of a switch.
-/// True when every window the reading shares with the `alias` file sits on
-/// that file's cadence — the same live window, or a whole number of periods
-/// later — with at least one window compared. Unlike [`cadence_vs_file`] no
-/// live file window is required: an entirely expired old file still vouches
-/// for its own successors, and a reading on its cadence is ambiguous, not
-/// evidence of a switch.
+/// Tri-state verdict on whether a reading sits on the `alias` file's cadence:
+/// `Some(true)` when any shared window aligns (same live window or a whole
+/// number of periods later, so the reading may be that account's), `Some(false)`
+/// only when a definitively live window contradicts it, and `None` when every
+/// shared window is expired or within clock skew and off periodic cadence —
+/// an expired window may have restarted after idle time, so that proves
+/// nothing either way. Unlike [`cadence_vs_file`] no live file window is
+/// required: an entirely expired old file still vouches for its own
+/// successors.
 fn on_prev_cadence(
     dir: &std::path::Path,
     alias: &str,
     (five_at, seven_at): (Option<i64>, Option<i64>),
     now_s: i64,
-) -> bool {
+) -> Option<bool> {
     use crate::usage::quota::{read_own, SAME_WINDOW_S};
     let Some(file) = read_own(dir, alias) else {
-        return false;
+        return None;
     };
     let real = |v: Option<i64>| v.filter(|v| *v > 0 && *v < crate::usage::quota::RESET_SENTINEL_S);
     let on = |file_at: Option<i64>, cur: Option<i64>, period: i64| -> Option<bool> {
@@ -935,19 +935,25 @@ fn on_prev_cadence(
             return None;
         };
         if cur <= now_s || cur - now_s > period + SAME_WINDOW_S {
-            return Some(false);
+            // an ended or far-future incoming window is no account's: a
+            // live file window rules it out conclusively
+            return if file_at > now_s + SAME_WINDOW_S {
+                Some(false)
+            } else {
+                None
+            };
         }
+        let rem = (cur - file_at).rem_euclid(period);
+        let aligned = rem < SAME_WINDOW_S || period - rem < SAME_WINDOW_S;
         if file_at > now_s + SAME_WINDOW_S {
-            Some((cur - file_at).abs() < SAME_WINDOW_S)
+            Some(aligned)
         } else {
             // a file window within `SAME_WINDOW_S` of `now_s` may already
             // have rolled over under clock skew: judge it periodically, so
             // its successor is still recognised as the old account's. An
             // expired window that is off periodic cadence (it may have
-            // restarted after idle time) says nothing either way: only a
-            // definitively live window can contradict a match
-            let rem = (cur - file_at).rem_euclid(period);
-            (rem < SAME_WINDOW_S || period - rem < SAME_WINDOW_S).then_some(true)
+            // restarted after idle time) says nothing either way
+            aligned.then_some(true)
         }
     };
     let checks = [
@@ -962,7 +968,13 @@ fn on_prev_cadence(
             7 * 86_400,
         ),
     ];
-    checks.contains(&Some(true)) && !checks.contains(&Some(false))
+    if checks.contains(&Some(true)) {
+        Some(true)
+    } else if checks.contains(&Some(false)) {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 /// Evidence that a session outliving a login switch just changed hands: the switch to
@@ -1021,7 +1033,10 @@ fn relogin_evidence(
     // sit on its cadence as a successor of an expired window: a reading both
     // accounts match is ambiguous, not evidence of a switch
     if reading_fits(dir, prev_alias, (five_at, seven_at), now_s)
-        || on_prev_cadence(dir, prev_alias, (five_at, seven_at), now_s)
+        || matches!(
+            on_prev_cadence(dir, prev_alias, (five_at, seven_at), now_s),
+            Some(true)
+        )
         || !has_comparable_window(dir, prev_alias, (five_at, seven_at))
     {
         return false;
@@ -1327,11 +1342,14 @@ fn record_quota_diag(
                                         (data.five_hour_resets_at, data.seven_day_resets_at),
                                         now_ms / 1000,
                                     )
-                                    && !on_prev_cadence(
-                                        dir,
-                                        p,
-                                        (data.five_hour_resets_at, data.seven_day_resets_at),
-                                        now_ms / 1000,
+                                    && matches!(
+                                        on_prev_cadence(
+                                            dir,
+                                            p,
+                                            (data.five_hour_resets_at, data.seven_day_resets_at),
+                                            now_ms / 1000,
+                                        ),
+                                        Some(false)
                                     )
                             }) && cadence_vs_file(
                                 dir,
@@ -7230,18 +7248,16 @@ mod tests {
         // already have rolled over, so a reading one period later is still
         // the old account's, not a new account's coincidence
         let (_b, dir) = gate_setup(snap_with("acct-a", Some(Q_NOW + 5), Q_NOW - 86_400));
-        assert!(on_prev_cadence(
-            &dir,
-            "acct-a",
-            (Some(Q_NOW + 18_005), None),
-            Q_NOW
-        ));
-        assert!(!on_prev_cadence(
-            &dir,
-            "acct-a",
-            (Some(Q_NOW + 7_200), None),
-            Q_NOW
-        ));
+        assert_eq!(
+            on_prev_cadence(&dir, "acct-a", (Some(Q_NOW + 18_005), None), Q_NOW),
+            Some(true)
+        );
+        // off periodic cadence on an expired window: inconclusive, not a
+        // conclusive ruling-out
+        assert_eq!(
+            on_prev_cadence(&dir, "acct-a", (Some(Q_NOW + 7_200), None), Q_NOW),
+            None
+        );
     }
 
     #[test]
@@ -7370,6 +7386,47 @@ mod tests {
         );
         assert_eq!(why, Some(SKIP_UNVERIFIED));
         assert_eq!(std::fs::read(dir.join("acct-c.json")).unwrap(), c_before);
+        let _ = b;
+    }
+
+    #[test]
+    fn an_expired_prior_window_off_cadence_is_inconclusive_not_a_ruling_out() {
+        // acct-a's 5h window expired 1800s ago and the reading's 5h window
+        // restarted off acct-a's recorded cadence (idle time): nothing
+        // conclusively rules acct-a out, so the reading is held even though
+        // it matches acct-b's live window
+        let now_ms = Q_NOW * 1000;
+        let (b, dir) = gate_setup(snap_with("acct-a", Some(Q_NOW - 1800), Q_NOW - 86_400));
+        let usage = dir.parent().unwrap();
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-a", now_ms - 100_000).unwrap();
+        crate::usage::quota::merge_snapshot_with_warn(
+            &dir,
+            &snap_with("acct-b", Some(Q_NOW + 18_000), Q_NOW - 86_400),
+            None,
+        )
+        .unwrap();
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-b", now_ms - 10_000).unwrap();
+        let b_before = std::fs::read(dir.join("acct-b.json")).unwrap();
+        let mut d = StatusInput {
+            five_hour_pct: Some(0.5),
+            five_hour_resets_at: Some(Q_NOW + 18_000),
+            seven_day_pct: None,
+            seven_day_resets_at: None,
+            session_started_ms: Some(now_ms - 100_000),
+            process_started_ms: Some(now_ms - 100_000),
+            ..Default::default()
+        };
+        let why = record_quota_diag(
+            &mut d,
+            &dir,
+            Some(&ident("acct-b", None)),
+            "1a2b3c4d",
+            "s1",
+            now_ms,
+        )
+        .1;
+        assert_eq!(why, Some(SKIP_UNVERIFIED));
+        assert_eq!(std::fs::read(dir.join("acct-b.json")).unwrap(), b_before);
         let _ = b;
     }
 
