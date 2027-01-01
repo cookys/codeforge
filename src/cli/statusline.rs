@@ -3688,7 +3688,7 @@ mod tests {
                 rendered.push(render(&format!("personal-{suffix}"), width, &rivals));
             }
             for (i, r) in rendered.iter().enumerate() {
-                for (j, o) in rendered.iter().enumerate().skip(i + 1) {
+                for o in rendered.iter().skip(i + 1) {
                     assert_ne!(r, o, "five-way width {width}: {rendered:?}");
                 }
             }
