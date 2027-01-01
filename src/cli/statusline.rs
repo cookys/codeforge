@@ -845,7 +845,7 @@ fn cadence_vs_file(
     let Some(file) = read_own(dir, alias) else {
         return false;
     };
-    let real = |v: Option<i64>| v.filter(|v| *v < crate::usage::quota::RESET_SENTINEL_S);
+    let real = |v: Option<i64>| v.filter(|v| *v > 0 && *v < crate::usage::quota::RESET_SENTINEL_S);
     let (five_at, seven_at) = (real(five_at), real(seven_at));
     // every incoming window, whether the file has it or not, must be a live
     // window resetting within the next period
@@ -854,6 +854,19 @@ fn cadence_vs_file(
         .any(|(cur, period)| {
             cur.is_some_and(|cur| cur <= now_s || cur - now_s > period + SAME_WINDOW_S)
         })
+    {
+        return false;
+    }
+    // every incoming window must be one the file has: a window the file has not
+    // recorded leaves that reset with no account to vouch for it. A window the
+    // file has but the reading omits is simply unreported this turn.
+    if [(five_at, 5 * 3600), (seven_at, 7 * 86_400)]
+        .into_iter()
+        .zip([
+            real(file.five_hour.as_ref().map(|w| w.resets_at)),
+            real(file.seven_day.as_ref().map(|w| w.resets_at)),
+        ])
+        .any(|((cur, _), f)| cur.is_some() && f.is_none())
     {
         return false;
     }
@@ -920,7 +933,7 @@ fn resets_changed_from_recorded(
             Some(None)
         } else {
             match v.parse::<i64>() {
-                Ok(n) => Some((n < crate::usage::quota::RESET_SENTINEL_S).then_some(n)),
+                Ok(n) => Some((n > 0 && n < crate::usage::quota::RESET_SENTINEL_S).then_some(n)),
                 Err(_) => None,
             }
         }
@@ -978,8 +991,13 @@ fn relogin_evidence(
         return false;
     };
     // the upstream year-2100 marker means "never resets": not a window at all
-    let real = |v: Option<i64>| v.filter(|v| *v < crate::usage::quota::RESET_SENTINEL_S);
+    let real = |v: Option<i64>| v.filter(|v| *v > 0 && *v < crate::usage::quota::RESET_SENTINEL_S);
     let (five_at, seven_at) = (real(five_at), real(seven_at));
+    // the reading must not still fit the previous account's current file: a
+    // reading both accounts match is ambiguous, not evidence of a switch
+    if reading_fits(dir, prev_alias, (five_at, seven_at), now_s) {
+        return false;
+    }
     // every incoming window, whether the file has it or not, must be a live window
     // resetting within the next period: a reset days ahead is no account's window
     for (cur, period) in [(five_at, 5 * 3600), (seven_at, 7 * 86_400)] {
@@ -1051,7 +1069,7 @@ fn relogin_evidence(
             Some(None)
         } else {
             match v.parse::<i64>() {
-                Ok(n) => Some((n < crate::usage::quota::RESET_SENTINEL_S).then_some(n)),
+                Ok(n) => Some((n > 0 && n < crate::usage::quota::RESET_SENTINEL_S).then_some(n)),
                 Err(_) => None,
             }
         }
@@ -1234,8 +1252,10 @@ fn record_quota_diag(
                             // account's, even if the old file has moved on since; the
                             // recorded entry must be the gate's own binding, or the
                             // fallback fails closed
-                            && recorded_prev.as_ref().is_some_and(|(rp, fp, _)| {
+                            && recorded_prev.as_ref().is_some_and(|(rp, fp, at_ms)| {
                                 rp.as_str() == p
+                                    && *at_ms > 0
+                                    && login_since_ms.is_some_and(|since| since > *at_ms)
                                     && resets_changed_from_recorded(
                                         fp,
                                         (data.five_hour_resets_at, data.seven_day_resets_at),
@@ -2865,7 +2885,8 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
                     {
                         pool.rsplit_once('-').unwrap().1.to_string()
                     }
-                    // Four or five columns: the suffix tail alone, not a prefix cut.
+                    // Four or five columns: head and tail of the suffix, so a
+                    // last-six collision still renders differently.
                     None if pool_budget >= 4
                         && pool.starts_with("personal-")
                         && pool.rsplit_once('-').is_some_and(|(_, s)| {
@@ -2873,7 +2894,9 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
                         }) =>
                     {
                         let suffix = pool.rsplit_once('-').unwrap().1;
-                        suffix[suffix.len() - pool_budget..].to_string()
+                        let head_n = (pool_budget / 2).clamp(1, 4);
+                        let tail_n = pool_budget - head_n - 1;
+                        format!("{}…{}", &suffix[..head_n], &suffix[suffix.len() - tail_n..])
                     }
                     // A full-alias fallback (`acct-XXXXXXXX`) truncated from the right
                     // loses its identity at narrow widths; keep head and tail digits.
