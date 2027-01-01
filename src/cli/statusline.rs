@@ -813,6 +813,21 @@ fn reading_apart_from(
     (f == Some(true) || d == Some(true)) && f != Some(false) && d != Some(false)
 }
 
+/// Every real incoming reset is a live window resetting within the next period
+/// (plus `SAME_WINDOW_S` of slack): a reset days ahead is no account's window.
+fn live_horizon(five_at: Option<i64>, seven_at: Option<i64>, now_s: i64) -> bool {
+    use crate::usage::quota::SAME_WINDOW_S;
+    [(five_at, 5 * 3600), (seven_at, 7 * 86_400)]
+        .into_iter()
+        .all(|(cur, period)| {
+            cur.is_none_or(|cur| {
+                cur > now_s
+                    && cur < crate::usage::quota::RESET_SENTINEL_S
+                    && cur - now_s <= period + SAME_WINDOW_S
+            })
+        })
+}
+
 /// Evidence that a session outliving a login switch just changed hands: the switch to
 /// `own_alias` happened after the reading this session last filed, every reset time
 /// both readings carry differs by at least `SAME_WINDOW_S` (one window rolling over is
@@ -891,10 +906,9 @@ fn relogin_evidence(
             7 * 86_400,
         ),
     ];
-    // Every window both the file and the reading carry must be on cadence, and at
-    // least one such window must exist. A window the reading carries but the file
-    // has not recorded is judged against the recorded fingerprint below instead.
-    // A window the file carries but the reading omits is unchecked: hold.
+    // The reading and the file must carry the same windows, and every shared
+    // window must be on cadence: a window either side lacks leaves that reset
+    // with no account to vouch for it.
     let file_real = [
         real(file.five_hour.as_ref().map(|w| w.resets_at)),
         real(file.seven_day.as_ref().map(|w| w.resets_at)),
@@ -902,24 +916,32 @@ fn relogin_evidence(
     if file_real
         .iter()
         .zip([five_at, seven_at].iter())
-        .any(|(f, c)| f.is_some() && c.is_none())
+        .any(|(f, c)| f.is_some() != c.is_some())
         || cadence.contains(&Some(false))
         || !cadence.contains(&Some(true))
     {
         return false;
     }
-    // fingerprint: five_pct|five_resets_at|seven_pct|seven_resets_at ("-" when absent)
+    // fingerprint: five_pct|five_resets_at|seven_pct|seven_resets_at ("-" when absent).
+    // A field that is neither "-" nor a number is malformed: never guess from it.
+    let parse_reset = |v: &str| -> Option<Option<i64>> {
+        if v == "-" {
+            Some(None)
+        } else {
+            match v.parse::<i64>() {
+                Ok(n) => Some((n < crate::usage::quota::RESET_SENTINEL_S).then_some(n)),
+                Err(_) => None,
+            }
+        }
+    };
     let mut parts = recorded_fp.split('|');
-    let recorded = [
-        parts
-            .nth(1)
-            .and_then(|v| v.parse::<i64>().ok())
-            .filter(|v| *v < crate::usage::quota::RESET_SENTINEL_S),
-        parts
-            .nth(1)
-            .and_then(|v| v.parse::<i64>().ok())
-            .filter(|v| *v < crate::usage::quota::RESET_SENTINEL_S),
-    ];
+    let recorded = match (
+        parts.nth(1).and_then(parse_reset),
+        parts.nth(1).and_then(parse_reset),
+    ) {
+        (Some(a), Some(b)) => [a, b],
+        _ => return false,
+    };
     // At least one recorded window must still be live: once both have expired, the
     // old account's own successors can land on the new account's cadence by chance,
     // and nothing left distinguishes them. That session holds until it is reopened.
@@ -928,24 +950,14 @@ fn relogin_evidence(
     // old account's own successors can land on the new account's cadence by chance,
     // and nothing left distinguishes them. That session holds until it is reopened.
     let mut compared_live_changed = false;
-    let file_real = [
-        real(file.five_hour.as_ref().map(|w| w.resets_at)),
-        real(file.seven_day.as_ref().map(|w| w.resets_at)),
-    ];
-    for (i, (old, cur)) in recorded.into_iter().zip([five_at, seven_at]).enumerate() {
-        match (old, cur) {
-            (Some(old), Some(cur)) => {
-                if cur <= now_s || (cur - old).abs() < SAME_WINDOW_S {
-                    return false;
-                }
-                if old > now_s {
-                    compared_live_changed = true;
-                }
+    for (old, cur) in recorded.into_iter().zip([five_at, seven_at]) {
+        if let (Some(old), Some(cur)) = (old, cur) {
+            if cur <= now_s || (cur - old).abs() < SAME_WINDOW_S {
+                return false;
             }
-            // a window the session never filed under the old alias proves nothing
-            // about a switch unless the new account's file vouches for it on cadence
-            (None, Some(_)) if file_real[i].is_none() => return false,
-            _ => {}
+            if old > now_s {
+                compared_live_changed = true;
+            }
         }
     }
     compared_live_changed
@@ -1095,6 +1107,11 @@ fn record_quota_diag(
                                     )
                                 })
                         }) || (!crate::usage::quota::file_exists(dir, &acct.alias)
+                            && live_horizon(
+                                data.five_hour_resets_at,
+                                data.seven_day_resets_at,
+                                now_ms / 1000,
+                            )
                             && reading_apart_from(
                                 dir,
                                 p,
@@ -2697,17 +2714,22 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
                     }
                     // A full-alias fallback (`acct-XXXXXXXX`) truncated from the right
                     // loses its identity at narrow widths; keep head and tail digits.
+                    // The suffix is only trusted as ASCII hex: slicing bytes of a
+                    // multibyte pool name would panic.
                     None if pool_budget >= 6
                         && pool.starts_with("acct-")
-                        && pool.rsplit_once('-').is_some_and(|(_, s)| s.len() == 8) =>
+                        && pool.rsplit_once('-').is_some_and(|(_, s)| {
+                            s.len() == 8 && s.chars().all(|c| c.is_ascii_hexdigit())
+                        }) =>
                     {
                         let hex = pool.rsplit_once('-').unwrap().1;
-                        let head_n = (pool_budget - 5).clamp(1, 4);
-                        format!(
-                            "{}…{}",
-                            hex.chars().take(head_n).collect::<String>(),
-                            &hex[hex.len() - 4..]
-                        )
+                        if pool_budget >= 8 {
+                            hex.to_string()
+                        } else {
+                            let head_n = (pool_budget / 2).clamp(1, 4);
+                            let tail_n = pool_budget - head_n - 1;
+                            format!("{}…{}", &hex[..head_n], &hex[hex.len() - tail_n..])
+                        }
                     }
                     None => shorten_str(&pool, pool_budget),
                 }
@@ -5808,6 +5830,11 @@ mod tests {
         // B already has its real 6% window (what every other host shows). The same render must
         // leave that file untouched and draw it, not A's 96%.
         let mut on_disk = quota_snap("acct-bbbbbbbb", 0.06, week);
+        on_disk.five_hour = Some(crate::usage::quota::Window {
+            pct: 0.5,
+            resets_at: Q_NOW + 3 * 3600,
+            seen: None,
+        });
         on_disk.written_at_ms = now_ms - 5_000;
         on_disk.root = Some(root.into());
         crate::live::write_live_json(&dir, "acct-bbbbbbbb.json", &on_disk.to_json()).unwrap();
@@ -5826,7 +5853,8 @@ mod tests {
             before_b
         );
         assert_eq!(still.seven_day_pct, Some(0.06));
-        assert_eq!(still.five_hour_pct, None);
+        assert_eq!(still.five_hour_pct, Some(0.5));
+        assert_eq!(still.five_hour_resets_at, Some(Q_NOW + 3 * 3600));
         // S makes a new API call after the switch: that reading is B's (its own 5h
         // anchor too) and is filed under B.
         record_quota(
