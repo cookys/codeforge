@@ -846,6 +846,17 @@ fn cadence_vs_file(
         return false;
     };
     let real = |v: Option<i64>| v.filter(|v| *v < crate::usage::quota::RESET_SENTINEL_S);
+    let (five_at, seven_at) = (real(five_at), real(seven_at));
+    // every incoming window, whether the file has it or not, must be a live
+    // window resetting within the next period
+    if [(five_at, 5 * 3600), (seven_at, 7 * 86_400)]
+        .into_iter()
+        .any(|(cur, period)| {
+            cur.is_some_and(|cur| cur <= now_s || cur - now_s > period + SAME_WINDOW_S)
+        })
+    {
+        return false;
+    }
     let on = |file_at: Option<i64>, cur: Option<i64>, period: i64| -> Option<bool> {
         let (Some(file_at), Some(cur)) = (file_at, cur) else {
             return None;
@@ -876,7 +887,12 @@ fn cadence_vs_file(
             7 * 86_400,
         ),
     ];
-    checks.contains(&Some(true)) && !checks.contains(&Some(false))
+    // at least one shared file window must still be live: an entirely expired
+    // snapshot proves nothing by periodic alignment alone
+    let any_live = [file.five_hour.as_ref(), file.seven_day.as_ref()]
+        .iter()
+        .any(|w| w.is_some_and(|w| w.resets_at > now_s));
+    any_live && checks.contains(&Some(true)) && !checks.contains(&Some(false))
 }
 
 /// True when the reading's resets differ from the reset times in this session's
@@ -892,6 +908,11 @@ fn resets_changed_from_recorded(
     if parts.len() != 4 {
         return false;
     }
+    let pct_ok = |v: &str| v == "-" || v.parse::<f64>().is_ok_and(|n| n.is_finite());
+    if !pct_ok(parts[0]) || !pct_ok(parts[2]) {
+        return false;
+    }
+    let real = |v: Option<i64>| v.filter(|v| *v < crate::usage::quota::RESET_SENTINEL_S);
     let parse = |v: &str| -> Option<Option<i64>> {
         if v == "-" {
             Some(None)
@@ -906,13 +927,18 @@ fn resets_changed_from_recorded(
         (Some(a), Some(b)) => [a, b],
         _ => return false,
     };
-    recorded
-        .into_iter()
-        .zip([five_at, seven_at])
-        .all(|(old, cur)| {
-            matches!((old, cur), (Some(old), Some(cur))
-                if cur > now_s && (cur - old).abs() >= SAME_WINDOW_S)
-        })
+    let mut compared_live_changed = false;
+    for (old, cur) in recorded.into_iter().zip([real(five_at), real(seven_at)]) {
+        if let (Some(old), Some(cur)) = (old, cur) {
+            if cur <= now_s || (cur - old).abs() < SAME_WINDOW_S {
+                return false;
+            }
+            if old > now_s {
+                compared_live_changed = true;
+            }
+        }
+    }
+    compared_live_changed
 }
 
 /// Evidence that a session outliving a login switch just changed hands: the switch to
@@ -1203,12 +1229,9 @@ fn record_quota_diag(
                                 now_ms / 1000,
                             )
                             // a reading still carrying the recorded resets is the old
-                            // account's, even if the old file has moved on since; a
-                            // recorded fingerprint that is not four fields carries
-                            // no resets to contradict, so the apart check decides
+                            // account's, even if the old file has moved on since
                             && recorded_prev.as_ref().is_none_or(|(rp, fp, _)| {
                                 rp.as_str() != p
-                                    || fp.split('|').count() != 4
                                     || resets_changed_from_recorded(
                                         fp,
                                         (data.five_hour_resets_at, data.seven_day_resets_at),
@@ -2833,6 +2856,14 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
                     {
                         pool.rsplit_once('-').unwrap().1.to_string()
                     }
+                    // Four or five columns: the suffix tail alone, not a prefix cut.
+                    None if pool_budget >= 4
+                        && pool.starts_with("personal-")
+                        && pool.rsplit_once('-').is_some_and(|(_, s)| s.len() == 6) =>
+                    {
+                        let suffix = pool.rsplit_once('-').unwrap().1;
+                        suffix[suffix.len() - pool_budget..].to_string()
+                    }
                     // A full-alias fallback (`acct-XXXXXXXX`) truncated from the right
                     // loses its identity at narrow widths; keep head and tail digits.
                     // The suffix is only trusted as ASCII hex: slicing bytes of a
@@ -2851,6 +2882,15 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
                             let tail_n = pool_budget - head_n - 1;
                             format!("{}…{}", &hex[..head_n], &hex[hex.len() - tail_n..])
                         }
+                    }
+                    None if pool_budget >= 4
+                        && pool.starts_with("acct-")
+                        && pool.rsplit_once('-').is_some_and(|(_, s)| {
+                            s.len() == 8 && s.chars().all(|c| c.is_ascii_hexdigit())
+                        }) =>
+                    {
+                        let hex = pool.rsplit_once('-').unwrap().1;
+                        hex[hex.len() - pool_budget..].to_string()
                     }
                     None => shorten_str(&pool, pool_budget),
                 }
@@ -6679,24 +6719,45 @@ mod tests {
     #[test]
     fn an_old_process_writes_the_first_file_of_a_switched_login() {
         let now_ms = Q_NOW * 1000;
-        let (_b, dir, a_before) = switched_login();
-        let old = Some(now_ms - 60_000);
+        let (b, dir) = gate_setup(snap_with("acct-a", None, Q_NOW + 86_400));
+        let usage = dir.parent().unwrap();
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-a", now_ms - 200_000).unwrap();
+        // a real first run under acct-a: the session's fingerprint carries its resets
+        let born = Some(now_ms - 100_000);
+        assert_eq!(
+            gate_run(
+                &dir,
+                "acct-a",
+                Q_NOW + 3600,
+                Q_NOW + 86_400,
+                (born, born),
+                now_ms
+            ),
+            None
+        );
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-b", now_ms + 5_000).unwrap();
+        let a_before = std::fs::read(dir.join("acct-a.json")).unwrap();
+        let old = Some(now_ms - 100_000);
         let why = gate_run(
             &dir,
             "acct-b",
-            Q_NOW + 7200,
+            Q_NOW + 3 * 3600,
             Q_NOW + 5 * 86_400,
             (old, old),
-            now_ms,
+            now_ms + 10_000,
         );
         assert_eq!(why, None);
         let filed = crate::usage::quota::read_own(&dir, "acct-b").unwrap();
-        assert_eq!(filed.five_hour.as_ref().unwrap().resets_at, Q_NOW + 7200);
+        assert_eq!(
+            filed.five_hour.as_ref().unwrap().resets_at,
+            Q_NOW + 3 * 3600
+        );
         assert_eq!(
             filed.seven_day.as_ref().unwrap().resets_at,
             Q_NOW + 5 * 86_400
         );
         assert_eq!(std::fs::read(dir.join("acct-a.json")).unwrap(), a_before);
+        let _ = b;
     }
 
     // fleet 01MAPK8JASSC8, the old rule intact: a reading that agrees with acct-a's live
