@@ -916,14 +916,13 @@ fn on_prev_cadence(
         if cur <= now_s || cur - now_s > period + SAME_WINDOW_S {
             return Some(false);
         }
-        if file_at > now_s {
+        if file_at > now_s + SAME_WINDOW_S {
             Some((cur - file_at).abs() < SAME_WINDOW_S)
         } else {
-            // no "at least one whole period elapsed" demand here: a cur only
-            // just past `file_at` is the same window with jitter across
-            // `now_s`, which is the old account's reading, not a successor
-            let delta = cur - file_at;
-            let rem = delta % period;
+            // a file window within `SAME_WINDOW_S` of `now_s` may already
+            // have rolled over under clock skew: judge it periodically, so
+            // its successor is still recognised as the old account's
+            let rem = (cur - file_at).rem_euclid(period);
             Some(rem < SAME_WINDOW_S || period - rem < SAME_WINDOW_S)
         }
     };
@@ -1087,13 +1086,16 @@ fn relogin_evidence(
     // compared, and changed: once every compared recorded window has expired, the
     // old account's own successors can land on the new account's cadence by chance,
     // and nothing left distinguishes them. That session holds until it is reopened.
+    // "Live" means more than `SAME_WINDOW_S` past `now_s`: a window that
+    // close may already have rolled over under clock skew, and its successor
+    // is not a switch.
     let mut compared_live_changed = false;
     for (old, cur) in recorded.into_iter().zip([five_at, seven_at]) {
         if let (Some(old), Some(cur)) = (old, cur) {
             if cur <= now_s || (cur - old).abs() < SAME_WINDOW_S {
                 return false;
             }
-            if old > now_s {
+            if old > now_s + SAME_WINDOW_S {
                 compared_live_changed = true;
             }
         }
@@ -1263,21 +1265,26 @@ fn record_quota_diag(
                         // let the old account's reading ride one shared live
                         // window into the new account's file.
                         let start = data.process_started_ms.or(data.session_started_ms);
-                        let prev_login = logins::read(parent, root)
+                        // every alias before the current login: a process
+                        // surviving several switches may still serve any of
+                        // them, not just the one right before this login
+                        let prior: Vec<String> = logins::read(parent, root)
                             .ok()
-                            .and_then(|t| t.prev_alias().map(str::to_string));
+                            .map(|t| t.prior_aliases(&acct.alias))
+                            .unwrap_or_default();
                         let predates = match (start, login_since_ms) {
                             (Some(s), Some(ls)) => s < ls.saturating_add(PROC_START_MARGIN_MS),
-                            (None, Some(_)) => prev_login.is_some(),
+                            (None, Some(_)) => !prior.is_empty(),
                             _ => false,
                         };
                         if predates {
-                            // the login before this one is the account this process
-                            // may still serve: a reading that fits its file, or
-                            // sits on its cadence as a successor of an expired
-                            // window, is that account's, whatever this account shares
-                            prev_login.as_deref().is_none_or(|p| {
-                                p != acct.alias.as_str()
+                            // a reading that fits any prior account's file,
+                            // or sits on its cadence as a successor of an
+                            // expired window, is that account's, whatever
+                            // this account shares; a prior file that cannot
+                            // be read cannot be checked, so hold
+                            prior.iter().all(|p| {
+                                crate::usage::quota::read_own(dir, p).is_some()
                                     && !reading_fits(
                                         dir,
                                         p,
@@ -2688,15 +2695,39 @@ pub(crate) fn pool_label_for(own_pool: Option<&str>, own_org: Option<&str>) -> S
 /// label pick its own pattern can collide too — one label's head can equal
 /// another's tail — so the whole competing set is assigned renders together.
 fn distinct_suffix_render(hex: &str, budget: usize, competitors: &[String]) -> String {
-    // (head_len, tail_len, separator)
+    // (head_len, tail_len, separator): every split that fits `budget`,
+    // with and without the separator, so a suffix has many distinct renders
     let patterns: &[(usize, usize, &str)] = match budget {
-        4 => &[(3, 0, ""), (0, 3, ""), (1, 2, "…"), (2, 1, "…")],
+        4 => &[
+            (3, 0, ""),
+            (0, 3, ""),
+            (1, 2, "…"),
+            (2, 1, "…"),
+            (3, 0, "…"),
+            (0, 3, "…"),
+            (1, 1, "…"),
+            (2, 0, "…"),
+            (0, 2, "…"),
+            (1, 0, "…"),
+            (0, 1, "…"),
+        ],
         _ => &[
             (4, 0, ""),
             (0, 4, ""),
             (1, 3, "…"),
             (2, 2, "…"),
             (3, 1, "…"),
+            (4, 0, "…"),
+            (0, 4, "…"),
+            (1, 2, "…"),
+            (2, 1, "…"),
+            (3, 0, "…"),
+            (0, 3, "…"),
+            (1, 1, "…"),
+            (2, 0, "…"),
+            (0, 2, "…"),
+            (1, 0, "…"),
+            (0, 1, "…"),
         ],
     };
     let render = |s: &str, (head, tail, sep): &(usize, usize, &str)| -> String {
@@ -2721,10 +2752,11 @@ fn distinct_suffix_render(hex: &str, budget: usize, competitors: &[String]) -> S
     // Assign each suffix the first pattern-render not already taken, in
     // sorted order: every account sees the same set, so all agree on the
     // assignment, and no two accounts render the same label even when no
-    // single pattern separates the whole set.
+    // single pattern separates the whole set. If every pattern is taken,
+    // the sorted position is still distinct by construction.
     let mut used: Vec<String> = Vec::new();
     let mut assigned = String::new();
-    for s in &set {
+    for (pos, s) in set.iter().enumerate() {
         let mut pick: Option<String> = None;
         for pattern in patterns {
             let r = render(s, pattern);
@@ -2733,7 +2765,12 @@ fn distinct_suffix_render(hex: &str, budget: usize, competitors: &[String]) -> S
                 break;
             }
         }
-        let r = pick.unwrap_or_else(|| render(s, &patterns[0]));
+        let r = pick.unwrap_or_else(|| {
+            let fb = format!("…{pos}");
+            fb.chars()
+                .skip(fb.chars().count().saturating_sub(budget))
+                .collect()
+        });
         if *s == hex {
             assigned = r.clone();
         }
@@ -7078,6 +7115,108 @@ mod tests {
         assert_eq!(why, Some(SKIP_UNVERIFIED));
         assert_eq!(std::fs::read(dir.join("acct-b.json")).unwrap(), b_before);
         let _ = b;
+    }
+
+    #[test]
+    fn a_previous_account_without_a_file_cannot_be_checked_so_the_reading_held() {
+        // acct-a was logged in but never filed a snapshot: neither previous-
+        // account check can see it, so a coincidental cadence match with
+        // acct-b's file must not file acct-a's reading under acct-b
+        let now_ms = Q_NOW * 1000;
+        let (b, dir) = gate_setup(snap_with("acct-b", Some(Q_NOW + 14_400), Q_NOW + 518_400));
+        let usage = dir.parent().unwrap();
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-a", now_ms - 100_000).unwrap();
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-b", now_ms - 10_000).unwrap();
+        let b_before = std::fs::read(dir.join("acct-b.json")).unwrap();
+        let old = Some(now_ms - 100_000);
+        let why = gate_run(
+            &dir,
+            "acct-b",
+            Q_NOW + 14_400,
+            Q_NOW + 518_400,
+            (old, old),
+            now_ms,
+        );
+        assert_eq!(why, Some(SKIP_UNVERIFIED));
+        assert_eq!(std::fs::read(dir.join("acct-b.json")).unwrap(), b_before);
+        let _ = b;
+    }
+
+    #[test]
+    fn an_unbound_process_from_the_first_login_does_not_file_under_the_third() {
+        // acct-a -> acct-b -> acct-c, the process still serving acct-a: the
+        // exclusion must cover every prior alias, not just acct-b
+        let now_ms = Q_NOW * 1000;
+        let (b, dir) = gate_setup(snap_with("acct-a", Some(Q_NOW - 3600), Q_NOW - 86_400));
+        let usage = dir.parent().unwrap();
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-a", now_ms - 200_000).unwrap();
+        crate::usage::quota::merge_snapshot_with_warn(
+            &dir,
+            &snap_with("acct-b", Some(Q_NOW + 7200), Q_NOW + 86_400),
+            None,
+        )
+        .unwrap();
+        crate::usage::quota::merge_snapshot_with_warn(
+            &dir,
+            &snap_with("acct-c", Some(Q_NOW + 14_400), Q_NOW - 86_400),
+            None,
+        )
+        .unwrap();
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-b", now_ms - 50_000).unwrap();
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-c", now_ms - 10_000).unwrap();
+        let c_before = std::fs::read(dir.join("acct-c.json")).unwrap();
+        let old = Some(now_ms - 150_000);
+        let why = gate_run(
+            &dir,
+            "acct-c",
+            Q_NOW + 14_400,
+            Q_NOW + 518_400,
+            (old, old),
+            now_ms,
+        );
+        assert_eq!(why, Some(SKIP_UNVERIFIED));
+        assert_eq!(std::fs::read(dir.join("acct-c.json")).unwrap(), c_before);
+        let _ = b;
+    }
+
+    #[test]
+    fn on_prev_cadence_sees_a_window_that_just_rolled_over_under_skew() {
+        // the file's 5h window resets 5s from `now`: with clock skew it may
+        // already have rolled over, so a reading one period later is still
+        // the old account's, not a new account's coincidence
+        let (_b, dir) = gate_setup(snap_with("acct-a", Some(Q_NOW + 5), Q_NOW - 86_400));
+        assert!(on_prev_cadence(
+            &dir,
+            "acct-a",
+            (Some(Q_NOW + 18_005), None),
+            Q_NOW
+        ));
+        assert!(!on_prev_cadence(
+            &dir,
+            "acct-a",
+            (Some(Q_NOW + 7_200), None),
+            Q_NOW
+        ));
+    }
+
+    #[test]
+    fn relogin_evidence_does_not_count_a_recorded_window_inside_skew_as_live() {
+        // recorded 5h resets 5s from `now`: it may already have rolled over,
+        // so its successor proves nothing; with the 7d window already
+        // expired, no live recorded window remains to compare
+        let (_b, dir) = gate_setup(snap_with("acct-b", Some(Q_NOW - 3600), Q_NOW - 86_400));
+        let now_ms = Q_NOW * 1000;
+        assert!(!relogin_evidence(
+            &dir,
+            "acct-a",
+            &format!("0.5|{}|0.5|{}", Q_NOW + 5, Q_NOW - 86_400),
+            now_ms - 100_000,
+            now_ms - 10_000,
+            "acct-b",
+            Some("acct-a"),
+            (Some(Q_NOW + 14_400), Some(Q_NOW + 518_400)),
+            Q_NOW,
+        ));
     }
 
     #[test]

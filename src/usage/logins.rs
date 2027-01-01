@@ -66,6 +66,18 @@ impl Timeline {
             .filter(|a| valid_alias(a))
     }
 
+    /// Every distinct alias in the timeline except `current`, in first-seen
+    /// order: accounts a process surviving several switches may still serve.
+    pub fn prior_aliases(&self, current: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for e in &self.entries {
+            if e.alias != current && valid_alias(&e.alias) && !out.iter().any(|a| a == &e.alias) {
+                out.push(e.alias.clone());
+            }
+        }
+        out
+    }
+
     fn to_json(&self) -> Value {
         json!({
             "entries": self.entries.iter().map(|e| json!({
