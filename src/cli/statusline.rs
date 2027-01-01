@@ -787,35 +787,15 @@ fn reading_apart_from(
     (f == Some(true) || d == Some(true)) && f != Some(false) && d != Some(false)
 }
 
-/// True when a stdin reading contradicts `alias`'s file: some live window on both sides
-/// (the file's still running and the reading's not already past) is dated apart by at
-/// least `SAME_WINDOW_S`. A file with no live window in common says nothing either way.
-fn reading_disagrees_with(
-    dir: &std::path::Path,
-    alias: &str,
-    (five_at, seven_at): (Option<i64>, Option<i64>),
-    now_s: i64,
-) -> bool {
-    use crate::usage::quota::{read_own, SAME_WINDOW_S};
-    let Some(s) = read_own(dir, alias) else {
-        return false;
-    };
-    let apart = |a: Option<i64>, w: &Option<crate::usage::quota::Window>| {
-        matches!((a, w), (Some(a), Some(w)) if w.resets_at > now_s && a > now_s
-            && (a - w.resets_at).abs() >= SAME_WINDOW_S)
-    };
-    apart(five_at, &s.five_hour) || apart(seven_at, &s.seven_day)
-}
-
 /// Evidence that a session outliving a login switch just changed hands: the switch to
 /// `own_alias` happened after the reading this session last filed, every reset time
 /// both readings carry differs by at least `SAME_WINDOW_S` (one window rolling over is
-/// the old account's own next window, not a switch), the own account's file is readable
-/// and none of its live windows contradicts the reading. A process still serving the
-/// old account keeps reporting the old account's windows, so its resets match the
-/// recorded fingerprint and this stays false; a `/login` in the same conversation
-/// switches the next response to the new account, whose windows are dated apart. An
-/// ended reading window is the old account's previous window, never evidence.
+/// the old account's own next window, not a switch), and the reading sits on the own
+/// account's file cadence (same live window, or whole 5h / 7d periods later). A
+/// process still serving the old account keeps reporting the old account's windows,
+/// so its resets match the recorded fingerprint and this stays false; a `/login` in
+/// the same conversation switches the next response to the new account. An ended
+/// reading window is the old account's previous window, never evidence.
 #[allow(clippy::too_many_arguments)]
 fn relogin_evidence(
     dir: &std::path::Path,
@@ -834,22 +814,64 @@ fn relogin_evidence(
     if read_own(dir, own_alias).is_none() {
         return false;
     }
+    // Positive evidence the reading is this account's: each of its windows that the
+    // file also has must sit on the file window's own cadence — the same live window,
+    // or a whole number of 5h / 7d periods later. A reading dated apart from every
+    // window of a stale file, or from no window at all, matches no account.
+    let Some(file) = read_own(dir, own_alias) else {
+        return false;
+    };
+    let on_cadence = |file_at: Option<i64>, cur: Option<i64>, period: i64| -> Option<bool> {
+        let (Some(file_at), Some(cur)) = (file_at, cur) else {
+            return None;
+        };
+        if cur <= now_s {
+            return Some(false);
+        }
+        if file_at > now_s {
+            Some((cur - file_at).abs() < SAME_WINDOW_S)
+        } else {
+            let delta = cur - file_at;
+            if delta <= 0 {
+                return Some(false);
+            }
+            let rem = delta % period;
+            Some(rem < SAME_WINDOW_S || period - rem < SAME_WINDOW_S)
+        }
+    };
+    let cadence = [
+        on_cadence(
+            file.five_hour.as_ref().map(|w| w.resets_at),
+            five_at,
+            5 * 3600,
+        ),
+        on_cadence(
+            file.seven_day.as_ref().map(|w| w.resets_at),
+            seven_at,
+            7 * 86_400,
+        ),
+    ];
+    if !cadence.contains(&Some(true)) || cadence.contains(&Some(false)) {
+        return false;
+    }
     // fingerprint: five_pct|five_resets_at|seven_pct|seven_resets_at ("-" when absent)
+    // Both windows must be on the table on both sides: a reading that omits one
+    // cannot prove the switch on it, and a single changed reset is just a rollover.
+    let (Some(five_at), Some(seven_at)) = (five_at, seven_at) else {
+        return false;
+    };
     let mut parts = recorded_fp.split('|');
     let recorded = [
         parts.nth(1).and_then(|v| v.parse::<i64>().ok()),
         parts.nth(1).and_then(|v| v.parse::<i64>().ok()),
     ];
-    let mut compared = false;
     for (old, cur) in recorded.into_iter().zip([five_at, seven_at]) {
-        if let (Some(old), Some(cur)) = (old, cur) {
-            compared = true;
-            if cur <= now_s || (cur - old).abs() < SAME_WINDOW_S {
-                return false;
-            }
+        let Some(old) = old else { return false };
+        if cur <= now_s || (cur - old).abs() < SAME_WINDOW_S {
+            return false;
         }
     }
-    compared && !reading_disagrees_with(dir, own_alias, (five_at, seven_at), now_s)
+    true
 }
 
 /// True when a stdin reading's reset times match the `prev` account's snapshot and not the
@@ -2565,6 +2587,18 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
                         shorten_str(name, pool_budget.saturating_sub(vis(POOL_WARN_MARK))),
                         POOL_WARN_MARK
                     ),
+                    // `personal-XXXX` carries its disambiguating suffix at the tail;
+                    // keep it and shrink only the head, as with the warn mark.
+                    None if pool.starts_with("personal-")
+                        && pool.rsplit_once('-').is_some_and(|(_, s)| s.len() == 4) =>
+                    {
+                        let (head, suffix) = pool.rsplit_once('-').unwrap();
+                        format!(
+                            "{}-{}",
+                            shorten_str(head, pool_budget.saturating_sub(5)),
+                            suffix
+                        )
+                    }
                     None => shorten_str(&pool, pool_budget),
                 }
             } else {
@@ -6448,21 +6482,20 @@ mod tests {
         let now_ms = Q_NOW * 1000;
         let (_b, dir, a_before) = relogin_setup();
         let old = Some(now_ms - 100_000);
+        // acct-b's stale file: five Q_NOW-3600, seven Q_NOW-60 — the next windows on
+        // its own cadence are Q_NOW+14400 and Q_NOW+604740
         let why = gate_run(
             &dir,
             "acct-b",
-            Q_NOW + 7200,
-            Q_NOW + 5 * 86_400,
+            Q_NOW + 14_400,
+            Q_NOW + 604_740,
             (old, old),
             now_ms + 10_000,
         );
         assert_eq!(why, None, "{why:?}");
         let filed = crate::usage::quota::read_own(&dir, "acct-b").unwrap();
-        assert_eq!(filed.five_hour.as_ref().unwrap().resets_at, Q_NOW + 7200);
-        assert_eq!(
-            filed.seven_day.as_ref().unwrap().resets_at,
-            Q_NOW + 5 * 86_400
-        );
+        assert_eq!(filed.five_hour.as_ref().unwrap().resets_at, Q_NOW + 14_400);
+        assert_eq!(filed.seven_day.as_ref().unwrap().resets_at, Q_NOW + 604_740);
         assert_eq!(std::fs::read(dir.join("acct-a.json")).unwrap(), a_before);
     }
 
@@ -6511,18 +6544,15 @@ mod tests {
             gate_run(
                 &dir,
                 "acct-b",
-                Q_NOW + 7200,
-                Q_NOW + 5 * 86_400,
+                Q_NOW + 14_400,
+                Q_NOW + 604_740,
                 (old, old),
                 now_ms + 20_000
             ),
             None
         );
         let filed = crate::usage::quota::read_own(&dir, "acct-b").unwrap();
-        assert_eq!(
-            filed.seven_day.as_ref().unwrap().resets_at,
-            Q_NOW + 5 * 86_400
-        );
+        assert_eq!(filed.seven_day.as_ref().unwrap().resets_at, Q_NOW + 604_740);
     }
 
     // Only the 5h window rolled over; the 7d window is still the old account's. That is
@@ -6549,6 +6579,31 @@ mod tests {
                 .resets_at,
             Q_NOW - 60
         );
+    }
+
+    // A reading carrying only one window cannot prove the switch on the other, so it
+    // stays held even when that one window sits on the new account's cadence.
+    #[test]
+    fn a_single_window_reading_does_not_file_the_new_account() {
+        let now_ms = Q_NOW * 1000;
+        let (_b, dir, _a_before) = relogin_setup();
+        let mut d = StatusInput {
+            seven_day_pct: Some(0.5),
+            seven_day_resets_at: Some(Q_NOW + 604_740),
+            session_started_ms: Some(now_ms - 100_000),
+            process_started_ms: Some(now_ms - 100_000),
+            ..Default::default()
+        };
+        let why = record_quota_diag(
+            &mut d,
+            &dir,
+            Some(&ident("acct-b", None)),
+            "1a2b3c4d",
+            "s1",
+            now_ms + 10_000,
+        )
+        .1;
+        assert_eq!(why, Some(SKIP_UNVERIFIED));
     }
 
     // Changed resets are not enough when they contradict the new account's own live
