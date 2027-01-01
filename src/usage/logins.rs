@@ -56,6 +56,37 @@ impl Timeline {
         best.map(|e| e.alias.as_str()).filter(|a| valid_alias(a))
     }
 
+    /// The alias before the current login (second newest entry), or `None` when
+    /// there was no login before this one. A first-file reading must come from
+    /// the login right before the current one, not from one skipped over.
+    pub fn prev_alias(&self) -> Option<&str> {
+        self.entries
+            .get(self.entries.len().checked_sub(2)?)
+            .map(|e| e.alias.as_str())
+            .filter(|a| valid_alias(a))
+    }
+
+    /// True when no login other than the current one was observed after
+    /// `at_ms`: every entry before the last is at or before it. A `/login`
+    /// back into an earlier alias does not make the timeline quiet again.
+    pub fn quiet_since(&self, at_ms: i64) -> bool {
+        self.entries
+            .get(..self.entries.len().saturating_sub(1))
+            .is_some_and(|earlier| earlier.iter().all(|e| e.since_ms <= at_ms))
+    }
+
+    /// Every distinct alias in the timeline except `current`, in first-seen
+    /// order: accounts a process surviving several switches may still serve.
+    pub fn prior_aliases(&self, current: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for e in &self.entries {
+            if e.alias != current && valid_alias(&e.alias) && !out.iter().any(|a| a == &e.alias) {
+                out.push(e.alias.clone());
+            }
+        }
+        out
+    }
+
     fn to_json(&self) -> Value {
         json!({
             "entries": self.entries.iter().map(|e| json!({
@@ -304,7 +335,18 @@ pub fn session_gate_at_with(
     // a baseline API time is recorded once (an older file has none) without touching `at_ms`
     let baseline =
         same && api_ms.is_some() && sessions.get(session).is_some_and(|p| p.api_ms.is_none());
-    if !same || fresh || baseline {
+    // a reading with no real reset window (only the year-2100 "never resets"
+    // marker) carries nothing a later switch can be proved against: never
+    // overwrite a useful recorded fingerprint with it. Only for the same
+    // binding: an alias switch must always rebind, or the session stays
+    // filed under the account it left.
+    let useless_overwrite = sessions.get(session).is_some_and(|prev| {
+        prev.alias == alias
+            && !prev.fp.eq(fp)
+            && fp_has_real_reset(&prev.fp)
+            && !fp_has_real_reset(fp)
+    });
+    if (!same || fresh || baseline) && !useless_overwrite {
         let at_ms = match sessions.get(session) {
             Some(prev) if same && !fresh => prev.at_ms,
             _ => now_ms,
@@ -355,6 +397,23 @@ pub fn first_seen_ms(dir: &Path, root: &str, session: &str) -> Option<i64> {
     let name = state_file("sessions", root).ok()?;
     match load_bytes(&dir.join(&name), SESSION_MAX_BYTES) {
         Ok(Loaded::Data(buf)) => parse_sessions(&buf)?.get(session).map(|e| e.at_ms.abs()),
+        _ => None,
+    }
+}
+
+/// The `(alias, fingerprint, at_ms)` this session last filed, or `None` when it has no
+/// entry. A session that outlived a `/login` switch still carries its pre-switch
+/// fingerprint, so comparing a new reading against it says whether the reading changed
+/// hands, and `at_ms` says whether the switch happened after the last filed reading.
+pub fn recorded(dir: &Path, root: &str, session: &str) -> Option<(String, String, i64)> {
+    if !usable_session(session) {
+        return None;
+    }
+    let name = state_file("sessions", root).ok()?;
+    match load_bytes(&dir.join(&name), SESSION_MAX_BYTES) {
+        Ok(Loaded::Data(buf)) => parse_sessions(&buf)?
+            .get(session)
+            .map(|e| (e.alias.clone(), e.fp.clone(), e.at_ms)),
         _ => None,
     }
 }
@@ -445,6 +504,18 @@ pub fn pin_session(dir: &Path, root: &str, session: &str, alias: &str, now_ms: i
 
 fn clean_fp(fp: &str) -> bool {
     !fp.is_empty() && fp.len() <= 256 && !fp.contains('@')
+}
+
+/// True when a fingerprint carries at least one real reset time: a number in
+/// (0, `RESET_SENTINEL_S`). The year-2100 marker means "never resets" and a
+/// non-positive value is broken, so neither counts as a window to compare.
+fn fp_has_real_reset(fp: &str) -> bool {
+    let parts: Vec<&str> = fp.split('|').collect();
+    parts.len() == 4
+        && [parts[1], parts[3]].iter().any(|v| {
+            v.parse::<i64>()
+                .is_ok_and(|n| n > 0 && n < crate::usage::quota::RESET_SENTINEL_S)
+        })
 }
 
 /// A session id as `sanitize_session_id` leaves it: 1–64 of `[A-Za-z0-9_-]`.
@@ -785,6 +856,86 @@ mod tests {
             SessionGate::Merge
         );
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn a_sentinel_only_reading_does_not_overwrite_a_useful_fingerprint() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = rate_fingerprint(Some(0.5), Some(100), Some(0.96), Some(200));
+        assert_eq!(
+            session_gate(dir.path(), ROOT, "sess-s", "acct-aaaaaaaa", &real, 1_000).unwrap(),
+            SessionGate::Merge
+        );
+        // only the year-2100 "never resets" marker: no window a later switch
+        // could be proved against, so the useful fingerprint stays recorded
+        let sentinel = rate_fingerprint(
+            Some(0.5),
+            Some(crate::usage::quota::RESET_SENTINEL_S),
+            Some(0.96),
+            Some(crate::usage::quota::RESET_SENTINEL_S),
+        );
+        assert_eq!(
+            session_gate(
+                dir.path(),
+                ROOT,
+                "sess-s",
+                "acct-aaaaaaaa",
+                &sentinel,
+                2_000
+            )
+            .unwrap(),
+            SessionGate::Merge
+        );
+        assert_eq!(
+            recorded(dir.path(), ROOT, "sess-s"),
+            Some(("acct-aaaaaaaa".to_string(), real.clone(), 1_000))
+        );
+        // a later real reading still replaces it
+        let real2 = rate_fingerprint(Some(0.5), Some(300), Some(0.96), Some(400));
+        assert_eq!(
+            session_gate(dir.path(), ROOT, "sess-s", "acct-aaaaaaaa", &real2, 3_000).unwrap(),
+            SessionGate::Merge
+        );
+        assert_eq!(
+            recorded(dir.path(), ROOT, "sess-s").map(|(_, fp, _)| fp),
+            Some(real2)
+        );
+    }
+
+    #[test]
+    fn a_sentinel_only_reading_still_rebinds_a_switched_alias() {
+        // the sentinel guard protects a useful fingerprint for the same
+        // binding only: a switch to a new alias must rebind even when the
+        // first reading under it carries no real reset window
+        let dir = tempfile::tempdir().unwrap();
+        let real = rate_fingerprint(Some(0.5), Some(100), Some(0.96), Some(200));
+        assert_eq!(
+            session_gate(dir.path(), ROOT, "sess-s", "acct-aaaaaaaa", &real, 1_000).unwrap(),
+            SessionGate::Merge
+        );
+        let sentinel = rate_fingerprint(
+            Some(0.5),
+            Some(crate::usage::quota::RESET_SENTINEL_S),
+            Some(0.96),
+            Some(crate::usage::quota::RESET_SENTINEL_S),
+        );
+        let gate = session_gate_at_with(
+            dir.path(),
+            ROOT,
+            "sess-s",
+            "acct-bbbbbbbb",
+            &sentinel,
+            2_000,
+            None,
+            &|_| false,
+            &|_| true,
+        )
+        .unwrap();
+        assert_eq!(gate.0, SessionGate::Merge);
+        assert_eq!(
+            recorded(dir.path(), ROOT, "sess-s").map(|(alias, _, _)| alias),
+            Some("acct-bbbbbbbb".to_string())
+        );
     }
 
     #[test]
