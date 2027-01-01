@@ -926,9 +926,7 @@ fn on_prev_cadence(
     now_s: i64,
 ) -> Option<bool> {
     use crate::usage::quota::{read_own, SAME_WINDOW_S};
-    let Some(file) = read_own(dir, alias) else {
-        return None;
-    };
+    let file = read_own(dir, alias)?;
     let real = |v: Option<i64>| v.filter(|v| *v > 0 && *v < crate::usage::quota::RESET_SENTINEL_S);
     let on = |file_at: Option<i64>, cur: Option<i64>, period: i64| -> Option<bool> {
         let (Some(file_at), Some(cur)) = (file_at, cur) else {
