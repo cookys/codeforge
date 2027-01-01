@@ -808,7 +808,7 @@ fn relogin_evidence(
     now_s: i64,
 ) -> bool {
     use crate::usage::quota::{read_own, SAME_WINDOW_S};
-    if prev_alias == own_alias || login_since_ms <= recorded_at_ms {
+    if prev_alias == own_alias || recorded_at_ms <= 0 || login_since_ms <= recorded_at_ms {
         return false;
     }
     if read_own(dir, own_alias).is_none() {
@@ -825,7 +825,8 @@ fn relogin_evidence(
         let (Some(file_at), Some(cur)) = (file_at, cur) else {
             return None;
         };
-        if cur <= now_s {
+        // a live window resets within the next period, never arbitrarily far ahead
+        if cur <= now_s || cur - now_s >= period {
             return Some(false);
         }
         if file_at > now_s {
@@ -2608,6 +2609,13 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
                             shorten_str(head, pool_budget.saturating_sub(5)),
                             suffix
                         )
+                    }
+                    // Four or five columns: the suffix alone still tells the two apart.
+                    None if pool_budget >= 4
+                        && pool.starts_with("personal-")
+                        && pool.rsplit_once('-').is_some_and(|(_, s)| s.len() == 4) =>
+                    {
+                        pool.rsplit_once('-').unwrap().1.to_string()
                     }
                     None => shorten_str(&pool, pool_budget),
                 }
@@ -6572,6 +6580,8 @@ mod tests {
     fn a_rolled_over_five_hour_window_alone_does_not_file_the_new_account() {
         let now_ms = Q_NOW * 1000;
         let (_b, dir, _a_before) = relogin_setup();
+        // replace the stale acct-b file outright: merging keeps the older 5h reset
+        std::fs::remove_file(dir.join("acct-b.json")).unwrap();
         crate::usage::quota::merge_snapshot_with_warn(
             &dir,
             &snap_with("acct-b", Some(Q_NOW - 14_400), Q_NOW - 60),
