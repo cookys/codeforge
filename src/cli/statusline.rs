@@ -815,16 +815,103 @@ fn reading_apart_from(
 
 /// Every real incoming reset is a live window resetting within the next period
 /// (plus `SAME_WINDOW_S` of slack): a reset days ahead is no account's window.
+/// Every real incoming reset is a live window resetting within the next period
+/// (plus `SAME_WINDOW_S` of slack): a reset days ahead is no account's window.
+/// The year-2100 sentinel means "never resets" and is not a window to judge.
 fn live_horizon(five_at: Option<i64>, seven_at: Option<i64>, now_s: i64) -> bool {
     use crate::usage::quota::SAME_WINDOW_S;
     [(five_at, 5 * 3600), (seven_at, 7 * 86_400)]
         .into_iter()
         .all(|(cur, period)| {
             cur.is_none_or(|cur| {
-                cur > now_s
-                    && cur < crate::usage::quota::RESET_SENTINEL_S
-                    && cur - now_s <= period + SAME_WINDOW_S
+                cur >= crate::usage::quota::RESET_SENTINEL_S
+                    || (cur > now_s && cur - now_s <= period + SAME_WINDOW_S)
             })
+        })
+}
+
+/// True when every incoming window the file also has sits on that window's
+/// cadence — the same live window, or a whole number of periods later — and at
+/// least one such window exists. A process known to have begun before the login
+/// must not file a reading by matching one live window while another incoming
+/// window is off this account's cadence.
+fn cadence_vs_file(
+    dir: &std::path::Path,
+    alias: &str,
+    (five_at, seven_at): (Option<i64>, Option<i64>),
+    now_s: i64,
+) -> bool {
+    use crate::usage::quota::{read_own, SAME_WINDOW_S};
+    let Some(file) = read_own(dir, alias) else {
+        return false;
+    };
+    let real = |v: Option<i64>| v.filter(|v| *v < crate::usage::quota::RESET_SENTINEL_S);
+    let on = |file_at: Option<i64>, cur: Option<i64>, period: i64| -> Option<bool> {
+        let (Some(file_at), Some(cur)) = (file_at, cur) else {
+            return None;
+        };
+        if cur <= now_s || cur - now_s > period + SAME_WINDOW_S {
+            return Some(false);
+        }
+        if file_at > now_s {
+            Some((cur - file_at).abs() < SAME_WINDOW_S)
+        } else {
+            let delta = cur - file_at;
+            if delta + SAME_WINDOW_S < period {
+                return Some(false);
+            }
+            let rem = delta % period;
+            Some(rem < SAME_WINDOW_S || period - rem < SAME_WINDOW_S)
+        }
+    };
+    let checks = [
+        on(
+            real(file.five_hour.as_ref().map(|w| w.resets_at)),
+            real(five_at),
+            5 * 3600,
+        ),
+        on(
+            real(file.seven_day.as_ref().map(|w| w.resets_at)),
+            real(seven_at),
+            7 * 86_400,
+        ),
+    ];
+    checks.contains(&Some(true)) && !checks.contains(&Some(false))
+}
+
+/// True when the reading's resets differ from the reset times in this session's
+/// recorded fingerprint on both windows it carries. A reading still carrying the
+/// recorded resets is the old account's, whatever its percentages say.
+fn resets_changed_from_recorded(
+    recorded_fp: &str,
+    (five_at, seven_at): (Option<i64>, Option<i64>),
+    now_s: i64,
+) -> bool {
+    use crate::usage::quota::SAME_WINDOW_S;
+    let parts: Vec<&str> = recorded_fp.split('|').collect();
+    if parts.len() != 4 {
+        return false;
+    }
+    let parse = |v: &str| -> Option<Option<i64>> {
+        if v == "-" {
+            Some(None)
+        } else {
+            match v.parse::<i64>() {
+                Ok(n) => Some((n < crate::usage::quota::RESET_SENTINEL_S).then_some(n)),
+                Err(_) => None,
+            }
+        }
+    };
+    let recorded = match (parse(parts[1]), parse(parts[3])) {
+        (Some(a), Some(b)) => [a, b],
+        _ => return false,
+    };
+    recorded
+        .into_iter()
+        .zip([five_at, seven_at])
+        .all(|(old, cur)| {
+            matches!((old, cur), (Some(old), Some(cur))
+                if cur > now_s && (cur - old).abs() >= SAME_WINDOW_S)
         })
 }
 
@@ -924,6 +1011,13 @@ fn relogin_evidence(
     }
     // fingerprint: five_pct|five_resets_at|seven_pct|seven_resets_at ("-" when absent).
     // A field that is neither "-" nor a number is malformed: never guess from it.
+    // a fingerprint is exactly four fields; the percentage fields must be "-"
+    // or a finite number, or the whole thing is malformed and proves nothing
+    let parts: Vec<&str> = recorded_fp.split('|').collect();
+    let pct_ok = |v: &str| v == "-" || v.parse::<f64>().is_ok_and(|n| n.is_finite());
+    if parts.len() != 4 || !pct_ok(parts[0]) || !pct_ok(parts[2]) {
+        return false;
+    }
     let parse_reset = |v: &str| -> Option<Option<i64>> {
         if v == "-" {
             Some(None)
@@ -934,11 +1028,7 @@ fn relogin_evidence(
             }
         }
     };
-    let mut parts = recorded_fp.split('|');
-    let recorded = match (
-        parts.nth(1).and_then(parse_reset),
-        parts.nth(1).and_then(parse_reset),
-    ) {
+    let recorded = match (parse_reset(parts[1]), parse_reset(parts[3])) {
         (Some(a), Some(b)) => [a, b],
         _ => return false,
     };
@@ -1112,6 +1202,19 @@ fn record_quota_diag(
                                 data.seven_day_resets_at,
                                 now_ms / 1000,
                             )
+                            // a reading still carrying the recorded resets is the old
+                            // account's, even if the old file has moved on since; a
+                            // recorded fingerprint that is not four fields carries
+                            // no resets to contradict, so the apart check decides
+                            && recorded_prev.as_ref().is_none_or(|(rp, fp, _)| {
+                                rp.as_str() != p
+                                    || fp.split('|').count() != 4
+                                    || resets_changed_from_recorded(
+                                        fp,
+                                        (data.five_hour_resets_at, data.seven_day_resets_at),
+                                        now_ms / 1000,
+                                    )
+                            })
                             && reading_apart_from(
                                 dir,
                                 p,
@@ -1119,13 +1222,31 @@ fn record_quota_diag(
                                 now_ms / 1000,
                             ))
                     }
-                    // No binding, or bound to this alias: the file fit decides.
-                    _ => reading_fits(
-                        dir,
-                        &acct.alias,
-                        (data.five_hour_resets_at, data.seven_day_resets_at),
-                        now_ms / 1000,
-                    ),
+                    // No binding, or bound to this alias: the file fit decides,
+                    // except a process known to have begun before this login,
+                    // whose reading must sit on this account's cadence on every
+                    // shared window, not just match one live window.
+                    _ => {
+                        let predates = data.process_started_ms.is_some_and(|p| {
+                            login_since_ms
+                                .is_some_and(|s| p < s.saturating_add(PROC_START_MARGIN_MS))
+                        });
+                        if predates {
+                            cadence_vs_file(
+                                dir,
+                                &acct.alias,
+                                (data.five_hour_resets_at, data.seven_day_resets_at),
+                                now_ms / 1000,
+                            )
+                        } else {
+                            reading_fits(
+                                dir,
+                                &acct.alias,
+                                (data.five_hour_resets_at, data.seven_day_resets_at),
+                                now_ms / 1000,
+                            )
+                        }
+                    }
                 }
             };
             match logins::session_gate_at_with(
