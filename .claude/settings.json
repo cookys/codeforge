@@ -49,6 +49,10 @@
     "claude-approvals": "off",
     "eval-builder": "off",
     "workflow-authoring": "off",
-    "loop": "off"
+    "loop": "off",
+    "artifact-design": "off",
+    "artifact-diagramming": "off",
+    "artifact-capabilities": "off",
+    "schedule": "off"
   }
 }
