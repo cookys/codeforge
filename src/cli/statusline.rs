@@ -195,7 +195,19 @@ pub fn run(ctx: &db::Context) -> Result<()> {
                         .map(|o| {
                             if o == crate::usage::alias::ORG_PERSONAL && personal_aliases.len() > 1
                             {
-                                personal_label(o, &s.alias)
+                                let last6 = |a: &str| -> String {
+                                    a.chars()
+                                        .rev()
+                                        .take(6)
+                                        .collect::<String>()
+                                        .chars()
+                                        .rev()
+                                        .collect()
+                                };
+                                let collide = personal_aliases.iter().any(|a| {
+                                    a.as_str() != s.alias.as_str() && last6(a) == last6(&s.alias)
+                                });
+                                personal_label(o, &s.alias, collide)
                             } else {
                                 o.clone()
                             }
@@ -751,12 +763,21 @@ fn reading_fits(
     let Some(s) = read_own(dir, alias) else {
         return false;
     };
+    // the year-2100 sentinel means "never resets": not a window to match on
+    let real = |v: Option<i64>| v.filter(|v| *v < crate::usage::quota::RESET_SENTINEL_S);
     // Some(true) = same window, Some(false) = another window, None = nothing to compare
     let cmp = |a: Option<i64>, w: &Option<crate::usage::quota::Window>| match (a, w) {
-        (Some(a), Some(w)) if w.resets_at > now_s => Some((a - w.resets_at).abs() < SAME_WINDOW_S),
+        (Some(a), Some(w))
+            if w.resets_at > now_s && w.resets_at < crate::usage::quota::RESET_SENTINEL_S =>
+        {
+            Some((a - w.resets_at).abs() < SAME_WINDOW_S)
+        }
         _ => None,
     };
-    let (f, d) = (cmp(five_at, &s.five_hour), cmp(seven_at, &s.seven_day));
+    let (f, d) = (
+        cmp(real(five_at), &s.five_hour),
+        cmp(real(seven_at), &s.seven_day),
+    );
     f != Some(false) && d != Some(false) && (f.is_some() || d.is_some())
 }
 
@@ -778,7 +799,12 @@ fn reading_apart_from(
         return false;
     };
     let cmp = |a: Option<i64>, w: &Option<crate::usage::quota::Window>| match (a, w) {
-        (Some(a), Some(w)) if w.resets_at > now_s && a > now_s => {
+        (Some(a), Some(w))
+            if w.resets_at > now_s
+                && w.resets_at < crate::usage::quota::RESET_SENTINEL_S
+                && a > now_s
+                && a < crate::usage::quota::RESET_SENTINEL_S =>
+        {
             Some((a - w.resets_at).abs() >= SAME_WINDOW_S)
         }
         _ => None,
@@ -828,8 +854,9 @@ fn relogin_evidence(
         let (Some(file_at), Some(cur)) = (file_at, cur) else {
             return None;
         };
-        // a live window resets within the next period, never arbitrarily far ahead
-        if cur <= now_s || cur - now_s > period {
+        // a live window resets within the next period, never arbitrarily far ahead;
+        // SAME_WINDOW_S of slack covers jitter and clock skew
+        if cur <= now_s || cur - now_s > period + SAME_WINDOW_S {
             return Some(false);
         }
         if file_at > now_s {
@@ -838,7 +865,7 @@ fn relogin_evidence(
             // at least one whole period must have elapsed: a delta within
             // SAME_WINDOW_S of zero is the same window, not the next one
             let delta = cur - file_at;
-            if delta < period {
+            if delta + SAME_WINDOW_S < period {
                 return Some(false);
             }
             let rem = delta % period;
@@ -2440,8 +2467,12 @@ fn own_pool_label(data: &StatusInput) -> std::borrow::Cow<'_, str> {
 
 /// The display name for a matched account: when two accounts share the name
 /// `personal`, the row needs the account's last six digits to tell them apart
-/// (four collide too easily between distinct aliases).
-fn personal_label(org: &str, alias: &str) -> String {
+/// (four collide too easily between distinct aliases); if even those collide,
+/// the whole alias is the only thing that still tells them apart.
+fn personal_label(org: &str, alias: &str, collide: bool) -> String {
+    if collide {
+        return alias.to_string();
+    }
     let last6: String = alias
         .chars()
         .rev()
@@ -2611,7 +2642,7 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
                     // `personal-XXXX` carries its disambiguating suffix at the tail;
                     // keep it and shrink only the head, as with the warn mark — but
                     // only when the budget holds the suffix at all.
-                    None if pool_budget >= 7
+                    None if pool_budget >= 8
                         && pool.starts_with("personal-")
                         && pool.rsplit_once('-').is_some_and(|(_, s)| s.len() == 6) =>
                     {
@@ -6468,17 +6499,22 @@ mod tests {
     #[test]
     fn personal_accounts_are_told_apart_by_their_last_six() {
         assert_eq!(
-            personal_label("personal", "acct-4869df20"),
+            personal_label("personal", "acct-4869df20", false),
             "personal-69df20"
         );
         assert_eq!(
-            personal_label("personal", "acct-5505b425"),
+            personal_label("personal", "acct-5505b425", false),
             "personal-05b425"
         );
         // distinct aliases sharing the last four still differ on the last six
         assert_ne!(
-            personal_label("personal", "acct-1234df20"),
-            personal_label("personal", "acct-5678df20")
+            personal_label("personal", "acct-1234df20", false),
+            personal_label("personal", "acct-5678df20", false)
+        );
+        // a last-six collision falls back to the whole alias
+        assert_eq!(
+            personal_label("personal", "acct-1269df20", true),
+            "acct-1269df20"
         );
     }
 
