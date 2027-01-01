@@ -887,12 +887,14 @@ fn cadence_vs_file(
             7 * 86_400,
         ),
     ];
-    // at least one shared file window must still be live: an entirely expired
-    // snapshot proves nothing by periodic alignment alone
+    // at least one shared window must be live in the file and on cadence: an
+    // entirely expired snapshot proves nothing by periodic alignment alone, and
+    // a live window the reading does not carry is not evidence
     let any_live = [file.five_hour.as_ref(), file.seven_day.as_ref()]
         .iter()
-        .any(|w| w.is_some_and(|w| w.resets_at > now_s));
-    any_live && checks.contains(&Some(true)) && !checks.contains(&Some(false))
+        .zip(checks.iter())
+        .any(|(w, c)| *c == Some(true) && w.is_some_and(|w| w.resets_at > now_s));
+    any_live && !checks.contains(&Some(false))
 }
 
 /// True when the reading's resets differ from the reset times in this session's
@@ -1229,10 +1231,12 @@ fn record_quota_diag(
                                 now_ms / 1000,
                             )
                             // a reading still carrying the recorded resets is the old
-                            // account's, even if the old file has moved on since
-                            && recorded_prev.as_ref().is_none_or(|(rp, fp, _)| {
-                                rp.as_str() != p
-                                    || resets_changed_from_recorded(
+                            // account's, even if the old file has moved on since; the
+                            // recorded entry must be the gate's own binding, or the
+                            // fallback fails closed
+                            && recorded_prev.as_ref().is_some_and(|(rp, fp, _)| {
+                                rp.as_str() == p
+                                    && resets_changed_from_recorded(
                                         fp,
                                         (data.five_hour_resets_at, data.seven_day_resets_at),
                                         now_ms / 1000,
@@ -1250,9 +1254,12 @@ fn record_quota_diag(
                     // whose reading must sit on this account's cadence on every
                     // shared window, not just match one live window.
                     _ => {
-                        let predates = data.process_started_ms.is_some_and(|p| {
+                        // known to have begun before this login: by the process time
+                        // when it is known, else by the transcript's creation
+                        let start = data.process_started_ms.or(data.session_started_ms);
+                        let predates = start.is_some_and(|s| {
                             login_since_ms
-                                .is_some_and(|s| p < s.saturating_add(PROC_START_MARGIN_MS))
+                                .is_some_and(|ls| s < ls.saturating_add(PROC_START_MARGIN_MS))
                         });
                         if predates {
                             cadence_vs_file(
@@ -2852,14 +2859,18 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
                     // Six columns: the suffix alone still tells the two apart.
                     None if pool_budget >= 6
                         && pool.starts_with("personal-")
-                        && pool.rsplit_once('-').is_some_and(|(_, s)| s.len() == 6) =>
+                        && pool.rsplit_once('-').is_some_and(|(_, s)| {
+                            s.len() == 6 && s.chars().all(|c| c.is_ascii_hexdigit())
+                        }) =>
                     {
                         pool.rsplit_once('-').unwrap().1.to_string()
                     }
                     // Four or five columns: the suffix tail alone, not a prefix cut.
                     None if pool_budget >= 4
                         && pool.starts_with("personal-")
-                        && pool.rsplit_once('-').is_some_and(|(_, s)| s.len() == 6) =>
+                        && pool.rsplit_once('-').is_some_and(|(_, s)| {
+                            s.len() == 6 && s.chars().all(|c| c.is_ascii_hexdigit())
+                        }) =>
                     {
                         let suffix = pool.rsplit_once('-').unwrap().1;
                         suffix[suffix.len() - pool_budget..].to_string()
@@ -2883,6 +2894,8 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
                             format!("{}…{}", &hex[..head_n], &hex[hex.len() - tail_n..])
                         }
                     }
+                    // Four or five columns: head and tail digits, so a last-six
+                    // collision still renders differently.
                     None if pool_budget >= 4
                         && pool.starts_with("acct-")
                         && pool.rsplit_once('-').is_some_and(|(_, s)| {
@@ -2890,7 +2903,9 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
                         }) =>
                     {
                         let hex = pool.rsplit_once('-').unwrap().1;
-                        hex[hex.len() - pool_budget..].to_string()
+                        let head_n = (pool_budget / 2).clamp(1, 4);
+                        let tail_n = pool_budget - head_n - 1;
+                        format!("{}…{}", &hex[..head_n], &hex[hex.len() - tail_n..])
                     }
                     None => shorten_str(&pool, pool_budget),
                 }
