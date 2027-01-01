@@ -56,6 +56,16 @@ impl Timeline {
         best.map(|e| e.alias.as_str()).filter(|a| valid_alias(a))
     }
 
+    /// The alias before the current login (second newest entry), or `None` when
+    /// there was no login before this one. A first-file reading must come from
+    /// the login right before the current one, not from one skipped over.
+    pub fn prev_alias(&self) -> Option<&str> {
+        self.entries
+            .get(self.entries.len().checked_sub(2)?)
+            .map(|e| e.alias.as_str())
+            .filter(|a| valid_alias(a))
+    }
+
     fn to_json(&self) -> Value {
         json!({
             "entries": self.entries.iter().map(|e| json!({

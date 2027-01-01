@@ -845,6 +845,10 @@ fn cadence_vs_file(
     let Some(file) = read_own(dir, alias) else {
         return false;
     };
+    // a non-positive reset is not an absent window: it is a broken reading
+    if five_at.is_some_and(|v| v <= 0) || seven_at.is_some_and(|v| v <= 0) {
+        return false;
+    }
     let real = |v: Option<i64>| v.filter(|v| *v > 0 && *v < crate::usage::quota::RESET_SENTINEL_S);
     let (five_at, seven_at) = (real(five_at), real(seven_at));
     // every incoming window, whether the file has it or not, must be a live
@@ -978,6 +982,10 @@ fn relogin_evidence(
 ) -> bool {
     use crate::usage::quota::{read_own, SAME_WINDOW_S};
     if prev_alias == own_alias || recorded_at_ms <= 0 || login_since_ms <= recorded_at_ms {
+        return false;
+    }
+    // a non-positive reset is not an absent window: it is a broken reading
+    if five_at.is_some_and(|v| v <= 0) || seven_at.is_some_and(|v| v <= 0) {
         return false;
     }
     if read_own(dir, own_alias).is_none() {
@@ -1154,14 +1162,20 @@ fn record_quota_diag(
     use crate::usage::quota::{merge_snapshot_with_warn, read_others, Seen, Snapshot, Window};
     let window = |pct: Option<f64>, at: Option<i64>, read_at_ms: i64| match (pct, at) {
         // an overrun past the cap is filed as the cap, so the file always reads back
-        (Some(pct), Some(resets_at)) if pct.is_finite() && pct >= 0.0 => Some(Window {
-            pct: pct.min(crate::usage::quota::PCT_CAP),
-            resets_at,
-            seen: Some(Seen {
-                at_ms: read_at_ms,
-                session: session.to_string(),
-            }),
-        }),
+        (Some(pct), Some(resets_at))
+            if pct.is_finite()
+                && pct >= 0.0
+                && resets_at < crate::usage::quota::RESET_SENTINEL_S =>
+        {
+            Some(Window {
+                pct: pct.min(crate::usage::quota::PCT_CAP),
+                resets_at,
+                seen: Some(Seen {
+                    at_ms: read_at_ms,
+                    session: session.to_string(),
+                }),
+            })
+        }
         _ => None,
     };
     // no login: unattributed, nothing written (PM 01M7052H79); the others are still read.
@@ -1254,6 +1268,14 @@ fn record_quota_diag(
                             // fallback fails closed
                             && recorded_prev.as_ref().is_some_and(|(rp, fp, at_ms)| {
                                 rp.as_str() == p
+                                    // the login before this one must be the recorded
+                                    // alias: an intervening login means this reading
+                                    // may belong to that one, not to this account
+                                    && logins::read(parent, root)
+                                        .ok()
+                                        .and_then(|t| t.prev_alias().map(str::to_string))
+                                        .as_deref()
+                                        == Some(p)
                                     && *at_ms > 0
                                     && login_since_ms.is_some_and(|since| since > *at_ms)
                                     && resets_changed_from_recorded(
@@ -1282,7 +1304,21 @@ fn record_quota_diag(
                                 .is_some_and(|ls| s < ls.saturating_add(PROC_START_MARGIN_MS))
                         });
                         if predates {
-                            cadence_vs_file(
+                            // the login before this one is the account this process
+                            // may still serve: a reading that fits its file is
+                            // that account's, whatever this account shares
+                            let prev_login = logins::read(parent, root)
+                                .ok()
+                                .and_then(|t| t.prev_alias().map(str::to_string));
+                            prev_login.as_deref().is_none_or(|p| {
+                                p != acct.alias.as_str()
+                                    && !reading_fits(
+                                        dir,
+                                        p,
+                                        (data.five_hour_resets_at, data.seven_day_resets_at),
+                                        now_ms / 1000,
+                                    )
+                            }) && cadence_vs_file(
                                 dir,
                                 &acct.alias,
                                 (data.five_hour_resets_at, data.seven_day_resets_at),
@@ -2885,8 +2921,8 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
                     {
                         pool.rsplit_once('-').unwrap().1.to_string()
                     }
-                    // Four or five columns: head and tail of the suffix, so a
-                    // last-six collision still renders differently.
+                    // Four or five columns: the front of the suffix, which is
+                    // where colliding last-six values first differ.
                     None if pool_budget >= 4
                         && pool.starts_with("personal-")
                         && pool.rsplit_once('-').is_some_and(|(_, s)| {
@@ -2894,9 +2930,7 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
                         }) =>
                     {
                         let suffix = pool.rsplit_once('-').unwrap().1;
-                        let head_n = (pool_budget / 2).clamp(1, 4);
-                        let tail_n = pool_budget - head_n - 1;
-                        format!("{}…{}", &suffix[..head_n], &suffix[suffix.len() - tail_n..])
+                        suffix[..pool_budget].to_string()
                     }
                     // A full-alias fallback (`acct-XXXXXXXX`) truncated from the right
                     // loses its identity at narrow widths; keep head and tail digits.
