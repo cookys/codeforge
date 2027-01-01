@@ -861,7 +861,7 @@ mod tests {
             SessionGate::Merge
         );
         assert_eq!(
-            recorded(dir.path(), ROOT, "sess-s").map(|(alias, fp, at_ms)| (alias, fp, at_ms)),
+            recorded(dir.path(), ROOT, "sess-s"),
             Some(("acct-aaaaaaaa".to_string(), real.clone(), 1_000))
         );
         // a later real reading still replaces it
