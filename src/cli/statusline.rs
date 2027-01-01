@@ -892,6 +892,27 @@ fn cadence_vs_file(
     any_live && !checks.contains(&Some(false))
 }
 
+/// True when the reading shares at least one real reset window with the
+/// `alias` file, so `reading_fits` / `on_prev_cadence` can actually rule
+/// that account out. With nothing comparable, "not a fit" proves nothing.
+fn has_comparable_window(
+    dir: &std::path::Path,
+    alias: &str,
+    (five_at, seven_at): (Option<i64>, Option<i64>),
+) -> bool {
+    use crate::usage::quota::{read_own, RESET_SENTINEL_S};
+    let Some(file) = read_own(dir, alias) else {
+        return false;
+    };
+    let real = |v: Option<i64>| v.filter(|v| *v > 0 && *v < RESET_SENTINEL_S);
+    let comparable =
+        |f: Option<i64>, cur: Option<i64>| matches!((real(f), real(cur)), (Some(_), Some(_)));
+    comparable(file.five_hour.as_ref().map(|w| w.resets_at), five_at)
+        || comparable(file.seven_day.as_ref().map(|w| w.resets_at), seven_at)
+}
+/// live file window is required: an entirely expired old file still vouches
+/// for its own successors, and a reading on its cadence is ambiguous, not
+/// evidence of a switch.
 /// True when every window the reading shares with the `alias` file sits on
 /// that file's cadence — the same live window, or a whole number of periods
 /// later — with at least one window compared. Unlike [`cadence_vs_file`] no
@@ -959,14 +980,18 @@ fn relogin_evidence(
     login_since_ms: i64,
     own_alias: &str,
     prev_login: Option<&str>,
+    timeline_quiet: bool,
     (five_at, seven_at): (Option<i64>, Option<i64>),
     now_s: i64,
 ) -> bool {
     use crate::usage::quota::{read_own, SAME_WINDOW_S};
-    // the login before this one must be the recorded alias: an intervening
-    // login means this reading may belong to that one, not to this account
+    // the login before this one must be the recorded alias, and no other
+    // login may have intervened since the recorded reading: a re-entry into
+    // that alias after an intervening one still leaves the process free to
+    // serve the intervening account
     if prev_alias == own_alias
         || prev_login != Some(prev_alias)
+        || !timeline_quiet
         || recorded_at_ms <= 0
         || login_since_ms <= recorded_at_ms
     {
@@ -994,6 +1019,7 @@ fn relogin_evidence(
     // accounts match is ambiguous, not evidence of a switch
     if reading_fits(dir, prev_alias, (five_at, seven_at), now_s)
         || on_prev_cadence(dir, prev_alias, (five_at, seven_at), now_s)
+        || !has_comparable_window(dir, prev_alias, (five_at, seven_at))
     {
         return false;
     }
@@ -1233,9 +1259,7 @@ fn record_quota_diag(
                     // share a reset time with it. The switch itself must be proved
                     // (changed resets on this account's cadence).
                     Some(p) if p != acct.alias.as_str() => {
-                        let prev_login = logins::read(parent, root)
-                            .ok()
-                            .and_then(|t| t.prev_alias().map(str::to_string));
+                        let timeline = logins::read(parent, root).ok();
                         recorded_prev.as_ref().is_some_and(|(rp, fp, at_ms)| {
                             rp.as_str() == p
                                 && login_since_ms.is_some_and(|since| {
@@ -1246,7 +1270,11 @@ fn record_quota_diag(
                                         *at_ms,
                                         since,
                                         &acct.alias,
-                                        prev_login.as_deref(),
+                                        timeline
+                                            .as_ref()
+                                            .and_then(|t| t.prev_alias().map(str::to_string))
+                                            .as_deref(),
+                                        timeline.is_some_and(|t| t.quiet_since(*at_ms)),
                                         (data.five_hour_resets_at, data.seven_day_resets_at),
                                         now_ms / 1000,
                                     )
@@ -1285,6 +1313,11 @@ fn record_quota_diag(
                             // be read cannot be checked, so hold
                             prior.iter().all(|p| {
                                 crate::usage::quota::read_own(dir, p).is_some()
+                                    && has_comparable_window(
+                                        dir,
+                                        p,
+                                        (data.five_hour_resets_at, data.seven_day_resets_at),
+                                    )
                                     && !reading_fits(
                                         dir,
                                         p,
@@ -6941,6 +6974,13 @@ mod tests {
     #[test]
     fn relogin_evidence_rejects_a_non_positive_recorded_reset() {
         let (_b, dir) = gate_setup(snap_with("acct-b", Some(Q_NOW - 3600), Q_NOW - 86_400));
+        // the previous account's file, on the recorded fingerprint's windows
+        crate::usage::quota::merge_snapshot_with_warn(
+            &dir,
+            &snap_with("acct-a", Some(Q_NOW + 3600), Q_NOW + 86_400),
+            None,
+        )
+        .unwrap();
         let now_ms = Q_NOW * 1000;
         let incoming = (Some(Q_NOW + 14_400), Some(Q_NOW + 518_400));
         // recorded five is 0: broken, not absent — the live 7d change alone
@@ -6953,6 +6993,7 @@ mod tests {
             now_ms - 10_000,
             "acct-b",
             Some("acct-a"),
+            true,
             incoming,
             Q_NOW,
         ));
@@ -6965,6 +7006,7 @@ mod tests {
             now_ms - 10_000,
             "acct-b",
             Some("acct-a"),
+            true,
             incoming,
             Q_NOW,
         ));
@@ -7214,9 +7256,96 @@ mod tests {
             now_ms - 10_000,
             "acct-b",
             Some("acct-a"),
+            true,
             (Some(Q_NOW + 14_400), Some(Q_NOW + 518_400)),
             Q_NOW,
         ));
+    }
+
+    #[test]
+    fn a_prior_account_with_no_comparable_window_cannot_be_ruled_out() {
+        // acct-a's snapshot has only a seven-day window; the reading has
+        // only a five-hour window matching acct-b's file. Nothing comparable
+        // to acct-a exists, so its checks prove nothing and the reading is
+        // held rather than filed under acct-b
+        let now_ms = Q_NOW * 1000;
+        let (b, dir) = gate_setup(snap_with("acct-a", None, Q_NOW + 86_400));
+        let usage = dir.parent().unwrap();
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-a", now_ms - 100_000).unwrap();
+        crate::usage::quota::merge_snapshot_with_warn(
+            &dir,
+            &snap_with("acct-b", Some(Q_NOW + 14_400), Q_NOW + 86_400),
+            None,
+        )
+        .unwrap();
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-b", now_ms - 10_000).unwrap();
+        let b_before = std::fs::read(dir.join("acct-b.json")).unwrap();
+        let mut d = StatusInput {
+            five_hour_pct: Some(0.5),
+            five_hour_resets_at: Some(Q_NOW + 14_400),
+            seven_day_pct: None,
+            seven_day_resets_at: None,
+            session_started_ms: Some(now_ms - 100_000),
+            process_started_ms: Some(now_ms - 100_000),
+            ..Default::default()
+        };
+        let why = record_quota_diag(
+            &mut d,
+            &dir,
+            Some(&ident("acct-b", None)),
+            "1a2b3c4d",
+            "s1",
+            now_ms,
+        )
+        .1;
+        assert_eq!(why, Some(SKIP_UNVERIFIED));
+        assert_eq!(std::fs::read(dir.join("acct-b.json")).unwrap(), b_before);
+        let _ = b;
+    }
+
+    #[test]
+    fn a_login_back_into_the_old_alias_does_not_clear_an_intervening_one() {
+        // acct-a -> acct-b -> acct-a -> acct-c, the session recorded under
+        // the first acct-a: the second-newest entry is acct-a, but acct-b
+        // intervened after the recorded reading, so a reading on acct-b's
+        // cadence is not proved to be acct-c's
+        let now_ms = Q_NOW * 1000;
+        let (b, dir) = gate_setup(snap_with("acct-a", Some(Q_NOW + 3600), Q_NOW + 86_400));
+        let usage = dir.parent().unwrap();
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-a", now_ms - 200_000).unwrap();
+        let born = Some(now_ms - 200_000);
+        assert_eq!(
+            gate_run(
+                &dir,
+                "acct-a",
+                Q_NOW + 3600,
+                Q_NOW + 86_400,
+                (born, born),
+                now_ms - 200_000
+            ),
+            None
+        );
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-b", now_ms - 100_000).unwrap();
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-a", now_ms - 50_000).unwrap();
+        crate::usage::quota::merge_snapshot_with_warn(
+            &dir,
+            &snap_with("acct-c", Some(Q_NOW - 3600), Q_NOW - 86_400),
+            None,
+        )
+        .unwrap();
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-c", now_ms - 10_000).unwrap();
+        let c_before = std::fs::read(dir.join("acct-c.json")).unwrap();
+        let why = gate_run(
+            &dir,
+            "acct-c",
+            Q_NOW + 14_400,
+            Q_NOW + 518_400,
+            (born, born),
+            now_ms,
+        );
+        assert_eq!(why, Some(SKIP_UNVERIFIED));
+        assert_eq!(std::fs::read(dir.join("acct-c.json")).unwrap(), c_before);
+        let _ = b;
     }
 
     #[test]

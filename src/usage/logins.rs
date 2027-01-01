@@ -66,6 +66,15 @@ impl Timeline {
             .filter(|a| valid_alias(a))
     }
 
+    /// True when no login other than the current one was observed after
+    /// `at_ms`: every entry before the last is at or before it. A `/login`
+    /// back into an earlier alias does not make the timeline quiet again.
+    pub fn quiet_since(&self, at_ms: i64) -> bool {
+        self.entries
+            .get(..self.entries.len().saturating_sub(1))
+            .is_some_and(|earlier| earlier.iter().all(|e| e.since_ms <= at_ms))
+    }
+
     /// Every distinct alias in the timeline except `current`, in first-seen
     /// order: accounts a process surviving several switches may still serve.
     pub fn prior_aliases(&self, current: &str) -> Vec<String> {
