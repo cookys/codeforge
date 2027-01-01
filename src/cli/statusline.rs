@@ -808,38 +808,6 @@ fn reading_fits(
     f != Some(false) && d != Some(false) && (f.is_some() || d.is_some())
 }
 
-/// True when a stdin reading is dated apart from every live window of the `alias` file it can
-/// be compared with, and at least one such comparison exists — the mirror of [`reading_fits`].
-/// A comparison needs both sides live at `now_s`: an ended reading window is that very
-/// account's previous window (the file only moves to the next one after the current window
-/// rolls), so a stale reading of the old account proves nothing about a new account — dating
-/// it apart would file it as the new account's first. One live window that agrees keeps the
-/// reading with that account.
-fn reading_apart_from(
-    dir: &std::path::Path,
-    alias: &str,
-    (five_at, seven_at): (Option<i64>, Option<i64>),
-    now_s: i64,
-) -> bool {
-    use crate::usage::quota::{read_own, SAME_WINDOW_S};
-    let Some(s) = read_own(dir, alias) else {
-        return false;
-    };
-    let cmp = |a: Option<i64>, w: &Option<crate::usage::quota::Window>| match (a, w) {
-        (Some(a), Some(w))
-            if w.resets_at > now_s
-                && w.resets_at < crate::usage::quota::RESET_SENTINEL_S
-                && a > now_s
-                && a < crate::usage::quota::RESET_SENTINEL_S =>
-        {
-            Some((a - w.resets_at).abs() >= SAME_WINDOW_S)
-        }
-        _ => None,
-    };
-    let (f, d) = (cmp(five_at, &s.five_hour), cmp(seven_at, &s.seven_day));
-    (f == Some(true) || d == Some(true)) && f != Some(false) && d != Some(false)
-}
-
 /// True when every incoming window the file also has sits on that window's
 /// cadence — the same live window, or a whole number of periods later — and at
 /// least one such window exists. A process known to have begun before the login
