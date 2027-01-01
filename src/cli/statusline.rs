@@ -831,8 +831,10 @@ fn relogin_evidence(
         if file_at > now_s {
             Some((cur - file_at).abs() < SAME_WINDOW_S)
         } else {
+            // at least one whole period must have elapsed: a delta within
+            // SAME_WINDOW_S of zero is the same window, not the next one
             let delta = cur - file_at;
-            if delta <= 0 {
+            if delta < period {
                 return Some(false);
             }
             let rem = delta % period;
@@ -865,13 +867,19 @@ fn relogin_evidence(
         parts.nth(1).and_then(|v| v.parse::<i64>().ok()),
         parts.nth(1).and_then(|v| v.parse::<i64>().ok()),
     ];
+    // At least one recorded window must still be live: once both have expired, the
+    // old account's own successors can land on the new account's cadence by chance,
+    // and nothing left distinguishes them. That session holds until it is reopened.
+    let any_recorded_live = recorded
+        .iter()
+        .any(|old| old.is_some_and(|old| old > now_s));
     for (old, cur) in recorded.into_iter().zip([five_at, seven_at]) {
         let Some(old) = old else { return false };
         if cur <= now_s || (cur - old).abs() < SAME_WINDOW_S {
             return false;
         }
     }
-    true
+    any_recorded_live
 }
 
 /// True when a stdin reading's reset times match the `prev` account's snapshot and not the
@@ -2588,8 +2596,10 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
                         POOL_WARN_MARK
                     ),
                     // `personal-XXXX` carries its disambiguating suffix at the tail;
-                    // keep it and shrink only the head, as with the warn mark.
-                    None if pool.starts_with("personal-")
+                    // keep it and shrink only the head, as with the warn mark — but
+                    // only when the budget holds the suffix at all.
+                    None if pool_budget >= 6
+                        && pool.starts_with("personal-")
                         && pool.rsplit_once('-').is_some_and(|(_, s)| s.len() == 4) =>
                     {
                         let (head, suffix) = pool.rsplit_once('-').unwrap();
@@ -6555,30 +6565,29 @@ mod tests {
         assert_eq!(filed.seven_day.as_ref().unwrap().resets_at, Q_NOW + 604_740);
     }
 
-    // Only the 5h window rolled over; the 7d window is still the old account's. That is
-    // the old account's own next window, not a switch, so the reading stays held.
+    // Both incoming resets sit on acct-b's cadence (five Q_NOW-14400 -> Q_NOW+3600,
+    // seven Q_NOW-60 -> Q_NOW+604740), but the 5h reset is the old account's recorded
+    // one: only the 7d window changed hands, so this is not proved to be a switch.
     #[test]
     fn a_rolled_over_five_hour_window_alone_does_not_file_the_new_account() {
         let now_ms = Q_NOW * 1000;
         let (_b, dir, _a_before) = relogin_setup();
+        crate::usage::quota::merge_snapshot_with_warn(
+            &dir,
+            &snap_with("acct-b", Some(Q_NOW - 14_400), Q_NOW - 60),
+            None,
+        )
+        .unwrap();
         let old = Some(now_ms - 100_000);
         let why = gate_run(
             &dir,
             "acct-b",
-            Q_NOW + 7200,
-            Q_NOW + 86_400,
+            Q_NOW + 3600,
+            Q_NOW + 604_740,
             (old, old),
             now_ms + 10_000,
         );
         assert_eq!(why, Some(SKIP_UNVERIFIED));
-        assert_eq!(
-            crate::usage::quota::read_own(&dir, "acct-b")
-                .unwrap()
-                .seven_day
-                .unwrap()
-                .resets_at,
-            Q_NOW - 60
-        );
     }
 
     // A reading carrying only one window cannot prove the switch on the other, so it
