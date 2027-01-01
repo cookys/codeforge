@@ -359,6 +359,22 @@ pub fn first_seen_ms(dir: &Path, root: &str, session: &str) -> Option<i64> {
     }
 }
 
+/// The `(alias, fingerprint)` this session last filed, or `None` when it has no entry.
+/// A session that outlived a `/login` switch still carries its pre-switch fingerprint, so
+/// comparing a new reading against it says whether the reading changed hands.
+pub fn recorded(dir: &Path, root: &str, session: &str) -> Option<(String, String)> {
+    if !usable_session(session) {
+        return None;
+    }
+    let name = state_file("sessions", root).ok()?;
+    match load_bytes(&dir.join(&name), SESSION_MAX_BYTES) {
+        Ok(Loaded::Data(buf)) => parse_sessions(&buf)?
+            .get(session)
+            .map(|e| (e.alias.clone(), e.fp.clone())),
+        _ => None,
+    }
+}
+
 /// Test fixture: file an established (not held) entry for a session that has none, so a test of
 /// the merge itself does not start from the first-reading hold.
 #[cfg(test)]

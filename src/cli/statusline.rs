@@ -157,6 +157,13 @@ pub fn run(ctx: &db::Context) -> Result<()> {
         data.others = others;
         data.own_org = acct.as_ref().and_then(|a| a.org.clone());
         let snaps = crate::usage::quota::read_all(&quota_dir);
+        // Two accounts can share the display name "personal": the matched row then needs
+        // the account's last four digits so the 100 % one is tellable from the other.
+        let personal_aliases: Vec<String> = snaps
+            .iter()
+            .filter(|s| s.org.as_deref() == Some(crate::usage::alias::ORG_PERSONAL))
+            .map(|s| s.alias.clone())
+            .collect();
         // rule A (PM 01M9DHV1PE, login seats): the pool the stdin reset times actually belong
         // to, not the alias the login file derives. A token seat never matches a file: it draws
         // its own numbers and, once confirmed, names its registered pool.
@@ -184,7 +191,15 @@ pub fn run(ctx: &db::Context) -> Result<()> {
                 .as_ref()
                 .map(|s| {
                     s.org
-                        .clone()
+                        .as_ref()
+                        .map(|o| {
+                            if o == crate::usage::alias::ORG_PERSONAL && personal_aliases.len() > 1
+                            {
+                                personal_label(o, &s.alias)
+                            } else {
+                                o.clone()
+                            }
+                        })
                         .unwrap_or_else(|| pool_label_for_alias(&s.alias))
                 })
                 .filter(|_| !data.reading_unverified)
@@ -772,6 +787,61 @@ fn reading_apart_from(
     (f == Some(true) || d == Some(true)) && f != Some(false) && d != Some(false)
 }
 
+/// True when a stdin reading contradicts `alias`'s file: some live window on both sides
+/// (the file's still running and the reading's not already past) is dated apart by at
+/// least `SAME_WINDOW_S`. A file with no live window in common says nothing either way.
+fn reading_disagrees_with(
+    dir: &std::path::Path,
+    alias: &str,
+    (five_at, seven_at): (Option<i64>, Option<i64>),
+    now_s: i64,
+) -> bool {
+    use crate::usage::quota::{read_own, SAME_WINDOW_S};
+    let Some(s) = read_own(dir, alias) else {
+        return false;
+    };
+    let apart = |a: Option<i64>, w: &Option<crate::usage::quota::Window>| {
+        matches!((a, w), (Some(a), Some(w)) if w.resets_at > now_s && a > now_s
+            && (a - w.resets_at).abs() >= SAME_WINDOW_S)
+    };
+    apart(five_at, &s.five_hour) || apart(seven_at, &s.seven_day)
+}
+
+/// Evidence that a session outliving a login switch just changed hands: the reading's
+/// live reset times differ, by at least `SAME_WINDOW_S`, from the reset times the
+/// session filed under `prev_alias` (the fingerprint in its session entry), and the
+/// reading does not contradict the new alias's own file. A process still serving the
+/// old account keeps reporting the old account's windows, so its resets match the
+/// recorded fingerprint and this stays false; a `/login` in the same conversation
+/// switches the next response to the new account, whose windows are dated apart. An
+/// ended reading window is the old account's previous window, never evidence.
+fn relogin_evidence(
+    dir: &std::path::Path,
+    prev_alias: &str,
+    recorded_fp: &str,
+    own_alias: &str,
+    (five_at, seven_at): (Option<i64>, Option<i64>),
+    now_s: i64,
+) -> bool {
+    use crate::usage::quota::SAME_WINDOW_S;
+    // fingerprint: five_pct|five_resets_at|seven_pct|seven_resets_at ("-" when absent)
+    let mut parts = recorded_fp.split('|');
+    let recorded = [
+        parts.nth(1).and_then(|v| v.parse::<i64>().ok()),
+        parts.nth(1).and_then(|v| v.parse::<i64>().ok()),
+    ];
+    let changed = recorded
+        .into_iter()
+        .zip([five_at, seven_at])
+        .any(|(old, cur)| {
+            matches!((old, cur), (Some(old), Some(cur))
+                if cur > now_s && (cur - old).abs() >= SAME_WINDOW_S)
+        });
+    changed
+        && !reading_disagrees_with(dir, own_alias, (five_at, seven_at), now_s)
+        && prev_alias != own_alias
+}
+
 /// True when a stdin reading's reset times match the `prev` account's snapshot and not the
 /// `own` account's: the reading belongs to `prev`. A reset time matches within `SAME_WINDOW_S`;
 /// a missing snapshot or window never matches.
@@ -885,6 +955,10 @@ fn record_quota_diag(
             // not read is not a first file: hold.
             // A changed percentage is none: a process that outlived a switch keeps getting new
             // responses of the old account.
+            // What this session filed before the switch, if anything: a `/login` in the
+            // same conversation changes the next response's reset times, a login in
+            // another conversation does not change this process's readings at all.
+            let recorded_prev = logins::recorded(parent, root, session);
             let fits = |prev: Option<&str>| {
                 reading_fits(
                     dir,
@@ -904,6 +978,17 @@ fn record_quota_diag(
                                 (data.five_hour_resets_at, data.seven_day_resets_at),
                                 now_ms / 1000,
                             )
+                            || recorded_prev.as_ref().is_some_and(|(rp, fp)| {
+                                rp.as_str() == p
+                                    && relogin_evidence(
+                                        dir,
+                                        p,
+                                        fp,
+                                        &acct.alias,
+                                        (data.five_hour_resets_at, data.seven_day_resets_at),
+                                        now_ms / 1000,
+                                    )
+                            })
                     }
                     _ => false,
                 }
@@ -2295,6 +2380,20 @@ fn own_pool_label(data: &StatusInput) -> std::borrow::Cow<'_, str> {
     } else {
         std::borrow::Cow::Borrowed(POOL_UNCONFIRMED)
     }
+}
+
+/// The display name for a matched account: when two accounts share the name
+/// `personal`, the row needs the account's last four digits to tell them apart.
+fn personal_label(org: &str, alias: &str) -> String {
+    let last4: String = alias
+        .chars()
+        .rev()
+        .take(4)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    format!("{org}-{last4}")
 }
 
 /// Env var naming the local pool alias table (TSV: pool name, token file, account alias).
@@ -6286,6 +6385,157 @@ mod tests {
         );
         assert_eq!(why, Some(SKIP_UNVERIFIED));
         assert_eq!(std::fs::read(dir2.join("acct-b.json")).unwrap(), b_before);
+    }
+
+    #[test]
+    fn personal_accounts_are_told_apart_by_their_last_four() {
+        assert_eq!(personal_label("personal", "acct-4869df20"), "personal-df20");
+        assert_eq!(personal_label("personal", "acct-5505b425"), "personal-b425");
+    }
+
+    // fleet 01MB8Z9C: a process older than the login switch, `/login` in the same
+    // conversation. The new account's file has no live window left to fit (both of its
+    // windows ended while nobody used it), so the old rule held the reading forever.
+    // The session's recorded fingerprint still carries the old account's resets, and the
+    // new reading's resets differ from it: that is the switch, so file it.
+    fn relogin_setup() -> (tempfile::TempDir, std::path::PathBuf, Vec<u8>) {
+        let now_ms = Q_NOW * 1000;
+        let (b, dir) = gate_setup(snap_with("acct-a", None, Q_NOW + 86_400));
+        let usage = dir.parent().unwrap();
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-a", now_ms - 200_000).unwrap();
+        // a real first run under acct-a: files acct-a.json and records the session's
+        // fingerprint with acct-a's reset times
+        let born = Some(now_ms - 100_000);
+        assert_eq!(
+            gate_run(
+                &dir,
+                "acct-a",
+                Q_NOW + 3600,
+                Q_NOW + 86_400,
+                (born, born),
+                now_ms
+            ),
+            None
+        );
+        // acct-b was used before, but both of its windows have ended
+        crate::usage::quota::merge_snapshot_with_warn(
+            &dir,
+            &snap_with("acct-b", Some(Q_NOW - 3600), Q_NOW - 60),
+            None,
+        )
+        .unwrap();
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-b", now_ms - 10_000).unwrap();
+        let a_before = std::fs::read(dir.join("acct-a.json")).unwrap();
+        (b, dir, a_before)
+    }
+
+    #[test]
+    fn a_relogin_in_the_same_conversation_files_the_new_account() {
+        let now_ms = Q_NOW * 1000;
+        let (_b, dir, a_before) = relogin_setup();
+        let old = Some(now_ms - 100_000);
+        let why = gate_run(
+            &dir,
+            "acct-b",
+            Q_NOW + 7200,
+            Q_NOW + 5 * 86_400,
+            (old, old),
+            now_ms + 10_000,
+        );
+        assert_eq!(why, None, "{why:?}");
+        let filed = crate::usage::quota::read_own(&dir, "acct-b").unwrap();
+        assert_eq!(filed.five_hour.as_ref().unwrap().resets_at, Q_NOW + 7200);
+        assert_eq!(
+            filed.seven_day.as_ref().unwrap().resets_at,
+            Q_NOW + 5 * 86_400
+        );
+        assert_eq!(std::fs::read(dir.join("acct-a.json")).unwrap(), a_before);
+    }
+
+    // The other shape: a login in another conversation, this process still answers
+    // with the old account's windows (the recorded fingerprint's resets). Carried, and
+    // nothing is filed under the new login.
+    #[test]
+    fn a_login_in_another_conversation_keeps_the_old_reading_carried() {
+        let now_ms = Q_NOW * 1000;
+        let (_b, dir, a_before) = relogin_setup();
+        let b_before = std::fs::read(dir.join("acct-b.json")).unwrap();
+        let old = Some(now_ms - 100_000);
+        let why = gate_run(
+            &dir,
+            "acct-b",
+            Q_NOW + 3600,
+            Q_NOW + 86_400,
+            (old, old),
+            now_ms + 10_000,
+        );
+        assert_eq!(why, Some(SKIP_SESSION_CARRY));
+        assert_eq!(std::fs::read(dir.join("acct-b.json")).unwrap(), b_before);
+        assert_eq!(std::fs::read(dir.join("acct-a.json")).unwrap(), a_before);
+    }
+
+    // A carried reading first, then the new account's reading arrives late: the
+    // session's recorded fingerprint is untouched by the carry, so the changed resets
+    // still prove the switch and the late reading is filed.
+    #[test]
+    fn a_late_new_account_reading_after_a_carried_one_is_filed() {
+        let now_ms = Q_NOW * 1000;
+        let (_b, dir, _a_before) = relogin_setup();
+        let old = Some(now_ms - 100_000);
+        assert_eq!(
+            gate_run(
+                &dir,
+                "acct-b",
+                Q_NOW + 3600,
+                Q_NOW + 86_400,
+                (old, old),
+                now_ms + 10_000
+            ),
+            Some(SKIP_SESSION_CARRY)
+        );
+        assert_eq!(
+            gate_run(
+                &dir,
+                "acct-b",
+                Q_NOW + 7200,
+                Q_NOW + 5 * 86_400,
+                (old, old),
+                now_ms + 20_000
+            ),
+            None
+        );
+        let filed = crate::usage::quota::read_own(&dir, "acct-b").unwrap();
+        assert_eq!(
+            filed.seven_day.as_ref().unwrap().resets_at,
+            Q_NOW + 5 * 86_400
+        );
+    }
+
+    // Changed resets are not enough when they contradict the new account's own live
+    // window: the reading matches no account, so it is held and the file is untouched.
+    #[test]
+    fn a_reading_that_contradicts_the_new_accounts_file_is_still_held() {
+        let now_ms = Q_NOW * 1000;
+        let (_b, dir, _a_before) = relogin_setup();
+        // give acct-b a live 7d window dated apart from the incoming reading
+        crate::usage::quota::merge_snapshot_with_warn(
+            &dir,
+            &snap_with("acct-b", None, Q_NOW + 2 * 86_400),
+            None,
+        )
+        .unwrap();
+        let b_before = std::fs::read(dir.join("acct-b.json")).unwrap();
+        let old = Some(now_ms - 100_000);
+        let why = gate_run(
+            &dir,
+            "acct-b",
+            Q_NOW + 7200,
+            Q_NOW + 5 * 86_400,
+            (old, old),
+            now_ms + 10_000,
+        );
+        assert_eq!(why, Some(SKIP_UNVERIFIED));
+        assert_eq!(std::fs::read(dir.join("acct-b.json")).unwrap(), b_before);
     }
 
     // terra P1 (fleet 01MATGZHJN91GVPFBB61XX0R4Q): the old session's reading is acct-a's own
