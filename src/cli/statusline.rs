@@ -816,6 +816,7 @@ fn reading_disagrees_with(
 /// recorded fingerprint and this stays false; a `/login` in the same conversation
 /// switches the next response to the new account, whose windows are dated apart. An
 /// ended reading window is the old account's previous window, never evidence.
+#[allow(clippy::too_many_arguments)]
 fn relogin_evidence(
     dir: &std::path::Path,
     prev_alias: &str,
