@@ -942,9 +942,12 @@ fn on_prev_cadence(
         } else {
             // a file window within `SAME_WINDOW_S` of `now_s` may already
             // have rolled over under clock skew: judge it periodically, so
-            // its successor is still recognised as the old account's
+            // its successor is still recognised as the old account's. An
+            // expired window that is off periodic cadence (it may have
+            // restarted after idle time) says nothing either way: only a
+            // definitively live window can contradict a match
             let rem = (cur - file_at).rem_euclid(period);
-            Some(rem < SAME_WINDOW_S || period - rem < SAME_WINDOW_S)
+            (rem < SAME_WINDOW_S || period - rem < SAME_WINDOW_S).then_some(true)
         }
     };
     let checks = [
@@ -7247,11 +7250,33 @@ mod tests {
         // so its successor proves nothing; with the 7d window already
         // expired, no live recorded window remains to compare
         let (_b, dir) = gate_setup(snap_with("acct-b", Some(Q_NOW - 3600), Q_NOW - 86_400));
+        // the previous account's file, comparable but not matching: the
+        // skew check itself must be what rejects the reading
+        crate::usage::quota::merge_snapshot_with_warn(
+            &dir,
+            &snap_with("acct-a", Some(Q_NOW + 5), Q_NOW - 2 * 86_400),
+            None,
+        )
+        .unwrap();
         let now_ms = Q_NOW * 1000;
         assert!(!relogin_evidence(
             &dir,
             "acct-a",
             &format!("0.5|{}|0.5|{}", Q_NOW + 5, Q_NOW - 86_400),
+            now_ms - 100_000,
+            now_ms - 10_000,
+            "acct-b",
+            Some("acct-a"),
+            true,
+            (Some(Q_NOW + 14_400), Some(Q_NOW + 518_400)),
+            Q_NOW,
+        ));
+        // positive control: the same shape with the recorded 5h window
+        // outside skew proves the switch
+        assert!(relogin_evidence(
+            &dir,
+            "acct-a",
+            &format!("0.5|{}|0.5|{}", Q_NOW + 3600, Q_NOW - 86_400),
             now_ms - 100_000,
             now_ms - 10_000,
             "acct-b",
