@@ -919,10 +919,10 @@ fn on_prev_cadence(
         if file_at > now_s {
             Some((cur - file_at).abs() < SAME_WINDOW_S)
         } else {
+            // no "at least one whole period elapsed" demand here: a cur only
+            // just past `file_at` is the same window with jitter across
+            // `now_s`, which is the old account's reading, not a successor
             let delta = cur - file_at;
-            if delta + SAME_WINDOW_S < period {
-                return Some(false);
-            }
             let rem = delta % period;
             Some(rem < SAME_WINDOW_S || period - rem < SAME_WINDOW_S)
         }
@@ -2683,11 +2683,10 @@ pub(crate) fn pool_label_for(own_pool: Option<&str>, own_org: Option<&str>) -> S
 }
 
 /// Render a 6-digit hex suffix in `budget` (4–5) columns so it stays distinct
-/// from every competitor suffix: pick ONE keep-pattern that separates the
-/// whole set pairwise, then render this suffix with it. A fixed head…tail
-/// split collides whenever two suffixes differ only in the dropped middle
-/// digits, and letting each label pick its own pattern can collide too —
-/// one label's head can equal another's tail.
+/// from every competitor suffix. A fixed head…tail split collides whenever
+/// two suffixes differ only in the dropped middle digits, and letting each
+/// label pick its own pattern can collide too — one label's head can equal
+/// another's tail — so the whole competing set is assigned renders together.
 fn distinct_suffix_render(hex: &str, budget: usize, competitors: &[String]) -> String {
     // (head_len, tail_len, separator)
     let patterns: &[(usize, usize, &str)] = match budget {
@@ -2709,7 +2708,7 @@ fn distinct_suffix_render(hex: &str, budget: usize, competitors: &[String]) -> S
             format!("{head_part}{sep}{tail_part}")
         }
     };
-    let set: Vec<&str> = std::iter::once(hex)
+    let mut set: Vec<&str> = std::iter::once(hex)
         .chain(
             competitors
                 .iter()
@@ -2717,16 +2716,30 @@ fn distinct_suffix_render(hex: &str, budget: usize, competitors: &[String]) -> S
                 .filter(|c| c.len() == 6 && c.chars().all(|ch| ch.is_ascii_hexdigit())),
         )
         .collect();
-    for pattern in patterns {
-        let rendered: Vec<String> = set.iter().map(|s| render(s, pattern)).collect();
-        let mut sorted = rendered.clone();
-        sorted.sort();
-        sorted.dedup();
-        if sorted.len() == set.len() {
-            return rendered.into_iter().next().unwrap();
+    set.sort_unstable();
+    set.dedup();
+    // Assign each suffix the first pattern-render not already taken, in
+    // sorted order: every account sees the same set, so all agree on the
+    // assignment, and no two accounts render the same label even when no
+    // single pattern separates the whole set.
+    let mut used: Vec<String> = Vec::new();
+    let mut assigned = String::new();
+    for s in &set {
+        let mut pick: Option<String> = None;
+        for pattern in patterns {
+            let r = render(s, pattern);
+            if !used.contains(&r) {
+                pick = Some(r);
+                break;
+            }
         }
+        let r = pick.unwrap_or_else(|| render(s, &patterns[0]));
+        if *s == hex {
+            assigned = r.clone();
+        }
+        used.push(r);
     }
-    render(hex, &patterns[0])
+    assigned
 }
 
 fn own_pool_label(data: &StatusInput) -> std::borrow::Cow<'_, str> {
@@ -3666,6 +3679,19 @@ mod tests {
             assert_ne!(a, b, "agy19 width {width}: {a:?} {b:?} {c:?}");
             assert_ne!(a, c, "agy19 width {width}: {a:?} {b:?} {c:?}");
             assert_ne!(b, c, "agy19 width {width}: {a:?} {b:?} {c:?}");
+            // five suffixes no single pattern separates: greedy assignment
+            // still gives every account a distinct label
+            let others = ["abc123", "abc999", "ccc123", "aad223", "abe993"];
+            let mut rendered = Vec::new();
+            for suffix in others {
+                let rivals: Vec<&str> = others.iter().copied().filter(|o| *o != suffix).collect();
+                rendered.push(render(&format!("personal-{suffix}"), width, &rivals));
+            }
+            for (i, r) in rendered.iter().enumerate() {
+                for (j, o) in rendered.iter().enumerate().skip(i + 1) {
+                    assert_ne!(r, o, "five-way width {width}: {rendered:?}");
+                }
+            }
         }
     }
 
@@ -7013,6 +7039,38 @@ mod tests {
             &dir,
             "acct-b",
             Q_NOW + 14_400,
+            Q_NOW + 518_400,
+            (old, old),
+            now_ms,
+        );
+        assert_eq!(why, Some(SKIP_UNVERIFIED));
+        assert_eq!(std::fs::read(dir.join("acct-b.json")).unwrap(), b_before);
+        let _ = b;
+    }
+
+    #[test]
+    fn a_window_just_ended_in_the_old_file_still_excludes_the_reading() {
+        // acct-a's 5h window ended 5s ago; the reading carries the same
+        // window 5s later (jitter across `now`), not a successor. `reading_fits`
+        // no longer matches an ended window, but `on_prev_cadence` still sees
+        // it as acct-a's, so it must not file under acct-b
+        let now_ms = Q_NOW * 1000;
+        let (b, dir) = gate_setup(snap_with("acct-a", Some(Q_NOW - 5), Q_NOW - 86_400));
+        let usage = dir.parent().unwrap();
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-a", now_ms - 100_000).unwrap();
+        crate::usage::quota::merge_snapshot_with_warn(
+            &dir,
+            &snap_with("acct-b", Some(Q_NOW + 10), Q_NOW - 86_400),
+            None,
+        )
+        .unwrap();
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-b", now_ms - 10_000).unwrap();
+        let b_before = std::fs::read(dir.join("acct-b.json")).unwrap();
+        let old = Some(now_ms - 100_000);
+        let why = gate_run(
+            &dir,
+            "acct-b",
+            Q_NOW + 5,
             Q_NOW + 518_400,
             (old, old),
             now_ms,
