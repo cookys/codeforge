@@ -807,10 +807,11 @@ fn reading_disagrees_with(
     apart(five_at, &s.five_hour) || apart(seven_at, &s.seven_day)
 }
 
-/// Evidence that a session outliving a login switch just changed hands: the reading's
-/// live reset times differ, by at least `SAME_WINDOW_S`, from the reset times the
-/// session filed under `prev_alias` (the fingerprint in its session entry), and the
-/// reading does not contradict the new alias's own file. A process still serving the
+/// Evidence that a session outliving a login switch just changed hands: the switch to
+/// `own_alias` happened after the reading this session last filed, every reset time
+/// both readings carry differs by at least `SAME_WINDOW_S` (one window rolling over is
+/// the old account's own next window, not a switch), the own account's file is readable
+/// and none of its live windows contradicts the reading. A process still serving the
 /// old account keeps reporting the old account's windows, so its resets match the
 /// recorded fingerprint and this stays false; a `/login` in the same conversation
 /// switches the next response to the new account, whose windows are dated apart. An
@@ -819,27 +820,35 @@ fn relogin_evidence(
     dir: &std::path::Path,
     prev_alias: &str,
     recorded_fp: &str,
+    recorded_at_ms: i64,
+    login_since_ms: i64,
     own_alias: &str,
     (five_at, seven_at): (Option<i64>, Option<i64>),
     now_s: i64,
 ) -> bool {
-    use crate::usage::quota::SAME_WINDOW_S;
+    use crate::usage::quota::{read_own, SAME_WINDOW_S};
+    if prev_alias == own_alias || login_since_ms <= recorded_at_ms {
+        return false;
+    }
+    if read_own(dir, own_alias).is_none() {
+        return false;
+    }
     // fingerprint: five_pct|five_resets_at|seven_pct|seven_resets_at ("-" when absent)
     let mut parts = recorded_fp.split('|');
     let recorded = [
         parts.nth(1).and_then(|v| v.parse::<i64>().ok()),
         parts.nth(1).and_then(|v| v.parse::<i64>().ok()),
     ];
-    let changed = recorded
-        .into_iter()
-        .zip([five_at, seven_at])
-        .any(|(old, cur)| {
-            matches!((old, cur), (Some(old), Some(cur))
-                if cur > now_s && (cur - old).abs() >= SAME_WINDOW_S)
-        });
-    changed
-        && !reading_disagrees_with(dir, own_alias, (five_at, seven_at), now_s)
-        && prev_alias != own_alias
+    let mut compared = false;
+    for (old, cur) in recorded.into_iter().zip([five_at, seven_at]) {
+        if let (Some(old), Some(cur)) = (old, cur) {
+            compared = true;
+            if cur <= now_s || (cur - old).abs() < SAME_WINDOW_S {
+                return false;
+            }
+        }
+    }
+    compared && !reading_disagrees_with(dir, own_alias, (five_at, seven_at), now_s)
 }
 
 /// True when a stdin reading's reset times match the `prev` account's snapshot and not the
@@ -978,16 +987,20 @@ fn record_quota_diag(
                                 (data.five_hour_resets_at, data.seven_day_resets_at),
                                 now_ms / 1000,
                             )
-                            || recorded_prev.as_ref().is_some_and(|(rp, fp)| {
+                            || recorded_prev.as_ref().is_some_and(|(rp, fp, at_ms)| {
                                 rp.as_str() == p
-                                    && relogin_evidence(
-                                        dir,
-                                        p,
-                                        fp,
-                                        &acct.alias,
-                                        (data.five_hour_resets_at, data.seven_day_resets_at),
-                                        now_ms / 1000,
-                                    )
+                                    && login_since_ms.is_some_and(|since| {
+                                        relogin_evidence(
+                                            dir,
+                                            p,
+                                            fp,
+                                            *at_ms,
+                                            since,
+                                            &acct.alias,
+                                            (data.five_hour_resets_at, data.seven_day_resets_at),
+                                            now_ms / 1000,
+                                        )
+                                    })
                             })
                     }
                     _ => false,
@@ -6424,7 +6437,7 @@ mod tests {
             None,
         )
         .unwrap();
-        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-b", now_ms - 10_000).unwrap();
+        crate::usage::logins::observe(usage, "1a2b3c4d", "acct-b", now_ms + 5_000).unwrap();
         let a_before = std::fs::read(dir.join("acct-a.json")).unwrap();
         (b, dir, a_before)
     }
@@ -6508,6 +6521,32 @@ mod tests {
         assert_eq!(
             filed.seven_day.as_ref().unwrap().resets_at,
             Q_NOW + 5 * 86_400
+        );
+    }
+
+    // Only the 5h window rolled over; the 7d window is still the old account's. That is
+    // the old account's own next window, not a switch, so the reading stays held.
+    #[test]
+    fn a_rolled_over_five_hour_window_alone_does_not_file_the_new_account() {
+        let now_ms = Q_NOW * 1000;
+        let (_b, dir, _a_before) = relogin_setup();
+        let old = Some(now_ms - 100_000);
+        let why = gate_run(
+            &dir,
+            "acct-b",
+            Q_NOW + 7200,
+            Q_NOW + 86_400,
+            (old, old),
+            now_ms + 10_000,
+        );
+        assert_eq!(why, Some(SKIP_UNVERIFIED));
+        assert_eq!(
+            crate::usage::quota::read_own(&dir, "acct-b")
+                .unwrap()
+                .seven_day
+                .unwrap()
+                .resets_at,
+            Q_NOW - 60
         );
     }
 

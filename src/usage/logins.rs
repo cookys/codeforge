@@ -359,10 +359,11 @@ pub fn first_seen_ms(dir: &Path, root: &str, session: &str) -> Option<i64> {
     }
 }
 
-/// The `(alias, fingerprint)` this session last filed, or `None` when it has no entry.
-/// A session that outlived a `/login` switch still carries its pre-switch fingerprint, so
-/// comparing a new reading against it says whether the reading changed hands.
-pub fn recorded(dir: &Path, root: &str, session: &str) -> Option<(String, String)> {
+/// The `(alias, fingerprint, at_ms)` this session last filed, or `None` when it has no
+/// entry. A session that outlived a `/login` switch still carries its pre-switch
+/// fingerprint, so comparing a new reading against it says whether the reading changed
+/// hands, and `at_ms` says whether the switch happened after the last filed reading.
+pub fn recorded(dir: &Path, root: &str, session: &str) -> Option<(String, String, i64)> {
     if !usable_session(session) {
         return None;
     }
@@ -370,7 +371,7 @@ pub fn recorded(dir: &Path, root: &str, session: &str) -> Option<(String, String
     match load_bytes(&dir.join(&name), SESSION_MAX_BYTES) {
         Ok(Loaded::Data(buf)) => parse_sessions(&buf)?
             .get(session)
-            .map(|e| (e.alias.clone(), e.fp.clone())),
+            .map(|e| (e.alias.clone(), e.fp.clone(), e.at_ms)),
         _ => None,
     }
 }
