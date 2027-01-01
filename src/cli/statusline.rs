@@ -850,6 +850,13 @@ fn relogin_evidence(
     // the upstream year-2100 marker means "never resets": not a window at all
     let real = |v: Option<i64>| v.filter(|v| *v < crate::usage::quota::RESET_SENTINEL_S);
     let (five_at, seven_at) = (real(five_at), real(seven_at));
+    // every incoming window, whether the file has it or not, must be a live window
+    // resetting within the next period: a reset days ahead is no account's window
+    for (cur, period) in [(five_at, 5 * 3600), (seven_at, 7 * 86_400)] {
+        if cur.is_some_and(|cur| cur <= now_s || cur - now_s > period + SAME_WINDOW_S) {
+            return false;
+        }
+    }
     let on_cadence = |file_at: Option<i64>, cur: Option<i64>, period: i64| -> Option<bool> {
         let (Some(file_at), Some(cur)) = (file_at, cur) else {
             return None;
@@ -916,9 +923,11 @@ fn relogin_evidence(
     // At least one recorded window must still be live: once both have expired, the
     // old account's own successors can land on the new account's cadence by chance,
     // and nothing left distinguishes them. That session holds until it is reopened.
-    let any_recorded_live = recorded
-        .iter()
-        .any(|old| old.is_some_and(|old| old > now_s));
+    // At least one window must be live in the recorded fingerprint, actually
+    // compared, and changed: once every compared recorded window has expired, the
+    // old account's own successors can land on the new account's cadence by chance,
+    // and nothing left distinguishes them. That session holds until it is reopened.
+    let mut compared_live_changed = false;
     let file_real = [
         real(file.five_hour.as_ref().map(|w| w.resets_at)),
         real(file.seven_day.as_ref().map(|w| w.resets_at)),
@@ -929,6 +938,9 @@ fn relogin_evidence(
                 if cur <= now_s || (cur - old).abs() < SAME_WINDOW_S {
                     return false;
                 }
+                if old > now_s {
+                    compared_live_changed = true;
+                }
             }
             // a window the session never filed under the old alias proves nothing
             // about a switch unless the new account's file vouches for it on cadence
@@ -936,7 +948,7 @@ fn relogin_evidence(
             _ => {}
         }
     }
-    any_recorded_live
+    compared_live_changed
 }
 
 /// True when a stdin reading's reset times match the `prev` account's snapshot and not the
@@ -2684,18 +2696,18 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
                         pool.rsplit_once('-').unwrap().1.to_string()
                     }
                     // A full-alias fallback (`acct-XXXXXXXX`) truncated from the right
-                    // loses its identity at narrow widths; keep its last six digits.
+                    // loses its identity at narrow widths; keep head and tail digits.
                     None if pool_budget >= 6
                         && pool.starts_with("acct-")
                         && pool.rsplit_once('-').is_some_and(|(_, s)| s.len() == 8) =>
                     {
-                        pool.chars()
-                            .rev()
-                            .take(6)
-                            .collect::<String>()
-                            .chars()
-                            .rev()
-                            .collect()
+                        let hex = pool.rsplit_once('-').unwrap().1;
+                        let head_n = (pool_budget - 5).min(4).max(1);
+                        format!(
+                            "{}…{}",
+                            &hex.chars().take(head_n).collect::<String>(),
+                            &hex[hex.len() - 4..]
+                        )
                     }
                     None => shorten_str(&pool, pool_budget),
                 }
@@ -3328,14 +3340,27 @@ mod tests {
             assert!(line.contains("69df20"), "width {width}: {line:?}");
             assert!(vis(line) <= width, "width {width}: {line:?}");
         }
-        // a full-alias fallback keeps its last six digits too
-        let data = StatusInput {
-            own_pool: Some("acct-1269df20".into()),
-            ..base
+        // a full-alias fallback keeps head and tail digits, so last-six
+        // collisions still render differently
+        let render = |alias: &str, width: usize| {
+            let data = StatusInput {
+                cwd: Some("/p".into()),
+                five_hour_pct: Some(0.40),
+                five_hour_resets_at: Some(chrono::Utc::now().timestamp() + 3600),
+                seven_day_pct: Some(0.81),
+                seven_day_resets_at: Some(chrono::Utc::now().timestamp() + 10 * 3600),
+                context_pct: Some(0.42),
+                own_pool: Some(alias.into()),
+                ..Default::default()
+            };
+            compact_lines(&data, width).remove(0)
         };
         for width in [45usize, 50, 60] {
-            let line = &compact_lines(&data, width)[0];
-            assert!(line.contains("69df20"), "width {width}: {line:?}");
+            let a = render("acct-1269df20", width);
+            let b = render("acct-3469df20", width);
+            assert!(a.contains("df20") && a.contains('1'), "{a:?}");
+            assert!(b.contains("df20") && b.contains('3'), "{b:?}");
+            assert_ne!(a, b);
         }
     }
 
