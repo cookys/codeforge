@@ -821,12 +821,15 @@ fn relogin_evidence(
     let Some(file) = read_own(dir, own_alias) else {
         return false;
     };
+    // the upstream year-2100 marker means "never resets": not a window at all
+    let real = |v: Option<i64>| v.filter(|v| *v < crate::usage::quota::RESET_SENTINEL_S);
+    let (five_at, seven_at) = (real(five_at), real(seven_at));
     let on_cadence = |file_at: Option<i64>, cur: Option<i64>, period: i64| -> Option<bool> {
         let (Some(file_at), Some(cur)) = (file_at, cur) else {
             return None;
         };
         // a live window resets within the next period, never arbitrarily far ahead
-        if cur <= now_s || cur - now_s >= period {
+        if cur <= now_s || cur - now_s > period {
             return Some(false);
         }
         if file_at > now_s {
@@ -844,17 +847,19 @@ fn relogin_evidence(
     };
     let cadence = [
         on_cadence(
-            file.five_hour.as_ref().map(|w| w.resets_at),
+            real(file.five_hour.as_ref().map(|w| w.resets_at)),
             five_at,
             5 * 3600,
         ),
         on_cadence(
-            file.seven_day.as_ref().map(|w| w.resets_at),
+            real(file.seven_day.as_ref().map(|w| w.resets_at)),
             seven_at,
             7 * 86_400,
         ),
     ];
-    if !cadence.contains(&Some(true)) || cadence.contains(&Some(false)) {
+    // both windows of the file must be on the table and on cadence: one window alone
+    // leaves the other incoming reset unchecked
+    if cadence.iter().any(|c| *c != Some(true)) {
         return false;
     }
     // fingerprint: five_pct|five_resets_at|seven_pct|seven_resets_at ("-" when absent)
@@ -865,8 +870,14 @@ fn relogin_evidence(
     };
     let mut parts = recorded_fp.split('|');
     let recorded = [
-        parts.nth(1).and_then(|v| v.parse::<i64>().ok()),
-        parts.nth(1).and_then(|v| v.parse::<i64>().ok()),
+        parts
+            .nth(1)
+            .and_then(|v| v.parse::<i64>().ok())
+            .filter(|v| *v < crate::usage::quota::RESET_SENTINEL_S),
+        parts
+            .nth(1)
+            .and_then(|v| v.parse::<i64>().ok())
+            .filter(|v| *v < crate::usage::quota::RESET_SENTINEL_S),
     ];
     // At least one recorded window must still be live: once both have expired, the
     // old account's own successors can land on the new account's cadence by chance,
@@ -2428,17 +2439,18 @@ fn own_pool_label(data: &StatusInput) -> std::borrow::Cow<'_, str> {
 }
 
 /// The display name for a matched account: when two accounts share the name
-/// `personal`, the row needs the account's last four digits to tell them apart.
+/// `personal`, the row needs the account's last six digits to tell them apart
+/// (four collide too easily between distinct aliases).
 fn personal_label(org: &str, alias: &str) -> String {
-    let last4: String = alias
+    let last6: String = alias
         .chars()
         .rev()
-        .take(4)
+        .take(6)
         .collect::<String>()
         .chars()
         .rev()
         .collect();
-    format!("{org}-{last4}")
+    format!("{org}-{last6}")
 }
 
 /// Env var naming the local pool alias table (TSV: pool name, token file, account alias).
@@ -2599,21 +2611,21 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
                     // `personal-XXXX` carries its disambiguating suffix at the tail;
                     // keep it and shrink only the head, as with the warn mark — but
                     // only when the budget holds the suffix at all.
-                    None if pool_budget >= 6
+                    None if pool_budget >= 7
                         && pool.starts_with("personal-")
-                        && pool.rsplit_once('-').is_some_and(|(_, s)| s.len() == 4) =>
+                        && pool.rsplit_once('-').is_some_and(|(_, s)| s.len() == 6) =>
                     {
                         let (head, suffix) = pool.rsplit_once('-').unwrap();
                         format!(
                             "{}-{}",
-                            shorten_str(head, pool_budget.saturating_sub(5)),
+                            shorten_str(head, pool_budget.saturating_sub(7)),
                             suffix
                         )
                     }
-                    // Four or five columns: the suffix alone still tells the two apart.
-                    None if pool_budget >= 4
+                    // Six columns: the suffix alone still tells the two apart.
+                    None if pool_budget >= 6
                         && pool.starts_with("personal-")
-                        && pool.rsplit_once('-').is_some_and(|(_, s)| s.len() == 4) =>
+                        && pool.rsplit_once('-').is_some_and(|(_, s)| s.len() == 6) =>
                     {
                         pool.rsplit_once('-').unwrap().1.to_string()
                     }
@@ -6454,9 +6466,20 @@ mod tests {
     }
 
     #[test]
-    fn personal_accounts_are_told_apart_by_their_last_four() {
-        assert_eq!(personal_label("personal", "acct-4869df20"), "personal-df20");
-        assert_eq!(personal_label("personal", "acct-5505b425"), "personal-b425");
+    fn personal_accounts_are_told_apart_by_their_last_six() {
+        assert_eq!(
+            personal_label("personal", "acct-4869df20"),
+            "personal-69df20"
+        );
+        assert_eq!(
+            personal_label("personal", "acct-5505b425"),
+            "personal-05b425"
+        );
+        // distinct aliases sharing the last four still differ on the last six
+        assert_ne!(
+            personal_label("personal", "acct-1234df20"),
+            personal_label("personal", "acct-5678df20")
+        );
     }
 
     // fleet 01MB8Z9C: a process older than the login switch, `/login` in the same
