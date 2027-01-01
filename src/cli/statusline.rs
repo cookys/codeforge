@@ -2702,10 +2702,10 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
                         && pool.rsplit_once('-').is_some_and(|(_, s)| s.len() == 8) =>
                     {
                         let hex = pool.rsplit_once('-').unwrap().1;
-                        let head_n = (pool_budget - 5).min(4).max(1);
+                        let head_n = (pool_budget - 5).clamp(1, 4);
                         format!(
                             "{}…{}",
-                            &hex.chars().take(head_n).collect::<String>(),
+                            hex.chars().take(head_n).collect::<String>(),
                             &hex[hex.len() - 4..]
                         )
                     }
