@@ -3705,6 +3705,8 @@ mod tests {
         // short left block, so the pool budget reaches the suffix-keeping ranges
         let base = StatusInput {
             cwd: Some("/p".into()),
+            branch: Some("fix".into()),
+            ahead_behind: Some((0, 0)),
             five_hour_pct: Some(0.40),
             five_hour_resets_at: Some(chrono::Utc::now().timestamp() + 3600),
             seven_day_pct: Some(0.81),
@@ -3724,6 +3726,8 @@ mod tests {
         let render = |alias: &str, width: usize, competitors: &[&str]| {
             let data = StatusInput {
                 cwd: Some("/p".into()),
+                branch: Some("fix".into()),
+                ahead_behind: Some((0, 0)),
                 five_hour_pct: Some(0.40),
                 five_hour_resets_at: Some(chrono::Utc::now().timestamp() + 3600),
                 seven_day_pct: Some(0.81),
