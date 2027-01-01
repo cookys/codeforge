@@ -884,17 +884,24 @@ fn relogin_evidence(
             7 * 86_400,
         ),
     ];
-    // both windows of the file must be on the table and on cadence: one window alone
-    // leaves the other incoming reset unchecked
-    if cadence.iter().any(|c| *c != Some(true)) {
+    // Every window both the file and the reading carry must be on cadence, and at
+    // least one such window must exist. A window the reading carries but the file
+    // has not recorded is judged against the recorded fingerprint below instead.
+    // A window the file carries but the reading omits is unchecked: hold.
+    let file_real = [
+        real(file.five_hour.as_ref().map(|w| w.resets_at)),
+        real(file.seven_day.as_ref().map(|w| w.resets_at)),
+    ];
+    if file_real
+        .iter()
+        .zip([five_at, seven_at].iter())
+        .any(|(f, c)| f.is_some() && c.is_none())
+        || cadence.contains(&Some(false))
+        || !cadence.contains(&Some(true))
+    {
         return false;
     }
     // fingerprint: five_pct|five_resets_at|seven_pct|seven_resets_at ("-" when absent)
-    // Both windows must be on the table on both sides: a reading that omits one
-    // cannot prove the switch on it, and a single changed reset is just a rollover.
-    let (Some(five_at), Some(seven_at)) = (five_at, seven_at) else {
-        return false;
-    };
     let mut parts = recorded_fp.split('|');
     let recorded = [
         parts
@@ -912,10 +919,21 @@ fn relogin_evidence(
     let any_recorded_live = recorded
         .iter()
         .any(|old| old.is_some_and(|old| old > now_s));
-    for (old, cur) in recorded.into_iter().zip([five_at, seven_at]) {
-        let Some(old) = old else { return false };
-        if cur <= now_s || (cur - old).abs() < SAME_WINDOW_S {
-            return false;
+    let file_real = [
+        real(file.five_hour.as_ref().map(|w| w.resets_at)),
+        real(file.seven_day.as_ref().map(|w| w.resets_at)),
+    ];
+    for (i, (old, cur)) in recorded.into_iter().zip([five_at, seven_at]).enumerate() {
+        match (old, cur) {
+            (Some(old), Some(cur)) => {
+                if cur <= now_s || (cur - old).abs() < SAME_WINDOW_S {
+                    return false;
+                }
+            }
+            // a window the session never filed under the old alias proves nothing
+            // about a switch unless the new account's file vouches for it on cadence
+            (None, Some(_)) if file_real[i].is_none() => return false,
+            _ => {}
         }
     }
     any_recorded_live
@@ -1039,41 +1057,46 @@ fn record_quota_diag(
             // another conversation does not change this process's readings at all.
             let recorded_prev = logins::recorded(parent, root, session);
             let fits = |prev: Option<&str>| {
-                reading_fits(
-                    dir,
-                    &acct.alias,
-                    (data.five_hour_resets_at, data.seven_day_resets_at),
-                    now_ms / 1000,
-                ) || started_after_login(
+                started_after_login(
                     data.session_started_ms,
                     data.process_started_ms,
                     login_since_ms,
                 ) || match prev {
+                    // Bound to another alias: one live window agreeing with this
+                    // account's file is not enough — the old account's reading can
+                    // share a reset time with it. The switch itself must be proved
+                    // (changed resets on this account's cadence), or the reading
+                    // must be provably not that alias's first file.
                     Some(p) if p != acct.alias.as_str() => {
-                        !crate::usage::quota::file_exists(dir, &acct.alias)
+                        recorded_prev.as_ref().is_some_and(|(rp, fp, at_ms)| {
+                            rp.as_str() == p
+                                && login_since_ms.is_some_and(|since| {
+                                    relogin_evidence(
+                                        dir,
+                                        p,
+                                        fp,
+                                        *at_ms,
+                                        since,
+                                        &acct.alias,
+                                        (data.five_hour_resets_at, data.seven_day_resets_at),
+                                        now_ms / 1000,
+                                    )
+                                })
+                        }) || (!crate::usage::quota::file_exists(dir, &acct.alias)
                             && reading_apart_from(
                                 dir,
                                 p,
                                 (data.five_hour_resets_at, data.seven_day_resets_at),
                                 now_ms / 1000,
-                            )
-                            || recorded_prev.as_ref().is_some_and(|(rp, fp, at_ms)| {
-                                rp.as_str() == p
-                                    && login_since_ms.is_some_and(|since| {
-                                        relogin_evidence(
-                                            dir,
-                                            p,
-                                            fp,
-                                            *at_ms,
-                                            since,
-                                            &acct.alias,
-                                            (data.five_hour_resets_at, data.seven_day_resets_at),
-                                            now_ms / 1000,
-                                        )
-                                    })
-                            })
+                            ))
                     }
-                    _ => false,
+                    // No binding, or bound to this alias: the file fit decides.
+                    _ => reading_fits(
+                        dir,
+                        &acct.alias,
+                        (data.five_hour_resets_at, data.seven_day_resets_at),
+                        now_ms / 1000,
+                    ),
                 }
             };
             match logins::session_gate_at_with(
@@ -2660,6 +2683,20 @@ fn render_line<W: Write>(out: &mut W, data: &StatusInput, width: usize) -> Resul
                     {
                         pool.rsplit_once('-').unwrap().1.to_string()
                     }
+                    // A full-alias fallback (`acct-XXXXXXXX`) truncated from the right
+                    // loses its identity at narrow widths; keep its last six digits.
+                    None if pool_budget >= 6
+                        && pool.starts_with("acct-")
+                        && pool.rsplit_once('-').is_some_and(|(_, s)| s.len() == 8) =>
+                    {
+                        pool.chars()
+                            .rev()
+                            .take(6)
+                            .collect::<String>()
+                            .chars()
+                            .rev()
+                            .collect()
+                    }
                     None => shorten_str(&pool, pool_budget),
                 }
             } else {
@@ -3269,6 +3306,36 @@ mod tests {
             };
             assert!(shortened.ends_with(POOL_WARN_MARK), "{shortened:?}");
             assert!(vis(&shortened) <= budget, "{shortened:?}");
+        }
+    }
+
+    #[test]
+    fn personal_suffix_survives_narrow_widths() {
+        // short left block, so the pool budget reaches the suffix-keeping ranges
+        let base = StatusInput {
+            cwd: Some("/p".into()),
+            five_hour_pct: Some(0.40),
+            five_hour_resets_at: Some(chrono::Utc::now().timestamp() + 3600),
+            seven_day_pct: Some(0.81),
+            seven_day_resets_at: Some(chrono::Utc::now().timestamp() + 10 * 3600),
+            context_pct: Some(0.42),
+            own_pool: Some("personal-69df20".into()),
+            ..Default::default()
+        };
+        // at every width the label is cut, the six identifying digits stay
+        for width in [45usize, 50, 55, 60, 70] {
+            let line = &compact_lines(&base, width)[0];
+            assert!(line.contains("69df20"), "width {width}: {line:?}");
+            assert!(vis(line) <= width, "width {width}: {line:?}");
+        }
+        // a full-alias fallback keeps its last six digits too
+        let data = StatusInput {
+            own_pool: Some("acct-1269df20".into()),
+            ..base
+        };
+        for width in [45usize, 50, 60] {
+            let line = &compact_lines(&data, width)[0];
+            assert!(line.contains("69df20"), "width {width}: {line:?}");
         }
     }
 
@@ -5735,9 +5802,16 @@ mod tests {
         );
         assert_eq!(still.seven_day_pct, Some(0.06));
         assert_eq!(still.five_hour_pct, None);
-        // S makes a new API call after the switch: that reading is B's and is filed under B.
+        // S makes a new API call after the switch: that reading is B's (its own 5h
+        // anchor too) and is filed under B.
         record_quota(
-            &mut limits(0.07, week),
+            &mut StatusInput {
+                five_hour_pct: Some(0.5),
+                five_hour_resets_at: Some(Q_NOW + 3 * 3600),
+                seven_day_pct: Some(0.07),
+                seven_day_resets_at: Some(week),
+                ..Default::default()
+            },
             &dir,
             Some(&ident("acct-bbbbbbbb", None)),
             root,
@@ -5752,7 +5826,13 @@ mod tests {
         assert_eq!(b_json["seven_day"]["seen_by"], "sess-s");
         // session T, first seen after the switch, files under B.
         record_quota(
-            &mut limits(0.08, week),
+            &mut StatusInput {
+                five_hour_pct: Some(0.5),
+                five_hour_resets_at: Some(Q_NOW + 3 * 3600),
+                seven_day_pct: Some(0.08),
+                seven_day_resets_at: Some(week),
+                ..Default::default()
+            },
             &dir,
             Some(&ident("acct-bbbbbbbb", None)),
             root,
@@ -6681,6 +6761,32 @@ mod tests {
             now_ms + 10_000,
         )
         .1;
+        assert_eq!(why, Some(SKIP_UNVERIFIED));
+    }
+
+    // One live window matching the new account's file is not enough when the other
+    // window is off its cadence: a session bound to the old alias must prove the
+    // switch, not ride on a single agreeing reset time.
+    #[test]
+    fn a_single_live_window_matching_the_new_file_does_not_file_the_reading() {
+        let now_ms = Q_NOW * 1000;
+        let (_b, dir, _a_before) = relogin_setup();
+        std::fs::remove_file(dir.join("acct-b.json")).unwrap();
+        crate::usage::quota::merge_snapshot_with_warn(
+            &dir,
+            &snap_with("acct-b", Some(Q_NOW - 3600), Q_NOW + 604_740),
+            None,
+        )
+        .unwrap();
+        let old = Some(now_ms - 100_000);
+        let why = gate_run(
+            &dir,
+            "acct-b",
+            Q_NOW + 7200,
+            Q_NOW + 604_740,
+            (old, old),
+            now_ms + 10_000,
+        );
         assert_eq!(why, Some(SKIP_UNVERIFIED));
     }
 
